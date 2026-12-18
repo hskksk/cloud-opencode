@@ -1,0 +1,1456 @@
+openapi: 3.1.0
+info:
+  title: Agent Session Management API
+  version: 0.2.0
+  summary: Vercel Drive / Sandbox と OpenCode V2 によるサーバーレスなエージェントセッション管理 API
+  description: |
+    セッションごとに隔離された Vercel Drive と OpenCode セッションを組にして管理し、必要なときだけ
+    Runtime（OpenCode V2 を含む Vercel Sandbox Session）を起動して指示を実行する。
+
+    ## 基本概念
+    - **Session**（ManagedSession）: 1 つの Vercel Drive と 1 つの OpenCode セッションの組。
+    - **Volume**: Session に対応する Vercel Drive。明示的な削除まで保持され、通常は保持期限を持たない。
+    - **Turn**: 1 回の指示とその実行。実行は Runtime が担い、HTTP 接続の長さに依存しない。
+    - **Runtime**: OpenCode V2 を動かす使い捨ての Sandbox Session。起動ごとに `generation` が増える。
+
+    ## 認証と所有者
+    - API キーを `Authorization: Bearer <key>` で渡す。`ownerId` は API キーから解決し、リクエストでは指定しない。
+    - すべてのリソースを owner ごとに分離する。他 owner のリソースは存在自体を隠し、存在しない場合と同じ `404` を返す。
+    - `GET /v1/health` のみ認証不要。
+
+    ## セッションとリポジトリ
+    - `POST /v1/sessions` は Drive の作成だけを行い、Runtime は起動しない。OpenCode セッションは初回 Turn で作成する。
+    - `source` を指定した場合、初回 Runtime 起動時に GitHub リポジトリを workspace へ clone する。
+      public / private のどちらも指定できるが、private リポジトリの認証にはサーバー側の GitHub 連携を使う。
+      URL の userinfo、トークン、その他の認証情報は許可しない。`ref` を省略すると default branch を使う。
+    - `metadata` は文字列値の map。PATCH ではマージではなく全体を置き換える。`null` は指定できず、`{}` で全件削除する。
+    - `title` は PATCH で `null` を指定すると消去できる。
+
+    ## ストリーミングと再接続（SSE）
+    - 実イベントの `seq` は Control Plane が Postgres 上で Turn ごとに単一採番し、SSE の `id:` に使う。最初の `turn.accepted` は `seq = 0`。
+    - 実イベントは Postgres の journal に保存する。Runtime 停止中も、保持範囲内のイベントを DB journal から返す。
+      journal の TTL は Turn 終端から 24 時間。active Turn のイベントは期限を持たず、終端時に同じ Turn の全イベントへ期限を設定する。
+      会話履歴の正は OpenCode であり、journal は再接続用の一時バッファ。
+    - 切断したら `Last-Event-ID`（または `after`）で続きから再購読する。どちらも指定した seq を含まず、その次から返す。
+    - 中継の最大実行時間が近づくと `stream.continue` を送って正常終了する。クライアントは `data.afterSeq` から再接続する。
+    - `stream.continue` は journal に保存せず、実イベントの `seq` も SSE の `id:` も付けない。
+      `data.afterSeq` は、この接続で最後に配信した実イベントの seq を示す。
+    - 約 15 秒ごとにコメント行（`: keep-alive`）を送る。コメント行にも SSE の `id:` は付けない。
+    - 終端イベントは `turn.completed` / `turn.failed` / `turn.aborted`。Turn の受理後に発生した Runtime 起動失敗を含むエラーは、
+      HTTP ステータスを途中で変更せず、原則 `turn.failed` で通知する。
+
+    ### SSE イベント
+    | event | data |
+    |---|---|
+    | `turn.accepted` | `TurnAcceptedData` |
+    | `runtime.starting` | `RuntimeStartingData` |
+    | `runtime.ready` | `RuntimeReadyData` |
+    | `turn.started` | `TurnStartedData` |
+    | `opencode.event` | `OpencodeEventData`（OpenCode V2 envelope を包む） |
+    | `stream.continue` | `StreamContinueData`（journal / seq / SSE id の対象外） |
+    | `turn.completed` / `turn.failed` / `turn.aborted` | `TurnTerminalData` |
+
+    ## 指示送信の Content Negotiation
+    - `Accept` 省略時は `application/json`。`202` と Turn を返し、クライアントは `eventsUrl` を購読する。
+    - `Accept: text/event-stream` では `200` で SSE を返し、先頭は `turn.accepted`。
+    - 複数の media range と `q` 値を解釈し、優先度の最も高い対応形式を選ぶ。同率なら `application/json`、`*/*` も `application/json` を選ぶ。
+    - 対応形式がすべて `q=0`、または未対応の `Accept` は `406 NOT_ACCEPTABLE`。Turn を受理した後のエラーは HTTP エラーではなく終端イベントで通知する。
+
+    ## 冪等性
+    - 全 POST は `Idempotency-Key` を受け付ける。unique scope は **owner + HTTP method + 正規化した path + key**。
+    - request hash は method、path、正規化した JSON request body から計算し、`Accept` を含めない。
+      そのため、同一 Turn の再送で JSON と SSE を切り替えても同じ冪等リクエストとして扱う。
+    - 同じキーで同じ内容を再送した場合は、新しい処理を行わず最初と同じ resource / 結果を返す。
+      内容が異なる場合は `422 IDEMPOTENCY_CONFLICT`。
+    - 冪等性レコードの保持期間は 48 時間。期限切れ後の再送は新しい操作になり得るため、この retry window 内に再送する。
+
+    ## 一覧とカーソル
+    - 一覧の `limit` は最大 200。`cursor` は署名付きの不透明な keyset cursor で、位置 `(createdAt, id)` に加えて
+      sort と filter を含む。改変、別の sort / filter との組み合わせ、解読不能な値は `400 INVALID_CURSOR`。
+    - Message では `time.created` を keyset の `createdAt` に対応させる。`nextCursor` が `null` なら次のページはない。
+
+    ## 状態と削除
+    - `Session.phase` は Drive、Runtime、active Turn、OpenCode の復旧状態から導出する公開状態で、独立した実行状態ではない。
+      pending Turn または起動中の Runtime は `starting`、running / aborting の active Turn は `busy` に対応する。
+    - `deleting` では GET による状態確認はできるが、PATCH や POST による操作は `409 SESSION_DELETING`。
+      ただし DELETE の再送は冪等に `202` を返す。
+    - DELETE は外部リソースの削除完了まで Session を tombstone として保持し、完了後も一定期間保持できる。
+      tombstone 消去後は `404`。
+servers:
+  - url: https://api.example.com
+    description: 例（実際のホストに置き換える）
+security:
+  - bearerAuth: []
+tags:
+  - name: Sessions
+    description: セッションの作成・取得・一覧・更新・削除
+  - name: Messages
+    description: 指示の送信と OpenCode 履歴の取得
+  - name: Turns
+    description: 実行（Turn）の状態、イベントの再購読、中断
+  - name: Runtime
+    description: Sandbox Session の状態確認と手動の起動・停止
+  - name: System
+    description: 死活監視
+
+paths:
+  /v1/health:
+    get:
+      tags: [System]
+      operationId: getHealth
+      summary: 死活監視
+      security: []
+      responses:
+        '200':
+          description: 稼働中
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                additionalProperties: false
+                properties:
+                  status:
+                    type: string
+                    const: ok
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/sessions:
+    get:
+      tags: [Sessions]
+      operationId: listSessions
+      summary: セッション一覧
+      description: 認証した API キーの owner に属する Session だけを新しい順に返す。
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - name: phase
+          in: query
+          description: phase で絞り込む。cursor にもこの filter が保存される
+          schema:
+            $ref: '#/components/schemas/SessionPhase'
+      responses:
+        '200':
+          description: セッション一覧（新しい順）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionList'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [Sessions]
+      operationId: createSession
+      summary: セッション作成
+      description: |
+        新しい Vercel Drive を割り当てる。Runtime の起動と Git clone は行わない。
+        OpenCode セッションは初回の指示で作成され、それまで `opencodeSessionId` は `null`。
+        `source` は初回 Runtime 起動時の初回 clone に使う。
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateSessionRequest'
+      responses:
+        '201':
+          description: 作成済み（phase は `provisioning` または `stopped`）
+          headers:
+            Location:
+              description: 作成したセッションの URL
+              schema:
+                type: string
+                format: uri-reference
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/RepositoryNotAllowed'
+        '422':
+          $ref: '#/components/responses/IdempotencyConflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/sessions/{sessionId}:
+    parameters:
+      - $ref: '#/components/parameters/SessionId'
+    get:
+      tags: [Sessions]
+      operationId: getSession
+      summary: セッション取得
+      responses:
+        '200':
+          description: セッション。削除処理中は tombstone を返す
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/SessionNotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      tags: [Sessions]
+      operationId: updateSession
+      summary: title・metadata の更新
+      description: |
+        `title: null` は title を消去する。`metadata` は既存値へのマージではなく全体置換で、
+        `metadata: {}` は全メタデータを消去する。metadata 自体と値に `null` は指定できない。
+        `deleting` 中は `409 SESSION_DELETING`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateSessionRequest'
+      responses:
+        '200':
+          description: 更新後のセッション
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/SessionNotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [Sessions]
+      operationId: deleteSession
+      summary: セッション削除
+      description: |
+        非同期に削除する。active Turn があれば中断し、Runtime を停止してから Vercel Drive と
+        OpenCode のデータを削除する。外部リソースの削除完了までは phase `deleting` の tombstone を保持する。
+        同じ Session への再 DELETE も tombstone 保持中は `202` を返し、tombstone 消去後は `404`。
+      responses:
+        '202':
+          description: 削除を受け付けた、または削除処理を継続中
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/SessionNotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/sessions/{sessionId}/messages:
+    parameters:
+      - $ref: '#/components/parameters/SessionId'
+    post:
+      tags: [Messages]
+      operationId: sendMessage
+      summary: 指示を送信する
+      description: |
+        セッションに指示を送り、Turn を受理する。実行は Runtime が担うため、接続が切れても Turn は継続する。
+
+        - `Accept: text/event-stream`: `200` で SSE を返す。先頭は `turn.accepted`。
+        - `Accept: application/json` または Accept 省略: `202` で Turn を返す。`eventsUrl` を購読して進捗を得る。
+          購読にも同じ Bearer 認証が必要。native `EventSource` は GET 専用で Authorization header を設定できないため、
+          ブラウザからは API キーや query token を使わず、same-origin BFF が Bearer を付けて中継する。
+        - 未対応の Accept: Turn を作成せず `406 NOT_ACCEPTABLE`。
+
+        Runtime が停止中の場合は自動で起動する（SSE では `runtime.starting` / `runtime.ready` が流れる）。
+        受理後の Runtime 起動失敗や初回 clone 失敗は `503` ではなく Turn を `failed` にし、
+        `turn.failed` で通知する。同一セッションに pending / running / aborting の Turn があれば `409 SESSION_BUSY`。
+        Runtime の停止中は `409 RUNTIME_STOPPING`、Session の削除中は `409 SESSION_DELETING`。
+        前 Turn の OpenCode cursor / execution 相関が未復旧の場合は `409 SESSION_RECOVERY_REQUIRED`。
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/MessageAccept'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendMessageRequest'
+      responses:
+        '200':
+          description: 'SSE ストリーム（`Accept: text/event-stream` の場合）'
+          content:
+            text/event-stream:
+              schema:
+                $ref: '#/components/schemas/SseStream'
+        '202':
+          description: 'Turn を受け付けた（`Accept: application/json` または Accept 省略の場合）'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Turn'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/SessionNotFound'
+        '406':
+          $ref: '#/components/responses/NotAcceptable'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '410':
+          $ref: '#/components/responses/VolumeExpired'
+        '422':
+          $ref: '#/components/responses/IdempotencyConflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    get:
+      tags: [Messages]
+      operationId: listMessages
+      summary: 会話履歴の取得
+      description: |
+        履歴は OpenCode V2 のセッションから取得する（本 API は履歴を複製しない）。
+        user / assistant メッセージを安定した最小 canonical 形に変換して返す。
+        初回の指示より前（`opencodeSessionId` が `null`）は Runtime を起こさず空で返す。
+        それ以外で Runtime が停止中の場合は、同期読み取りのために起動する。
+        この起動に失敗した場合は Turn 受理フローではないため `503 RUNTIME_START_FAILED` を返すことがある。
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - name: order
+          in: query
+          description: 並び順。cursor にも保存され、cursor 指定時に異なる値を使うと `400 INVALID_CURSOR`
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: asc
+      responses:
+        '200':
+          description: メッセージ一覧
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageList'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/SessionNotFound'
+        '410':
+          $ref: '#/components/responses/VolumeExpired'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/RuntimeStartFailed'
+
+  /v1/sessions/{sessionId}/turns:
+    parameters:
+      - $ref: '#/components/parameters/SessionId'
+    get:
+      tags: [Turns]
+      operationId: listTurns
+      summary: Turn 一覧
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Turn 一覧（新しい順）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TurnList'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/SessionNotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/sessions/{sessionId}/turns/{turnId}:
+    parameters:
+      - $ref: '#/components/parameters/SessionId'
+      - $ref: '#/components/parameters/TurnId'
+    get:
+      tags: [Turns]
+      operationId: getTurn
+      summary: Turn の状態
+      responses:
+        '200':
+          description: Turn
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Turn'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/TurnNotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/sessions/{sessionId}/turns/{turnId}/events:
+    parameters:
+      - $ref: '#/components/parameters/SessionId'
+      - $ref: '#/components/parameters/TurnId'
+    get:
+      tags: [Turns]
+      operationId: streamTurnEvents
+      summary: Turn のイベントを購読・再購読する（SSE）
+      description: |
+        `Last-Event-ID`（または `after`）より後の実イベントを返し、Turn の終端まで中継する。
+        両方ある場合は `Last-Event-ID` を優先する。どちらも指定位置を含まない **exclusive** cursor。
+
+        - cursor 無し: `seq = 0` から返す。
+        - `after < earliestSeq - 1`: 要求範囲の先頭が TTL 切れのため `410 JOURNAL_EXPIRED`。
+        - `after > lastSeq`（未来値）: `400 INVALID_CURSOR`。`after = lastSeq` は有効で、次のイベントを待つ。
+        - `after = earliestSeq - 1`: 有効で、保持中の最も古いイベントから返す。
+        - journal が空: `after < lastSeq`（cursor 無しを含む）は `410 JOURNAL_EXPIRED`。`after = lastSeq` は受信済みとして空で正常終了する。
+
+        実イベントは Turn 終端から 24 時間保持する DB journal が正であり、Runtime の停止・終端済み Turn でも保持範囲を返す。
+        active Turn のイベントに TTL はなく、終端時に同じ Turn の全イベントへ同じ保持期限を設定する。
+        Runtime を起動せず終端イベント 1 件だけに省略することはしない。
+        中継上限が近い場合は `stream.continue` を送って正常終了する。このイベントには SSE id がないため、
+        `data.afterSeq` を次の `after` / `Last-Event-ID` に使う。
+      parameters:
+        - $ref: '#/components/parameters/EventAccept'
+        - name: Last-Event-ID
+          in: header
+          description: 最後に受信した実イベントの `id`（seq）。`EventSource` は自動で付与する
+          schema:
+            type: integer
+            minimum: 0
+        - name: after
+          in: query
+          description: この seq より後の実イベントを返す。ヘッダを付けられないクライアント向け
+          schema:
+            type: integer
+            minimum: 0
+      responses:
+        '200':
+          description: SSE ストリーム
+          content:
+            text/event-stream:
+              schema:
+                $ref: '#/components/schemas/SseStream'
+        '400':
+          $ref: '#/components/responses/InvalidCursor'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/TurnNotFound'
+        '406':
+          $ref: '#/components/responses/NotAcceptable'
+        '410':
+          $ref: '#/components/responses/JournalExpired'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/sessions/{sessionId}/abort:
+    parameters:
+      - $ref: '#/components/parameters/SessionId'
+    post:
+      tags: [Turns]
+      operationId: abortTurn
+      summary: active Turn を中断する
+      description: |
+        `turnId` を指定すると、その Turn が active のときだけ中断する（別の Turn を誤って中断しない）。
+        省略時は現在の active Turn を対象にする。
+
+        - pending かつ内部 dispatch_state が queued（外部 dispatch 前）: dispatch を取り消し、即座に `aborted` と `turn.aborted` で終端にする。
+        - pending でも内部 dispatch_state が dispatching / reconciling の場合: prompt 受理の有無を確定するまで `aborting` にし、受理されていた場合は interrupt する。
+        - running: `aborting` にして OpenCode V2 を interrupt し、停止確認後に `aborted` になる。
+        - aborting: 中断処理を継続し、現在の Turn を返す。aborting は他の指示送信・Runtime 停止に対しても busy。
+
+        対象がない、または指定した Turn が active でない場合は `409 NO_ACTIVE_TURN`。
+        `deleting` 中は `409 SESSION_DELETING`。
+        `202` は最終的な `aborted` を保証しない。interrupt 前に OpenCode の成功が確定した場合は、
+        終端 CAS の規則により最終状態が `completed` になり得るため、Turn / 終端イベントを確認する。
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AbortRequest'
+      responses:
+        '202':
+          description: 中断を受け付けた、または pending Turn を終端にした
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Turn'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/SessionNotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/IdempotencyConflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/sessions/{sessionId}/runtime:
+    parameters:
+      - $ref: '#/components/parameters/SessionId'
+    get:
+      tags: [Runtime]
+      operationId: getRuntime
+      summary: Runtime の状態
+      description: '停止中も `404` や `null` ではなく、`state: stopped` と `generation: null` を含む `200` を返す。'
+      responses:
+        '200':
+          description: Runtime。停止中は `sandboxSessionId` と各時刻も `null`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Runtime'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/SessionNotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/sessions/{sessionId}/runtime/start:
+    parameters:
+      - $ref: '#/components/parameters/SessionId'
+    post:
+      tags: [Runtime]
+      operationId: startRuntime
+      summary: Runtime を事前に起動する（pre-warm）
+      description: |
+        Sandbox Session の起動を受け付ける。起動済みなら新しい Sandbox Session を作らず現在の状態を返す。
+        起動ごとに generation を増やし、起動後はアイドル停止の対象になる。source 指定時の初回 clone もここで行う。
+        Runtime 停止処理中は `409 RUNTIME_STOPPING`、Session 削除中は `409 SESSION_DELETING`。
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          description: 起動を受け付けた、または起動済み
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Runtime'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/SessionNotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '410':
+          $ref: '#/components/responses/VolumeExpired'
+        '422':
+          $ref: '#/components/responses/IdempotencyConflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/sessions/{sessionId}/runtime/stop:
+    parameters:
+      - $ref: '#/components/parameters/SessionId'
+    post:
+      tags: [Runtime]
+      operationId: stopRuntime
+      summary: Runtime を手動で停止する
+      description: |
+        Vercel Drive の内容を保持したまま Sandbox Session を停止する。
+        pending / running / aborting の active Turn がある間は `409 SESSION_BUSY`（先に abort する）。
+        停止処理中の再送は現在の状態を返す。Session 削除中は `409 SESSION_DELETING`。
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          description: 停止を受け付けた、または停止処理中
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Runtime'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/SessionNotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/IdempotencyConflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: API Key
+      description: 'API キーを `Authorization: Bearer <key>` で渡す。キーから ownerId を解決する。'
+
+  parameters:
+    SessionId:
+      name: sessionId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/SessionId'
+    TurnId:
+      name: turnId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/TurnId'
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: |
+        再送で二重実行しないためのキー（例: UUID）。unique scope は owner + method + path + key。
+        request hash に Accept は含めない。同一内容は同じ resource / 結果、別内容は `422 IDEMPOTENCY_CONFLICT`。
+        レコードの保持期間は 48 時間で、期限切れ後の再送は新しい操作になり得る。
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 128
+    MessageAccept:
+      name: Accept
+      in: header
+      required: false
+      description: |
+        省略時は `application/json`。`application/json` は `202 + Turn`、`text/event-stream` は `200 + SSE`。
+        複数の media range と q 値を解釈し、最も優先度の高い対応形式を選ぶ。同率と `*/*` は `application/json`。
+        対応形式がすべて q=0、または未対応の値は `406 NOT_ACCEPTABLE`。このヘッダは request hash に含めない。
+      schema:
+        type: string
+        default: application/json
+        examples: [application/json, text/event-stream, 'application/json;q=0.5, text/event-stream;q=1']
+    EventAccept:
+      name: Accept
+      in: header
+      required: false
+      description: '`text/event-stream`、`*/*`、または省略を受け付ける。q=0 と未対応の値は `406 NOT_ACCEPTABLE`。'
+      schema:
+        type: string
+        default: text/event-stream
+        examples: [text/event-stream, '*/*']
+    Limit:
+      name: limit
+      in: query
+      description: 1 ページの最大件数
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 200
+        default: 50
+    Cursor:
+      name: cursor
+      in: query
+      description: |
+        前のレスポンスの `nextCursor`。署名付きで不透明な keyset `(createdAt, id)` に sort / filter を含む。
+        改変や別の sort / filter との組み合わせは `400 INVALID_CURSOR`。
+      schema:
+        type: string
+        minLength: 1
+
+  responses:
+    InvalidRequest:
+      description: リクエストが不正（`INVALID_REQUEST`、または cursor が不正な場合は `INVALID_CURSOR`）
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    InvalidCursor:
+      description: cursor が未来値、または不正（`INVALID_CURSOR`）
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Unauthorized:
+      description: 認証に失敗した（`UNAUTHORIZED`）
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    RepositoryNotAllowed:
+      description: owner 別の許可リストにない GitHub repository（`REPOSITORY_NOT_ALLOWED`）
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    SessionNotFound:
+      description: セッションが存在しない、削除完了済み、または他 owner のセッション（owner 間で区別しない）
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    TurnNotFound:
+      description: セッション / Turn が存在しない、または他 owner のリソース（owner 間で区別しない）
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Conflict:
+      description: |
+        状態競合。`SESSION_BUSY`、`NO_ACTIVE_TURN`、`SESSION_DELETING`、`RUNTIME_STOPPING`、`SESSION_RECOVERY_REQUIRED` のいずれか。
+        `code` と operation の説明を参照。
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    IdempotencyConflict:
+      description: 同じ `Idempotency-Key` で内容の異なるリクエストが送られた（`IDEMPOTENCY_CONFLICT`）
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    NotAcceptable:
+      description: 指定した Accept に対応できない（`NOT_ACCEPTABLE`）
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    RateLimited:
+      description: レート制限（`RATE_LIMITED`）
+      headers:
+        Retry-After:
+          description: 再試行までの秒数
+          schema:
+            type: integer
+            minimum: 0
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    JournalExpired:
+      description: '`after < earliestSeq - 1` で、要求した範囲が Turn 終端後 24 時間の journal から失われている（`JOURNAL_EXPIRED`）'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    VolumeExpired:
+      description: Volume の保持期限切れ、または Provider 上で Drive の予期しない喪失を検出した（`VOLUME_EXPIRED`）
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    RuntimeStartFailed:
+      description: 同期処理のために Runtime を起動できない（`RUNTIME_START_FAILED`）
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    InternalError:
+      description: サーバー内部エラー（`INTERNAL_ERROR`）
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+
+  schemas:
+    SessionId:
+      type: string
+      pattern: '^ses_[A-Za-z0-9]+$'
+      examples: [ses_01JABCDEF123456789]
+    TurnId:
+      type: string
+      pattern: '^trn_[A-Za-z0-9]+$'
+      examples: [trn_01JABCDEF123456789]
+
+    Metadata:
+      type: object
+      description: 文字列値の map。metadata 自体と値に null は使えない
+      maxProperties: 100
+      additionalProperties:
+        type: string
+        maxLength: 4096
+      default: {}
+
+    DomainName:
+      type: string
+      format: hostname
+      maxLength: 253
+      description: scheme / port / path を含まない outbound 許可 hostname
+
+    NetworkPolicy:
+      type: object
+      additionalProperties: false
+      properties:
+        domains:
+          type: array
+          description: Runtime からの outbound を許可する追加 domain。空配列は追加 domain なし
+          maxItems: 100
+          uniqueItems: true
+          items:
+            $ref: '#/components/schemas/DomainName'
+          default: []
+
+    GitSource:
+      type: object
+      description: |
+        初回 Runtime 起動時に workspace へ clone する GitHub repository。public / private に対応する。
+        private repository の認証情報はサーバー側の GitHub 連携から供給し、URL に認証情報を含められない。
+        clone はサーバー側の owner 別 repository 許可リストも通過する必要がある。
+      required: [type, url]
+      additionalProperties: false
+      properties:
+        type:
+          type: string
+          const: git
+        url:
+          type: string
+          format: uri
+          pattern: '^https://github\.com/[A-Za-z0-9-]+/[A-Za-z0-9_.-]+(?:\.git)?$'
+          description: '`https://github.com/owner/repo` または `https://github.com/owner/repo.git`。userinfo / token / query / fragment は不可'
+          examples: [https://github.com/example/repository.git]
+        ref:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: clone する branch / tag / commit。省略時は repository の default branch
+
+    SessionPhase:
+      type: string
+      description: |
+        Drive、Runtime、active Turn から導出する状態。
+        - `provisioning`: Drive を割り当て中
+        - `stopped`: Runtime は無いが、Drive から再開できる
+        - `starting`: pending Turn がある、または Sandbox Session を起動中（初回 clone を含む）
+        - `idle`: Runtime 稼働中で、active Turn はない
+        - `busy`: running / aborting の active Turn がある
+        - `stopping`: Runtime を停止中
+        - `deleting`: 外部リソースを削除中の tombstone
+        - `error`: Drive / Runtime の異常、または OpenCode cursor / execution 相関の復旧が必要。回収後は `stopped` に戻りうる
+      enum: [provisioning, stopped, starting, idle, busy, stopping, deleting, error]
+
+    Session:
+      type: object
+      required:
+        - id
+        - ownerId
+        - title
+        - phase
+        - opencodeSessionId
+        - activeTurnId
+        - agent
+        - model
+        - source
+        - network
+        - volume
+        - runtime
+        - metadata
+        - createdAt
+        - updatedAt
+        - lastActivityAt
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/SessionId'
+        ownerId:
+          type: string
+          description: API キーから解決した所有者。リクエストでは指定しない
+        title:
+          type: [string, 'null']
+        phase:
+          $ref: '#/components/schemas/SessionPhase'
+        opencodeSessionId:
+          type: [string, 'null']
+          description: 初回 Turn で紐付く OpenCode V2 セッション ID。一度紐付いたら変わらない
+        activeTurnId:
+          anyOf:
+            - $ref: '#/components/schemas/TurnId'
+            - type: 'null'
+          description: pending / running / aborting の Turn。終端 Turn は含まない
+        agent:
+          type: [string, 'null']
+          description: 使用する OpenCode のエージェント名。null はサービス既定値
+        model:
+          type: [string, 'null']
+          description: 使用するモデル（`provider/model` 形式）。null はサービス既定値
+        source:
+          anyOf:
+            - $ref: '#/components/schemas/GitSource'
+            - type: 'null'
+          description: 初回 clone 元。未指定なら null
+        network:
+          $ref: '#/components/schemas/NetworkPolicy'
+        volume:
+          $ref: '#/components/schemas/Volume'
+        runtime:
+          $ref: '#/components/schemas/Runtime'
+        metadata:
+          $ref: '#/components/schemas/Metadata'
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        lastActivityAt:
+          type: [string, 'null']
+          format: date-time
+
+    Volume:
+      type: object
+      description: |
+        Session 専用の Vercel Drive。明示的な Session 削除まで保持する。
+        `expiresAt` は通常 `null`（無期限）。将来の保持ポリシー等で期限が設定される場合だけ日時を返す。
+      required: [id, provider, expiresAt, lastPersistedAt]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        provider:
+          type: string
+          const: vercel_drive
+        sizeGiB:
+          type: [integer, 'null']
+          minimum: 1
+        expiresAt:
+          type: [string, 'null']
+          format: date-time
+          description: 通常は null（無期限）。期限がある場合はこの時刻を過ぎると再開できない
+        lastPersistedAt:
+          type: [string, 'null']
+          format: date-time
+
+    RuntimeState:
+      type: string
+      enum: [stopped, starting, ready, busy, stopping, error]
+
+    Runtime:
+      type: object
+      description: |
+        OpenCode V2 を実行する Vercel Sandbox Session。`generation` は起動のたびに増える番号で、
+        古い Sandbox Session のイベントと新しい generation を区別する。停止中は generation を含む Sandbox 固有の値が null。
+      required: [state, generation, sandboxSessionId, startedAt, lastActivityAt, idleDeadline, opencodeVersion]
+      additionalProperties: false
+      properties:
+        state:
+          $ref: '#/components/schemas/RuntimeState'
+        generation:
+          type: [integer, 'null']
+          minimum: 1
+          description: 現在の Sandbox Session の generation。stopped では null
+        sandboxSessionId:
+          type: [string, 'null']
+          description: Vercel Sandbox Session の ID。stopped では null
+        startedAt:
+          type: [string, 'null']
+          format: date-time
+        lastActivityAt:
+          type: [string, 'null']
+          format: date-time
+        idleDeadline:
+          type: [string, 'null']
+          format: date-time
+          description: この時刻までに活動がなければアイドル停止する
+        opencodeVersion:
+          type: [string, 'null']
+      examples:
+        - state: stopped
+          generation: null
+          sandboxSessionId: null
+          startedAt: null
+          lastActivityAt: null
+          idleDeadline: null
+          opencodeVersion: null
+
+    CreateSessionRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        title:
+          type: string
+          maxLength: 200
+        agent:
+          type: string
+          minLength: 1
+          description: 使用する OpenCode エージェント。省略時はサービス既定値
+        model:
+          type: string
+          pattern: '^[^/]+/[^/]+$'
+          description: 使用するモデル（`provider/model`）。省略時はサービス既定値
+        source:
+          $ref: '#/components/schemas/GitSource'
+        network:
+          $ref: '#/components/schemas/NetworkPolicy'
+        volume:
+          type: object
+          additionalProperties: false
+          properties:
+            sizeGiB:
+              type: integer
+              minimum: 1
+        metadata:
+          $ref: '#/components/schemas/Metadata'
+
+    UpdateSessionRequest:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        title:
+          type: [string, 'null']
+          maxLength: 200
+          description: null で title を消去
+        metadata:
+          $ref: '#/components/schemas/Metadata'
+          description: 既存の metadata をマージせず、この object で全体置換。{} で全件消去。null 不可
+
+    SessionList:
+      type: object
+      required: [items, nextCursor]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Session'
+        nextCursor:
+          type: [string, 'null']
+
+    SendMessageRequest:
+      type: object
+      required: [text]
+      additionalProperties: false
+      properties:
+        text:
+          type: string
+          minLength: 1
+          maxLength: 32000
+          description: 指示の本文。request body 全体は別途 128 KiB に制限する
+        agent:
+          type: string
+          minLength: 1
+          description: この Turn から使うエージェント（省略時はセッションの設定）
+        model:
+          type: string
+          pattern: '^[^/]+/[^/]+$'
+          description: この Turn から使うモデル（省略時はセッションの設定）
+
+    AbortRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        turnId:
+          $ref: '#/components/schemas/TurnId'
+
+    TurnStatus:
+      type: string
+      description: |
+        - `pending`: 受理済みで dispatch / Runtime 起動を待っている
+        - `running`: OpenCode V2 が実行中
+        - `aborting`: interrupt / dispatch 取消の完了を待っている。引き続き busy
+        - `completed`: 正常終了
+        - `failed`: 起動・clone・実行・journal 同期等の失敗で終了
+        - `aborted`: 中断で終了
+      enum: [pending, running, aborting, completed, failed, aborted]
+
+    FailureReason:
+      type: string
+      enum:
+        - runtime_start_failed
+        - runtime_crashed
+        - runtime_lifetime_exceeded
+        - llm_error
+        - turn_timeout
+        - journal_sync_failed
+        - repository_clone_failed
+        - internal_error
+
+    Turn:
+      type: object
+      required:
+        - id
+        - sessionId
+        - status
+        - inputText
+        - failureReason
+        - lastSeq
+        - opencodeUserMessageId
+        - opencodeAssistantMessageIds
+        - eventsUrl
+        - createdAt
+        - startedAt
+        - endedAt
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/TurnId'
+        sessionId:
+          $ref: '#/components/schemas/SessionId'
+        status:
+          $ref: '#/components/schemas/TurnStatus'
+        inputText:
+          type: string
+        failureReason:
+          anyOf:
+            - $ref: '#/components/schemas/FailureReason'
+            - type: 'null'
+          description: failed 以外は null。受理後の起動失敗も HTTP 503 ではなくここに記録する
+        lastSeq:
+          type: integer
+          minimum: 0
+          description: Control Plane / Postgres が採番した、journal 内の最新実イベント seq。stream.continue は含まない
+        opencodeUserMessageId:
+          type: string
+          description: この Turn の指示に対応する OpenCode V2 user message ID。CP が受理時に払い出し、OpenCode 実体への登録有無とは独立に同じ ID を維持する
+        opencodeAssistantMessageIds:
+          type: array
+          description: この Turn が生成した OpenCode V2 assistant message IDs。1 Turn で複数になりうる。user message ID とは別
+          uniqueItems: true
+          items:
+            type: string
+          default: []
+        eventsUrl:
+          type: string
+          format: uri-reference
+          description: SSE の購読・再購読先。認証 token や API キーは URL に含めず、購読時にも Bearer 認証を行う
+        createdAt:
+          type: string
+          format: date-time
+        startedAt:
+          type: [string, 'null']
+          format: date-time
+        endedAt:
+          type: [string, 'null']
+          format: date-time
+
+    TurnList:
+      type: object
+      required: [items, nextCursor]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Turn'
+        nextCursor:
+          type: [string, 'null']
+
+    MessageContent:
+      type: object
+      description: |
+        OpenCode V2 の message content を表す canonical 要素。旧来の `parts` / `Part` ではなく `content` に格納する。
+        `type` は `text`、`reasoning`、`tool` 等。user では通常 text のみ、assistant では複数種別を含みうる。
+        `type` ごとの追加フィールドは OpenCode V2 に従い、未知のフィールドは無視すること。
+      required: [type]
+      additionalProperties: true
+      properties:
+        type:
+          type: string
+        text:
+          type: string
+          description: type が text / reasoning の場合の本文
+
+    MessageTime:
+      type: object
+      description: |
+        OpenCode V2 の時刻情報。値は Unix epoch milliseconds。assistant では firstToken / streamed / completed 等が
+        追加されうる。canonical の保証対象は `created` で、その他の追加フィールドは無視してよい。
+      required: [created]
+      additionalProperties: true
+      properties:
+        created:
+          type: number
+          description: Unix epoch milliseconds
+        firstToken:
+          type: number
+        streamed:
+          type: number
+        completed:
+          type: number
+
+    Message:
+      type: object
+      description: |
+        OpenCode V2 から取得する安定した最小 canonical メッセージ。`id`、`type`、`content`、`time` を常に返す。
+        `type: user` は指示で、content は通常 text のみ。`type: assistant` は応答で、text / reasoning / tool 等の
+        content を複数持ち、1 Turn に複数の assistant message が存在しうる。その他の OpenCode メッセージ種別は返さない。
+        user の files、assistant の agent / model / finish / error など、種別固有の OpenCode V2 フィールドは追加で返すことがあるため
+        `additionalProperties: true` とする。これらは canonical の安定契約ではなく、クライアントは未知のフィールドを無視する。
+      required: [id, type, content, time]
+      additionalProperties: true
+      properties:
+        id:
+          type: string
+          description: OpenCode V2 message ID。Turn の user / assistant message ID フィールドと対応する
+        type:
+          type: string
+          enum: [user, assistant]
+        content:
+          type: array
+          items:
+            $ref: '#/components/schemas/MessageContent'
+        time:
+          $ref: '#/components/schemas/MessageTime'
+
+    MessageList:
+      type: object
+      required: [items, nextCursor]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Message'
+        nextCursor:
+          type: [string, 'null']
+
+    SseStream:
+      type: string
+      description: |
+        `text/event-stream`。実イベントは `id:`（seq）、`event:`、`data:`（JSON）で構成する。
+        `stream.continue` だけは journal / seq の対象外で、`id:` 行を付けない。
+        ドキュメント用の `SseEvent` ではこの例外を `seq: null` として表す。
+      examples:
+        - |
+          id: 0
+          event: turn.accepted
+          data: {"turnId":"trn_01JABCDEF123456789","eventsUrl":"/v1/sessions/ses_01JABCDEF123456789/turns/trn_01JABCDEF123456789/events","acceptedAt":"2026-12-17T00:00:00Z"}
+
+          id: 1
+          event: runtime.starting
+          data: {"step":"volume_attach","generation":1}
+
+          event: stream.continue
+          data: {"afterSeq":1}
+
+    SseEvent:
+      type: object
+      description: |
+        SSE の 1 イベントを JSON で表したドキュメント用モデル。`seq` は wire 上の `id:` に対応する。
+        `stream.continue` 以外は 0 以上の integer。`stream.continue` は journal に入らず SSE id もないため、
+        このモデルでのみ例外的に `seq: null` とする。
+      required: [seq, event, data]
+      additionalProperties: false
+      properties:
+        seq:
+          type: [integer, 'null']
+          minimum: 0
+          description: Turn 内の実イベント seq。stream.continue のみ null
+        event:
+          type: string
+          enum:
+            - turn.accepted
+            - runtime.starting
+            - runtime.ready
+            - turn.started
+            - opencode.event
+            - stream.continue
+            - turn.completed
+            - turn.failed
+            - turn.aborted
+        data:
+          oneOf:
+            - $ref: '#/components/schemas/TurnAcceptedData'
+            - $ref: '#/components/schemas/RuntimeStartingData'
+            - $ref: '#/components/schemas/RuntimeReadyData'
+            - $ref: '#/components/schemas/TurnStartedData'
+            - $ref: '#/components/schemas/OpencodeEventData'
+            - $ref: '#/components/schemas/StreamContinueData'
+            - $ref: '#/components/schemas/TurnTerminalData'
+
+    TurnAcceptedData:
+      type: object
+      required: [turnId, eventsUrl, acceptedAt]
+      additionalProperties: false
+      properties:
+        turnId:
+          $ref: '#/components/schemas/TurnId'
+        eventsUrl:
+          type: string
+          format: uri-reference
+        acceptedAt:
+          type: string
+          format: date-time
+          description: Control Plane が Turn を受理した時刻
+
+    RuntimeStartingData:
+      type: object
+      required: [step, generation]
+      additionalProperties: false
+      properties:
+        step:
+          type: string
+          enum: [volume_attach, sandbox_boot, agent_start, opencode_start, repository_clone]
+        generation:
+          type: integer
+          minimum: 1
+
+    RuntimeReadyData:
+      type: object
+      required: [generation]
+      additionalProperties: false
+      properties:
+        generation:
+          type: integer
+          minimum: 1
+        startupMs:
+          type: integer
+          minimum: 0
+
+    TurnStartedData:
+      type: object
+      required: [opencodeSessionId, opencodeUserMessageId]
+      additionalProperties: false
+      properties:
+        opencodeSessionId:
+          type: string
+        opencodeUserMessageId:
+          type: string
+          description: dispatch した OpenCode V2 user message ID。assistant message IDs とは別
+
+    OpencodeEventData:
+      type: object
+      description: |
+        OpenCode V2 event envelope `{id, created, type, durable?, location?, data}` を包むデータ。
+        `created` は Unix epoch milliseconds。`durable` と `location` は envelope に存在するときだけ付く。
+        envelope の `data` は event type ごとの OpenCode V2 payload。旧 V1 の `properties` は使用しない。
+      required: [id, created, type, data]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          description: OpenCode V2 event ID。公開 SSE seq とは別の ID
+        created:
+          type: number
+          description: Unix epoch milliseconds
+        type:
+          type: string
+          description: OpenCode V2 event type
+        durable:
+          type: object
+          additionalProperties: true
+          description: OpenCode V2 durable event metadata（省略可能）
+        location:
+          type: object
+          additionalProperties: true
+          description: OpenCode V2 location reference（省略可能）
+        data:
+          type: object
+          additionalProperties: true
+          description: OpenCode V2 event type に対応する payload
+
+    StreamContinueData:
+      type: object
+      description: |
+        中継接続の継続指示。このイベント自体は journal に入らず seq / SSE id を消費しない。
+        `afterSeq` はこの接続で最後に配信した実イベントの seq であり、次の接続でもその seq は再送しない。
+        この接続で実イベントを配信していない場合は、開始時の cursor（直前接続で最後に配信した実イベントの seq）を維持する。
+      required: [afterSeq]
+      additionalProperties: false
+      properties:
+        afterSeq:
+          type: integer
+          minimum: 0
+          description: 最後に配信した実イベントの seq。未配信なら開始時の cursor。再接続時の after / Last-Event-ID に使う
+
+    TurnTerminalData:
+      type: object
+      required: [status, reason, lastSeq]
+      additionalProperties: false
+      properties:
+        status:
+          type: string
+          enum: [completed, failed, aborted]
+        reason:
+          anyOf:
+            - $ref: '#/components/schemas/FailureReason'
+            - type: 'null'
+          description: failed では失敗理由、completed / aborted では null
+        lastSeq:
+          type: integer
+          minimum: 0
+          description: この終端イベントを含む、journal 内の最新実イベント seq
+
+    ProblemCode:
+      type: string
+      enum:
+        - UNAUTHORIZED
+        - REPOSITORY_NOT_ALLOWED
+        - INVALID_REQUEST
+        - INVALID_CURSOR
+        - NOT_ACCEPTABLE
+        - SESSION_NOT_FOUND
+        - TURN_NOT_FOUND
+        - SESSION_BUSY
+        - NO_ACTIVE_TURN
+        - SESSION_DELETING
+        - RUNTIME_STOPPING
+        - SESSION_RECOVERY_REQUIRED
+        - IDEMPOTENCY_CONFLICT
+        - JOURNAL_EXPIRED
+        - VOLUME_EXPIRED
+        - RATE_LIMITED
+        - RUNTIME_START_FAILED
+        - INTERNAL_ERROR
+
+    Problem:
+      type: object
+      description: RFC 9457 の problem details に `code` を加えたもの
+      required: [title, status, code, requestId]
+      additionalProperties: false
+      properties:
+        type:
+          type: string
+          format: uri-reference
+          default: about:blank
+        title:
+          type: string
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        detail:
+          type: string
+        instance:
+          type: string
+          format: uri-reference
+        code:
+          $ref: '#/components/schemas/ProblemCode'
+        requestId:
+          type: string
