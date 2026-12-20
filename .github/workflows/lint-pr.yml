@@ -1,0 +1,19 @@
+# Consumer wrapper for the hskksk/gh-actions reusable PR lint workflow
+# (Conventional Commits on the PR title and on every commit in the PR).
+#
+# The caller job grants contents: read + pull-requests: read; no secrets needed
+# (the reusable workflow uses the automatic GITHUB_TOKEN).
+# commitlint.config.mjs at the repo root keeps conventional rules and ignores
+# GitHub-generated merge commit messages.
+
+name: lint-pr
+
+on:
+  pull_request:
+
+jobs:
+  lint-pr:
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: hskksk/gh-actions/.github/workflows/lint-pr.yml@v1
