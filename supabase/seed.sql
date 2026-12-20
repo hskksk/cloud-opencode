@@ -1,0 +1,1 @@
+-- Intentionally empty. Local seed data is not required for the T03 schema/migration tests.

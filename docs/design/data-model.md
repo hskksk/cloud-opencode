@@ -290,6 +290,7 @@ stateDiagram-v2
   Provisioning --> Ready: Drive作成・検証
   Provisioning --> Error: 作成失敗
   Error --> Provisioning: operation retry
+  Error --> Deleting: 削除operation・Runtime停止後
   Ready --> Deleting: 削除operation・Runtime停止後
   Deleting --> Deleted: Drive削除確認
   Deleted --> [*]

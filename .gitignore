@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+
+# Build and test outputs
+dist/
+coverage/
+*.tsbuildinfo
+.vitest/
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# Supabase local state
+supabase/.temp/
+supabase/.branches/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+
+# Logs
+*.log

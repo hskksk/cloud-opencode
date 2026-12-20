@@ -1,0 +1,15 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "./dist",
+    "tsBuildInfoFile": "./dist/.tsbuildinfo"
+  },
+  "include": ["src/**/*.ts", "test/**/*.ts", "api/**/*.ts"],
+  "references": [
+    { "path": "../../packages/contracts/tsconfig.json" },
+    { "path": "../../packages/db/tsconfig.json" },
+    { "path": "../../packages/domain/tsconfig.json" },
+    { "path": "../../packages/runtime-provider/tsconfig.json" }
+  ]
+}

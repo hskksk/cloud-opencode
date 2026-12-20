@@ -1,0 +1,464 @@
+{
+  "valid": {
+    "CreateSessionRequest": {
+      "title": "PoC session",
+      "agent": "build",
+      "model": "opencode-go/qwen3-coder",
+      "source": {
+        "type": "git",
+        "url": "https://github.com/example/repository.git",
+        "ref": "main"
+      },
+      "network": {
+        "domains": ["registry.npmjs.org"]
+      },
+      "volume": {
+        "sizeGiB": 10
+      },
+      "metadata": {
+        "env": "poc"
+      }
+    },
+    "UpdateSessionRequest": {
+      "title": null,
+      "metadata": {}
+    },
+    "SendMessageRequest": {
+      "text": "Hello from fixture",
+      "agent": "build",
+      "model": "opencode-go/qwen3-coder"
+    },
+    "AbortRequest": {
+      "turnId": "trn_01JHGFED987654321"
+    },
+    "Volume": {
+      "id": "vol_01JABCDEF123456789",
+      "provider": "vercel_drive",
+      "sizeGiB": 10,
+      "expiresAt": null,
+      "lastPersistedAt": "2026-12-18T00:00:00Z"
+    },
+    "Runtime": {
+      "state": "ready",
+      "generation": 1,
+      "sandboxSessionId": "sbx_01JABCDEF123456789",
+      "startedAt": "2026-12-18T00:00:00Z",
+      "lastActivityAt": "2026-12-18T00:01:00Z",
+      "idleDeadline": "2026-12-18T00:11:00Z",
+      "opencodeVersion": "1.2.3"
+    },
+    "RuntimeStopped": {
+      "state": "stopped",
+      "generation": null,
+      "sandboxSessionId": null,
+      "startedAt": null,
+      "lastActivityAt": null,
+      "idleDeadline": null,
+      "opencodeVersion": null
+    },
+    "Session": {
+      "id": "ses_01JABCDEF123456789",
+      "ownerId": "own_01JABCDEF000000000",
+      "title": "PoC session",
+      "phase": "stopped",
+      "opencodeSessionId": null,
+      "activeTurnId": null,
+      "agent": null,
+      "model": "opencode-go/qwen3-coder",
+      "source": {
+        "type": "git",
+        "url": "https://github.com/example/repository.git",
+        "ref": "main"
+      },
+      "network": {
+        "domains": ["registry.npmjs.org"]
+      },
+      "volume": {
+        "id": "vol_01JABCDEF123456789",
+        "provider": "vercel_drive",
+        "sizeGiB": 10,
+        "expiresAt": null,
+        "lastPersistedAt": "2026-12-18T00:00:00Z"
+      },
+      "runtime": {
+        "state": "stopped",
+        "generation": null,
+        "sandboxSessionId": null,
+        "startedAt": null,
+        "lastActivityAt": null,
+        "idleDeadline": null,
+        "opencodeVersion": null
+      },
+      "metadata": {
+        "env": "poc"
+      },
+      "createdAt": "2026-12-18T00:00:00Z",
+      "updatedAt": "2026-12-18T00:01:00Z",
+      "lastActivityAt": null
+    },
+    "TurnPending": {
+      "id": "trn_01JHGFED987654321",
+      "sessionId": "ses_01JABCDEF123456789",
+      "status": "pending",
+      "inputText": "Hello from fixture",
+      "failureReason": null,
+      "lastSeq": 0,
+      "opencodeUserMessageId": "msg_01JUSERMESSAGE000001",
+      "opencodeAssistantMessageIds": [],
+      "eventsUrl": "/v1/sessions/ses_01JABCDEF123456789/turns/trn_01JHGFED987654321/events",
+      "createdAt": "2026-12-18T00:02:00Z",
+      "startedAt": null,
+      "endedAt": null
+    },
+    "TurnCompleted": {
+      "id": "trn_01JHGFED987654322",
+      "sessionId": "ses_01JABCDEF123456789",
+      "status": "completed",
+      "inputText": "Hello from fixture",
+      "failureReason": null,
+      "lastSeq": 7,
+      "opencodeUserMessageId": "msg_01JUSERMESSAGE000002",
+      "opencodeAssistantMessageIds": ["msg_01JASSISTANT00000001", "msg_01JASSISTANT00000002"],
+      "eventsUrl": "/v1/sessions/ses_01JABCDEF123456789/turns/trn_01JHGFED987654322/events",
+      "createdAt": "2026-12-18T00:02:00Z",
+      "startedAt": "2026-12-18T00:02:05Z",
+      "endedAt": "2026-12-18T00:03:00Z"
+    },
+    "TurnFailed": {
+      "id": "trn_01JHGFED987654323",
+      "sessionId": "ses_01JABCDEF123456789",
+      "status": "failed",
+      "inputText": "Hello from fixture",
+      "failureReason": "llm_error",
+      "lastSeq": 5,
+      "opencodeUserMessageId": "msg_01JUSERMESSAGE000003",
+      "opencodeAssistantMessageIds": ["msg_01JASSISTANT00000003"],
+      "eventsUrl": "/v1/sessions/ses_01JABCDEF123456789/turns/trn_01JHGFED987654323/events",
+      "createdAt": "2026-12-18T00:04:00Z",
+      "startedAt": "2026-12-18T00:04:05Z",
+      "endedAt": "2026-12-18T00:05:00Z"
+    },
+    "TurnAborted": {
+      "id": "trn_01JHGFED987654324",
+      "sessionId": "ses_01JABCDEF123456789",
+      "status": "aborted",
+      "inputText": "Hello from fixture",
+      "failureReason": null,
+      "lastSeq": 4,
+      "opencodeUserMessageId": "msg_01JUSERMESSAGE000004",
+      "opencodeAssistantMessageIds": [],
+      "eventsUrl": "/v1/sessions/ses_01JABCDEF123456789/turns/trn_01JHGFED987654324/events",
+      "createdAt": "2026-12-18T00:06:00Z",
+      "startedAt": null,
+      "endedAt": "2026-12-18T00:06:02Z"
+    },
+    "MessageList": {
+      "items": [
+        {
+          "id": "msg_01JUSERMESSAGE000002",
+          "type": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Hello from fixture"
+            }
+          ],
+          "time": {
+            "created": 1766016000000
+          },
+          "files": [
+            {
+              "path": "README.md"
+            }
+          ]
+        },
+        {
+          "id": "msg_01JASSISTANT00000001",
+          "type": "assistant",
+          "content": [
+            {
+              "type": "reasoning",
+              "text": "Thinking"
+            },
+            {
+              "type": "text",
+              "text": "Done"
+            },
+            {
+              "type": "tool",
+              "tool": "bash",
+              "state": "completed"
+            }
+          ],
+          "time": {
+            "created": 1766016001000,
+            "firstToken": 1766016001100,
+            "completed": 1766016002000
+          },
+          "agent": "build",
+          "model": "opencode-go/qwen3-coder",
+          "finish": "stop"
+        }
+      ],
+      "nextCursor": null
+    },
+    "Problem": {
+      "type": "about:blank",
+      "title": "SESSION_BUSY",
+      "status": 409,
+      "detail": "An active Turn already exists",
+      "instance": "/v1/sessions/ses_01JABCDEF123456789/messages",
+      "code": "SESSION_BUSY",
+      "requestId": "req_01JREQUEST000000000001"
+    },
+    "Health": {
+      "status": "ok"
+    }
+  },
+  "sseEvents": [
+    {
+      "seq": 0,
+      "event": "turn.accepted",
+      "data": {
+        "turnId": "trn_01JHGFED987654321",
+        "eventsUrl": "/v1/sessions/ses_01JABCDEF123456789/turns/trn_01JHGFED987654321/events",
+        "acceptedAt": "2026-12-18T00:02:00Z"
+      }
+    },
+    {
+      "seq": 1,
+      "event": "runtime.starting",
+      "data": {
+        "step": "volume_attach",
+        "generation": 1
+      }
+    },
+    {
+      "seq": 2,
+      "event": "runtime.ready",
+      "data": {
+        "generation": 1,
+        "startupMs": 1200
+      }
+    },
+    {
+      "seq": 3,
+      "event": "turn.started",
+      "data": {
+        "opencodeSessionId": "ses_01JOPENCODE00000000001",
+        "opencodeUserMessageId": "msg_01JUSERMESSAGE000002"
+      }
+    },
+    {
+      "seq": 4,
+      "event": "opencode.event",
+      "data": {
+        "id": "oc_evt_01J000000000000000001",
+        "created": 1766016000000,
+        "type": "session.execution.started",
+        "durable": {
+          "aggregateID": "ses_01JOPENCODE00000000001",
+          "seq": 10
+        },
+        "location": {
+          "directory": "/vol/workspace"
+        },
+        "data": {
+          "sessionID": "ses_01JOPENCODE00000000001"
+        }
+      }
+    },
+    {
+      "seq": null,
+      "event": "stream.continue",
+      "data": {
+        "afterSeq": 4
+      }
+    },
+    {
+      "seq": 5,
+      "event": "turn.completed",
+      "data": {
+        "status": "completed",
+        "reason": null,
+        "lastSeq": 5
+      }
+    },
+    {
+      "seq": 6,
+      "event": "turn.failed",
+      "data": {
+        "status": "failed",
+        "reason": "llm_error",
+        "lastSeq": 6
+      }
+    },
+    {
+      "seq": 7,
+      "event": "turn.aborted",
+      "data": {
+        "status": "aborted",
+        "reason": null,
+        "lastSeq": 7
+      }
+    }
+  ],
+  "opencodeEvents": [
+    {
+      "id": "oc_evt_01J000000000000000001",
+      "created": 1766016000000,
+      "type": "session.execution.started",
+      "durable": {
+        "aggregateID": "ses_01JOPENCODE00000000001",
+        "seq": 10
+      },
+      "data": {
+        "sessionID": "ses_01JOPENCODE00000000001"
+      }
+    },
+    {
+      "id": "oc_evt_01J000000000000000002",
+      "created": 1766016001000,
+      "type": "session.inbox.enqueued",
+      "data": {
+        "sessionID": "ses_01JOPENCODE00000000001",
+        "inboxID": "msg_01JUSERMESSAGE000002"
+      }
+    },
+    {
+      "id": "oc_evt_01J000000000000000003",
+      "created": 1766016002000,
+      "type": "session.step.ended",
+      "data": {
+        "sessionID": "ses_01JOPENCODE00000000001"
+      }
+    },
+    {
+      "id": "oc_evt_01J000000000000000004",
+      "created": 1766016003000,
+      "type": "session.idle",
+      "data": {
+        "sessionID": "ses_01JOPENCODE00000000001"
+      }
+    },
+    {
+      "id": "oc_evt_01J000000000000000005",
+      "created": 1766016004000,
+      "type": "session.execution.succeeded",
+      "durable": {
+        "aggregateID": "ses_01JOPENCODE00000000001",
+        "seq": 15
+      },
+      "data": {
+        "sessionID": "ses_01JOPENCODE00000000001"
+      }
+    },
+    {
+      "id": "oc_evt_01J000000000000000006",
+      "created": 1766016005000,
+      "type": "session.execution.failed",
+      "data": {
+        "sessionID": "ses_01JOPENCODE00000000001",
+        "error": {
+          "name": "ProviderError",
+          "message": "masked"
+        }
+      }
+    },
+    {
+      "id": "oc_evt_01J000000000000000007",
+      "created": 1766016006000,
+      "type": "session.execution.interrupted",
+      "data": {
+        "sessionID": "ses_01JOPENCODE00000000001",
+        "reason": "user"
+      }
+    }
+  ],
+  "internal": {
+    "RuntimeReadyRequest": {
+      "sessionId": "ses_01JABCDEF123456789",
+      "runtimeGeneration": 1,
+      "operationId": "op_01JOPERATION0000000001",
+      "opencodeVersion": "1.2.3",
+      "startupMs": 1200
+    },
+    "HeartbeatRequest": {
+      "sessionId": "ses_01JABCDEF123456789",
+      "runtimeGeneration": 1,
+      "activeTurnId": "trn_01JHGFED987654321",
+      "idle": false,
+      "spool": {
+        "lastAgentSeq": 9,
+        "pendingEvents": 0
+      },
+      "lastActivityAt": "2026-12-18T00:02:10Z"
+    },
+    "PromptAcceptedRequest": {
+      "sessionId": "ses_01JABCDEF123456789",
+      "runtimeGeneration": 1,
+      "operationId": "op_01JOPERATION0000000002",
+      "opencodeSessionId": "ses_01JOPENCODE00000000001",
+      "opencodeUserMessageId": "msg_01JUSERMESSAGE000002"
+    },
+    "EventBatchRequest": {
+      "sessionId": "ses_01JABCDEF123456789",
+      "runtimeGeneration": 1,
+      "turnId": "trn_01JHGFED987654321",
+      "operationId": "op_01JOPERATION0000000003",
+      "firstAgentSeq": 7,
+      "lastAgentSeq": 9,
+      "events": [
+        {
+          "agentSeq": 7,
+          "eventId": "oc_evt_01J000000000000000001",
+          "rawEvent": {
+            "id": "oc_evt_01J000000000000000001",
+            "created": 1766016000000,
+            "type": "session.execution.started",
+            "data": {
+              "sessionID": "ses_01JOPENCODE00000000001"
+            }
+          },
+          "receivedAt": "2026-12-18T00:02:11Z"
+        },
+        {
+          "agentSeq": 8,
+          "eventId": "oc_evt_01J000000000000000003",
+          "rawEvent": {
+            "id": "oc_evt_01J000000000000000003",
+            "created": 1766016002000,
+            "type": "session.step.ended",
+            "data": {
+              "sessionID": "ses_01JOPENCODE00000000001"
+            }
+          }
+        },
+        {
+          "agentSeq": 9,
+          "eventId": "oc_evt_01J000000000000000005",
+          "rawEvent": {
+            "id": "oc_evt_01J000000000000000005",
+            "created": 1766016004000,
+            "type": "session.execution.succeeded",
+            "data": {
+              "sessionID": "ses_01JOPENCODE00000000001"
+            }
+          }
+        }
+      ],
+      "terminalCursor": {
+        "opencodeEndCursor": {
+          "aggregateID": "ses_01JOPENCODE00000000001",
+          "seq": 15
+        },
+        "watermark": "wm_01J00000000000000001"
+      }
+    },
+    "IdleRequest": {
+      "sessionId": "ses_01JABCDEF123456789",
+      "runtimeGeneration": 1,
+      "lastActivityAt": "2026-12-18T00:02:10Z"
+    }
+  }
+}

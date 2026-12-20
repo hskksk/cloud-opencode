@@ -1,0 +1,15 @@
+packages:
+  - packages/*
+  - apps/*
+
+minimumReleaseAgeExclude:
+  - '@opencode/client@2.6.4'
+  - '@opencode/protocol@2.6.4'
+  - '@opencode/schema@2.6.4'
+  - '@vercel/drives@1.2.9'
+  - '@vercel/oidc@6.0.4'
+  - '@vercel/functions@4.0.4'
+  - '@vercel/queue@0.12.1'
+  - mixpart@0.0.7
+
+onlyBuiltDependencies: []

@@ -1,0 +1,294 @@
+{
+  "sessionId": "ses_fixture_session",
+  "turnId": "trn_fixture_turn_2",
+  "opencodeUserMessageId": "msg_fixture_user_turn_2",
+  "startCursor": { "aggregateID": "ses_fixture_session", "seq": 7 },
+  "oldEvents": [
+    {
+      "id": "evt_old_inbox_enqueued",
+      "created": 1766000000000,
+      "metadata": {},
+      "type": "session.inbox.enqueued",
+      "durable": { "aggregateID": "ses_fixture_session", "seq": 4, "version": 1 },
+      "location": { "directory": "/vol/workspace" },
+      "data": {
+        "sessionID": "ses_fixture_session",
+        "inboxID": "msg_fixture_user_old",
+        "item": {
+          "type": "user",
+          "payload": { "text": "old instruction" },
+          "delivery": "steer"
+        }
+      }
+    },
+    {
+      "id": "evt_old_inbox_delivered",
+      "created": 1766000000100,
+      "metadata": {},
+      "type": "session.inbox.delivered",
+      "durable": { "aggregateID": "ses_fixture_session", "seq": 5, "version": 1 },
+      "location": { "directory": "/vol/workspace" },
+      "data": { "sessionID": "ses_fixture_session", "inboxID": "msg_fixture_user_old" }
+    },
+    {
+      "id": "evt_old_execution_started",
+      "created": 1766000000200,
+      "metadata": {},
+      "type": "session.execution.started",
+      "durable": { "aggregateID": "ses_fixture_session", "seq": 6, "version": 1 },
+      "location": { "directory": "/vol/workspace" },
+      "data": { "sessionID": "ses_fixture_session" }
+    },
+    {
+      "id": "evt_old_execution_succeeded",
+      "created": 1766000000300,
+      "metadata": {},
+      "type": "session.execution.succeeded",
+      "durable": { "aggregateID": "ses_fixture_session", "seq": 7, "version": 1 },
+      "location": { "directory": "/vol/workspace" },
+      "data": { "sessionID": "ses_fixture_session" }
+    }
+  ],
+  "turnEvents": [
+    {
+      "id": "evt_turn2_inbox_enqueued",
+      "created": 1766000001000,
+      "metadata": { "managedTurnId": "trn_unrelated_diagnostic_value" },
+      "type": "session.inbox.enqueued",
+      "durable": { "aggregateID": "ses_fixture_session", "seq": 8, "version": 1 },
+      "location": { "directory": "/vol/workspace" },
+      "data": {
+        "sessionID": "ses_fixture_session",
+        "inboxID": "msg_fixture_user_turn_2",
+        "item": {
+          "type": "user",
+          "payload": { "text": "Fix the tests" },
+          "delivery": "steer"
+        }
+      }
+    },
+    {
+      "id": "evt_turn2_inbox_delivered",
+      "created": 1766000001100,
+      "metadata": { "managedTurnId": "trn_unrelated_diagnostic_value" },
+      "type": "session.inbox.delivered",
+      "durable": { "aggregateID": "ses_fixture_session", "seq": 9, "version": 1 },
+      "location": { "directory": "/vol/workspace" },
+      "data": { "sessionID": "ses_fixture_session", "inboxID": "msg_fixture_user_turn_2" }
+    },
+    {
+      "id": "evt_turn2_execution_started",
+      "created": 1766000001200,
+      "metadata": {},
+      "type": "session.execution.started",
+      "durable": { "aggregateID": "ses_fixture_session", "seq": 10, "version": 1 },
+      "location": { "directory": "/vol/workspace" },
+      "data": { "sessionID": "ses_fixture_session" }
+    },
+    {
+      "id": "evt_turn2_step_started_1",
+      "created": 1766000001300,
+      "metadata": {},
+      "type": "session.step.started",
+      "durable": { "aggregateID": "ses_fixture_session", "seq": 11, "version": 1 },
+      "location": { "directory": "/vol/workspace" },
+      "data": {
+        "sessionID": "ses_fixture_session",
+        "assistantMessageID": "msg_fixture_assistant_turn2_1",
+        "agent": "build",
+        "model": { "providerID": "opencode-go", "id": "glm-5" },
+        "started": 1766000001300
+      }
+    },
+    {
+      "id": "evt_turn2_text_started_1",
+      "created": 1766000001400,
+      "metadata": {},
+      "type": "session.text.started",
+      "durable": { "aggregateID": "ses_fixture_session", "seq": 12, "version": 1 },
+      "location": { "directory": "/vol/workspace" },
+      "data": {
+        "sessionID": "ses_fixture_session",
+        "assistantMessageID": "msg_fixture_assistant_turn2_1",
+        "ordinal": 0
+      }
+    },
+    {
+      "id": "evt_turn2_text_delta_1",
+      "created": 1766000001450,
+      "metadata": {},
+      "type": "session.text.delta",
+      "location": { "directory": "/vol/workspace" },
+      "data": {
+        "sessionID": "ses_fixture_session",
+        "assistantMessageID": "msg_fixture_assistant_turn2_1",
+        "ordinal": 0,
+        "delta": "Working"
+      }
+    },
+    {
+      "id": "evt_turn2_tool_failed_1",
+      "created": 1766000001500,
+      "metadata": {},
+      "type": "session.tool.failed",
+      "durable": { "aggregateID": "ses_fixture_session", "seq": 13, "version": 1 },
+      "location": { "directory": "/vol/workspace" },
+      "data": {
+        "sessionID": "ses_fixture_session",
+        "assistantMessageID": "msg_fixture_assistant_turn2_1",
+        "id": "tool_turn2_1",
+        "error": { "type": "ToolError", "message": "command failed" },
+        "content": [{ "type": "text", "text": "command failed" }],
+        "metadata": {}
+      }
+    },
+    {
+      "id": "evt_turn2_step_ended_1",
+      "created": 1766000001600,
+      "metadata": {},
+      "type": "session.step.ended",
+      "durable": { "aggregateID": "ses_fixture_session", "seq": 14, "version": 1 },
+      "location": { "directory": "/vol/workspace" },
+      "data": {
+        "sessionID": "ses_fixture_session",
+        "assistantMessageID": "msg_fixture_assistant_turn2_1",
+        "finish": "tool-calls",
+        "cost": 0.001,
+        "tokens": { "input": 10, "output": 5 }
+      }
+    },
+    {
+      "id": "evt_turn2_step_started_2",
+      "created": 1766000001700,
+      "metadata": {},
+      "type": "session.step.started",
+      "durable": { "aggregateID": "ses_fixture_session", "seq": 15, "version": 1 },
+      "location": { "directory": "/vol/workspace" },
+      "data": {
+        "sessionID": "ses_fixture_session",
+        "assistantMessageID": "msg_fixture_assistant_turn2_2",
+        "agent": "build",
+        "model": { "providerID": "opencode-go", "id": "glm-5" },
+        "started": 1766000001700
+      }
+    },
+    {
+      "id": "evt_turn2_step_ended_2",
+      "created": 1766000001800,
+      "metadata": {},
+      "type": "session.step.ended",
+      "durable": { "aggregateID": "ses_fixture_session", "seq": 16, "version": 1 },
+      "location": { "directory": "/vol/workspace" },
+      "data": {
+        "sessionID": "ses_fixture_session",
+        "assistantMessageID": "msg_fixture_assistant_turn2_2",
+        "finish": "stop",
+        "cost": 0.002,
+        "tokens": { "input": 12, "output": 8 }
+      }
+    },
+    {
+      "id": "evt_turn2_execution_succeeded",
+      "created": 1766000001900,
+      "metadata": {},
+      "type": "session.execution.succeeded",
+      "durable": { "aggregateID": "ses_fixture_session", "seq": 17, "version": 1 },
+      "location": { "directory": "/vol/workspace" },
+      "data": { "sessionID": "ses_fixture_session" }
+    },
+    {
+      "id": "evt_turn2_after_terminal_renamed",
+      "created": 1766000002000,
+      "metadata": {},
+      "type": "session.renamed",
+      "durable": { "aggregateID": "ses_fixture_session", "seq": 18, "version": 1 },
+      "location": { "directory": "/vol/workspace" },
+      "data": { "sessionID": "ses_fixture_session", "title": "after terminal" }
+    }
+  ],
+  "assistantMessageIds": ["msg_fixture_assistant_turn2_1", "msg_fixture_assistant_turn2_2"],
+  "durableLog": [
+    {
+      "id": "evt_log_old_enqueued",
+      "created": 1766000000000,
+      "metadata": {},
+      "type": "session.inbox.enqueued",
+      "durable": { "aggregateID": "ses_fixture_session", "seq": 4, "version": 1 },
+      "location": { "directory": "/vol/workspace" },
+      "data": {
+        "sessionID": "ses_fixture_session",
+        "inboxID": "msg_fixture_user_old",
+        "item": {
+          "type": "user",
+          "payload": { "text": "old instruction" },
+          "delivery": "steer"
+        }
+      }
+    },
+    {
+      "id": "evt_log_old_succeeded",
+      "created": 1766000000300,
+      "metadata": {},
+      "type": "session.execution.succeeded",
+      "durable": { "aggregateID": "ses_fixture_session", "seq": 7, "version": 1 },
+      "location": { "directory": "/vol/workspace" },
+      "data": { "sessionID": "ses_fixture_session" }
+    },
+    {
+      "id": "evt_log_turn2_delivered",
+      "created": 1766000001100,
+      "metadata": {},
+      "type": "session.inbox.delivered",
+      "durable": { "aggregateID": "ses_fixture_session", "seq": 9, "version": 1 },
+      "location": { "directory": "/vol/workspace" },
+      "data": { "sessionID": "ses_fixture_session", "inboxID": "msg_fixture_user_turn_2" }
+    },
+    {
+      "id": "evt_log_turn2_execution_started",
+      "created": 1766000001200,
+      "metadata": {},
+      "type": "session.execution.started",
+      "durable": { "aggregateID": "ses_fixture_session", "seq": 10, "version": 1 },
+      "location": { "directory": "/vol/workspace" },
+      "data": { "sessionID": "ses_fixture_session" }
+    },
+    {
+      "id": "evt_log_turn2_step_started_1",
+      "created": 1766000001300,
+      "metadata": {},
+      "type": "session.step.started",
+      "durable": { "aggregateID": "ses_fixture_session", "seq": 11, "version": 1 },
+      "location": { "directory": "/vol/workspace" },
+      "data": {
+        "sessionID": "ses_fixture_session",
+        "assistantMessageID": "msg_fixture_assistant_turn2_1",
+        "agent": "build",
+        "model": { "providerID": "opencode-go", "id": "glm-5" },
+        "started": 1766000001300
+      }
+    },
+    {
+      "id": "evt_log_turn2_execution_succeeded",
+      "created": 1766000001900,
+      "metadata": {},
+      "type": "session.execution.succeeded",
+      "durable": { "aggregateID": "ses_fixture_session", "seq": 17, "version": 1 },
+      "location": { "directory": "/vol/workspace" },
+      "data": { "sessionID": "ses_fixture_session" }
+    },
+    {
+      "id": "evt_log_turn2_after_terminal_renamed",
+      "created": 1766000002000,
+      "metadata": {},
+      "type": "session.renamed",
+      "durable": { "aggregateID": "ses_fixture_session", "seq": 18, "version": 1 },
+      "location": { "directory": "/vol/workspace" },
+      "data": { "sessionID": "ses_fixture_session", "title": "after terminal" }
+    },
+    {
+      "type": "log.synced",
+      "aggregateID": "ses_fixture_session",
+      "seq": 18
+    }
+  ]
+}

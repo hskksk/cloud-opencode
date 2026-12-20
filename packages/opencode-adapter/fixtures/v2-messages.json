@@ -1,0 +1,85 @@
+{
+  "sessionId": "ses_fixture_session",
+  "messages": [
+    {
+      "id": "msg_fixture_model_switched",
+      "metadata": {},
+      "time": { "created": 1766000000000 },
+      "type": "model-switched",
+      "model": { "providerID": "opencode-go", "id": "glm-5" }
+    },
+    {
+      "id": "msg_fixture_user_1",
+      "metadata": { "managedTurnId": "trn_fixture_turn_1" },
+      "time": { "created": 1766000001000 },
+      "text": "Review the build failure",
+      "files": [
+        {
+          "data": "aGVsbG8=",
+          "mime": "text/plain",
+          "source": { "type": "inline" },
+          "name": "error.log"
+        }
+      ],
+      "agents": [{ "name": "build" }],
+      "skills": [{ "id": "skill_fixture" }],
+      "type": "user"
+    },
+    {
+      "id": "msg_fixture_assistant_1",
+      "metadata": { "trace": "fixture-1" },
+      "time": {
+        "created": 1766000002000,
+        "firstToken": 1766000002100,
+        "streamed": 1766000002500,
+        "completed": 1766000003000
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": { "providerID": "opencode-go", "id": "glm-5" },
+      "content": [
+        { "type": "reasoning", "text": "Checking the compiler output." },
+        {
+          "type": "tool",
+          "id": "tool_fixture_1",
+          "name": "bash",
+          "executed": true,
+          "state": {
+            "status": "completed",
+            "input": { "command": "npm test" },
+            "content": [{ "type": "text", "text": "tests passed" }]
+          },
+          "time": { "created": 1766000002200, "completed": 1766000002800 }
+        },
+        { "type": "text", "text": "The build is fixed." }
+      ],
+      "finish": "stop",
+      "cost": 0.0123,
+      "tokens": { "input": 100, "output": 20 }
+    },
+    {
+      "id": "msg_fixture_assistant_2",
+      "time": { "created": 1766000010000, "completed": 1766000012000 },
+      "type": "assistant",
+      "agent": "build",
+      "model": { "providerID": "opencode-go", "id": "glm-5", "variant": "high" },
+      "content": [{ "type": "text", "text": "Follow-up answer." }],
+      "finish": "error",
+      "error": { "type": "ProviderError", "message": "upstream failed" }
+    },
+    {
+      "id": "msg_fixture_shell",
+      "time": { "created": 1766000015000 },
+      "type": "shell",
+      "shellID": "sh_fixture",
+      "command": "ls",
+      "status": "exited"
+    },
+    {
+      "id": "msg_fixture_compaction",
+      "time": { "created": 1766000020000 },
+      "type": "compaction",
+      "state": "completed"
+    }
+  ]
+}
