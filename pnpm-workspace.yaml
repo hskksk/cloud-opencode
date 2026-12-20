@@ -2,6 +2,9 @@ packages:
   - packages/*
   - apps/*
 
+allowBuilds:
+  esbuild: true
+
 minimumReleaseAgeExclude:
   - '@opencode/client@2.6.4'
   - '@opencode/protocol@2.6.4'

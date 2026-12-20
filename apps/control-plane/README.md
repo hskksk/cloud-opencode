@@ -1,4 +1,4 @@
-# `@cloud-opencode/control-plane` (T08 + T09 + T10)
+# `@cloud-opencode/control-plane` (T08 + T09 + T10 + T12 + local dev)
 
 Hono + Vercel Functions の Control Plane。
 
@@ -32,6 +32,33 @@ Hono + Vercel Functions の Control Plane。
 
 Queue の `idempotencyKey` には常に `operationId` を使い、message payload にも同じ
 `operationId` を含めます。重複 publish / delivery は Queue と DB lease の両方で冪等です。
+
+## ローカル開発サーバー（Vercel 不要）
+
+`src/dev-server.ts` は Vercel Functions の代わりに素の Node HTTP で同じ Hono アプリを
+起動します。Vercel 専用サービスはローカル代替に配線されます。
+
+- Sandbox / Drive: `FakeRuntimeProvider` / `FakeVolumeProvider`
+- Queue: `FakeQueuePublisher` を in-process の `OperationWorker` が 200 ms ごとに drain
+- Realtime: Noop
+
+```bash
+# local Postgres（supabase start か検証用コンテナ）
+export DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres'
+export API_KEY_PEPPER='...' RUNTIME_TOKEN_SECRET='...'
+pnpm --filter @cloud-opencode/control-plane dev
+# または root で
+pnpm dev:control-plane
+```
+
+- `PORT`（既定 3000、`0` で空きポート）、`HOST`（既定 `127.0.0.1`）、`LOG_LEVEL`、
+  `DEV_REAPER=1`（60 秒ごとに Reaper 実行）を環境変数で指定できます。
+- `.env.local` / `.env` があれば起動時に読み込みます（export 済みの値を上書きしません）。
+- `CONTROL_PLANE_URL` 未設定時は `http://<HOST>:<PORT>` を使います（`PORT=0` の場合は
+  明示設定してください）。
+- API key は `scripts/manage-api-key.ts` で作成します（[runbook](../../docs/runbook.md) §2）。
+- 実際の Sandbox / Drive / Queue / cron は動かないため、実機 E2E は `vercel dev` または
+  Vercel 上の検証環境で行います。
 
 ## T09 API / callback
 

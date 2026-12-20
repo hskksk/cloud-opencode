@@ -28,10 +28,15 @@ pnpm test         # Vitest の projects 実行
 pnpm lint         # ESLint flat config
 pnpm format       # Prettier check
 pnpm check        # typecheck + lint + format + test
+pnpm dev:control-plane  # Control Plane をローカル Node サーバーとして起動（fake providers）
 ```
 
 `pnpm format:write` で自動整形できます。`.env.example` は
 [docs/design/operations.md](docs/design/operations.md) §18 の環境変数名に対応しています。
+
+`pnpm dev:control-plane` は Vercel を使わず、`apps/control-plane/src/dev-server.ts` を
+`tsx` で起動します（Sandbox / Drive / Queue は fake、DB は `DATABASE_URL` の local Postgres）。
+詳細は [apps/control-plane/README.md](apps/control-plane/README.md) を参照してください。
 
 ### 新しい package / app を追加するとき
 
