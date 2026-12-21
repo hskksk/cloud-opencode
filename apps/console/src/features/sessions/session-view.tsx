@@ -20,6 +20,8 @@ import {
   titleOf,
   turnStatuses,
 } from './presentation';
+import { useLifecycle } from './lifecycle';
+import { SessionActions } from './session-actions';
 import { useSessionData } from './session-data';
 import { Phase } from './session-list';
 
@@ -102,6 +104,28 @@ export function SessionView({
   );
   const stream = useTurnStream(id, streamTurnId, syncTurn);
   const connection = streamTurnId ? stream.snapshots.get(streamTurnId) : undefined;
+  const activeTurn = turns.find((turn) => turn.id === activeId);
+  const deleting = session?.phase === 'deleting';
+  const onDeleted = useCallback(() => {
+    refreshList();
+    router.replace('/sessions');
+  }, [refreshList, router]);
+  const lifecycle = useLifecycle({
+    id,
+    csrf,
+    applySession: data.adoptSession,
+    applyTurn: data.applyTurn,
+    refresh: data.refresh,
+    refreshList,
+    onDeleted,
+    onRecovery: setRecovery,
+  });
+
+  const sessionRemoved =
+    data.sessionError instanceof ConsoleApiError && data.sessionError.code === 'SESSION_NOT_FOUND';
+  useEffect(() => {
+    if (deleting && sessionRemoved) onDeleted();
+  }, [deleting, onDeleted, sessionRemoved]);
 
   const selectedId = selected?.id;
   useEffect(() => {
@@ -162,7 +186,6 @@ export function SessionView({
     );
   }
 
-  const deleting = session.phase === 'deleting';
   const historyStartsRuntime =
     session.runtime.state === 'stopped' && session.opencodeSessionId !== null;
   const canonical = new Map(messages.map((message) => [message.id, message]));
@@ -197,6 +220,12 @@ export function SessionView({
           <dd>{session.runtime.generation ?? '—'}</dd>
           <dt>Sandbox</dt>
           <dd className="mono">{session.runtime.sandboxSessionId ?? '—'}</dd>
+          <dt>起動時刻</dt>
+          <dd>{dateTime(session.runtime.startedAt)}</dd>
+          <dt>最終アクティビティ</dt>
+          <dd>{dateTime(session.runtime.lastActivityAt)}</dd>
+          <dt>OpenCode</dt>
+          <dd>{session.runtime.opencodeVersion ?? '—'}</dd>
           <dt>アイドル停止予定</dt>
           <dd>{dateTime(session.runtime.idleDeadline)}</dd>
         </dl>
@@ -208,6 +237,8 @@ export function SessionView({
           <dd className="mono">{session.volume.id}</dd>
           <dt>容量</dt>
           <dd>{session.volume.sizeGiB == null ? '—' : `${session.volume.sizeGiB} GiB`}</dd>
+          <dt>有効期限</dt>
+          <dd>{dateTime(session.volume.expiresAt)}</dd>
           <dt>最終保存</dt>
           <dd>{dateTime(session.volume.lastPersistedAt)}</dd>
         </dl>
@@ -246,6 +277,7 @@ export function SessionView({
           </button>
         )}
       </section>
+      <SessionActions session={session} active={Boolean(activeId)} lifecycle={lifecycle} />
     </>
   );
 
@@ -276,6 +308,19 @@ export function SessionView({
                 : historyStartsRuntime
                   ? '起動して履歴を読む'
                   : '会話履歴を取得'}
+            </button>
+          )}
+          {activeId && !deleting && (
+            <button
+              className="button danger"
+              disabled={Boolean(
+                lifecycle.pending ||
+                activeTurn?.status === 'aborting' ||
+                (activeTurn && TURN_TERMINAL_STATUSES.has(activeTurn.status)),
+              )}
+              onClick={() => void lifecycle.abort(activeId)}
+            >
+              {activeTurn?.status === 'aborting' ? '中断処理中' : 'Turn を中断'}
             </button>
           )}
           {mobile && (
@@ -330,6 +375,16 @@ export function SessionView({
             {historyError !== undefined && (
               <p className="notice danger" role="alert">
                 {errorText(historyError)}
+              </p>
+            )}
+            {lifecycle.notice && (
+              <p className="notice" role="status">
+                {lifecycle.notice}
+              </p>
+            )}
+            {lifecycle.error !== undefined && (
+              <p className="notice danger" role="alert">
+                {errorText(lifecycle.error)}
               </p>
             )}
             {recovery && (
@@ -450,7 +505,10 @@ export function SessionView({
         <Composer
           session={session}
           csrf={csrf}
-          blocked={Boolean(activeId || deleting || recovery || session.phase === 'stopping')}
+          active={Boolean(activeId)}
+          blocked={Boolean(
+            deleting || recovery || lifecycle.pending || session.phase === 'stopping',
+          )}
           onAccepted={(turn) => {
             setAccepted(turn);
             data.applyTurn(turn);
@@ -472,7 +530,19 @@ export function SessionView({
       </aside>
       {mobile && detailsOpen && (
         <Modal title="実行の詳細" onClose={closeDetails}>
-          <div className="details-content">{detail}</div>
+          <div className="details-content">
+            {lifecycle.notice && (
+              <p className="notice" role="status">
+                {lifecycle.notice}
+              </p>
+            )}
+            {lifecycle.error !== undefined && (
+              <p className="notice danger" role="alert">
+                {errorText(lifecycle.error)}
+              </p>
+            )}
+            {detail}
+          </div>
           <div className="dialog-actions">
             <button className="button" onClick={closeDetails}>
               閉じる

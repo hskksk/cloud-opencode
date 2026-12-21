@@ -577,3 +577,18 @@ dialog .notice {
   border-top: 1px solid var(--rule);
   overflow-wrap: anywhere;
 }
+
+.action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-bottom: 7px;
+}
+.destructive {
+  border-color: #9c1f18;
+  background: #9c1f18;
+  color: #fff;
+}
+.destructive:hover:not(:disabled) {
+  background: #751611;
+}
