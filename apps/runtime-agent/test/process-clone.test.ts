@@ -23,7 +23,7 @@ import {
   type SpawnedChildProcess,
 } from '../src/opencode/process.js';
 import { createDrivePaths } from '../src/paths.js';
-import { MockOpenCodeServer } from './support/mock-opencode-server.js';
+import { MockOpenCodeServer } from '@cloud-opencode/opencode-adapter';
 
 const tempRoots: string[] = [];
 

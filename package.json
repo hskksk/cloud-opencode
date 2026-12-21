@@ -11,6 +11,7 @@
   "scripts": {
     "typecheck": "tsc -b && tsc -p scripts/tsconfig.json",
     "dev:control-plane": "pnpm --filter @cloud-opencode/control-plane dev",
+    "dev:turn-e2e": "tsx scripts/dev-turn-e2e.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "lint": "eslint .",
@@ -20,6 +21,7 @@
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
+    "@hono/node-server": "2.1.13",
     "@types/node": "24.19.5",
     "eslint": "10.17.0",
     "globals": "17.15.0",

@@ -17,7 +17,7 @@ import { createDrivePaths, type DrivePaths } from '../../src/paths.js';
 import { createInternalApp } from '../../src/routes/internal.js';
 import { RuntimeAgentService } from '../../src/services/runtime-agent.js';
 import { FakeControlPlaneServer } from './fake-control-plane.js';
-import { MockOpenCodeServer } from './mock-opencode-server.js';
+import { MockOpenCodeServer } from '@cloud-opencode/opencode-adapter';
 
 export class TestClock {
   private currentMs: number;

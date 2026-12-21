@@ -60,6 +60,20 @@ pnpm dev:control-plane
 - 実際の Sandbox / Drive / Queue / cron は動かないため、実機 E2E は `vercel dev` または
   Vercel 上の検証環境で行います。
 
+### mock OpenCode での Turn 疎通
+
+Vercel も実 OpenCode CLI も使わず、Control Plane → 実 runtime-agent → mock OpenCode
+（`packages/opencode-adapter/src/mock-server.ts`）で Turn を 1 周させるスクリプトがあります。
+
+```bash
+DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres' \
+  pnpm dev:turn-e2e
+```
+
+Session 作成、ready Runtime の seed、runtime-agent 起動、message 送信、Turn 終端、
+公開 journal seq の連続性まで確認し、成功時に `PASS local turn e2e` を出力します。
+実際のモデル推論は行わず、OpenCode の HTTP API をモックします。
+
 ## T09 API / callback
 
 ### 公開 API

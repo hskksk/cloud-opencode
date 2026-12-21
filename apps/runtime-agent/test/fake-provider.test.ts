@@ -14,7 +14,7 @@ import {
   waitFor,
   type AgentHarness,
 } from './support/harness.js';
-import { MockOpenCodeServer } from './support/mock-opencode-server.js';
+import { MockOpenCodeServer } from '@cloud-opencode/opencode-adapter';
 
 const harnesses: AgentHarness[] = [];
 

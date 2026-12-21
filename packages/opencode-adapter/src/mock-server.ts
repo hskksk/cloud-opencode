@@ -1,9 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import {
-  FIXED_OPENCODE_VERSION,
-  OPENCODE_BASIC_AUTH_USERNAME,
-} from '@cloud-opencode/opencode-adapter';
+import { FIXED_OPENCODE_VERSION, OPENCODE_BASIC_AUTH_USERNAME } from './auth.js';
 
 export interface RecordedOpenCodeRequest {
   readonly method: string;
