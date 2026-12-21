@@ -98,6 +98,17 @@ test('authenticates, creates, retries, reconnects, reads, edits, aborts and dele
   ).toBeVisible();
   expect(await metrics()).toMatchObject({ aborts: 1, stops: 1 });
 
+  await page.getByRole('button', { name: '停止', exact: true }).click();
+  const start = page.getByRole('button', { name: '起動', exact: true });
+  await expect(start).toBeEnabled();
+  await start.click();
+  await expect(page.getByText('Runtime の起動を受け付けました。')).toBeVisible();
+
+  await prompt.fill('復旧要求');
+  await page.getByRole('button', { name: '送信 ↑', exact: true }).click();
+  await expect(page.getByRole('alert').filter({ hasText: 'fixture_request' })).toHaveCount(1);
+  await expect(page.getByRole('button', { name: '送信 ↑', exact: true })).toBeDisabled();
+
   await page.setViewportSize({ width: 390, height: 844 });
   const details = page.getByRole('button', { name: '詳細', exact: true });
   await details.focus();
@@ -114,6 +125,7 @@ test('authenticates, creates, retries, reconnects, reads, edits, aborts and dele
     '更新後の名前',
   );
   await page.getByRole('button', { name: '削除を実行' }).click();
+  await expect(page.getByRole('button', { name: '設定を編集' })).toBeDisabled();
   await expect(page).toHaveURL(/\/sessions$/);
   await page.getByRole('button', { name: 'セッション', exact: true }).click();
   await expect(

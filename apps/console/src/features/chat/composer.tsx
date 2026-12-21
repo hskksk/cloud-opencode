@@ -151,11 +151,12 @@ export function Composer({
     } catch (error) {
       if (mounted.current) {
         if (!uncertain(error)) update({ attempt: undefined });
-        if (error instanceof ConsoleApiError) {
-          if (error.code === 'SESSION_RECOVERY_REQUIRED') onRecovery(error);
-          if (error.status === 409) onSync();
+        if (error instanceof ConsoleApiError && error.status === 409) onSync();
+        if (error instanceof ConsoleApiError && error.code === 'SESSION_RECOVERY_REQUIRED') {
+          onRecovery(error);
+        } else {
+          setFailure(error);
         }
-        setFailure(error);
       }
     } finally {
       sending.current = false;

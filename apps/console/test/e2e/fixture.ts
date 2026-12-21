@@ -248,6 +248,7 @@ async function handle(request: IncomingMessage, response: ServerResponse) {
     if (prior) return json(response, turns.get(prior), 202);
     if (session.activeTurnId) return problem(response, 409, 'SESSION_BUSY');
     const input = await body(request);
+    if (input.text === '復旧要求') return problem(response, 409, 'SESSION_RECOVERY_REQUIRED');
     const turnId = `trn_BROWSER${++sequence}`;
     const turn = TurnSchema.parse({
       id: turnId,
