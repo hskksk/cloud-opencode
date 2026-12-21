@@ -1,119 +1,124 @@
-# Cloud OpenCode 管理コンソールの設計と実装計画
+# Cloud OpenCode セッションクライアントの設計と実装計画
 
-対象は [OpenAPI 3.1 v0.2.0](openapi.yaml) と [Control Plane の詳細設計](design-doc.md)。API の参照時点は `main@0bbd06c`。
+対象は [OpenAPI 3.1 v0.2.0](openapi.yaml)（`main@0bbd06c`）。[操作できる HTML モック](mockups/session-client.html) はダウンロードしてブラウザで開く。サンプルデータで送信、接続断と復帰、履歴取得、停止、削除、ログイン画面を確認できる。
 
-## 1. 目的と構成
+## 1. 目的と初版の範囲
 
-運用者がセッションを作成し、指示の実行から Sandbox の起動・停止、セッションの削除までを一つの画面で管理できるようにする。初版は API キーに紐づく単一オーナーを対象とする。全オーナー横断の監視、請求、API キー管理、Queue 操作は、それぞれの公開 API が整った段階で扱う。
+リポジトリを指定してセッションを作り、OpenCode に指示を出し、応答を読みながら次の指示を考え、あとで同じセッションに戻れる Web クライアント。主画面は会話で、Runtime と Drive は実行環境を確認するための補助情報とする。
 
-同じ pnpm workspace に `apps/console`（`@cloud-opencode/console`）を追加する。Next.js App Router と TypeScript を採用し、Control Plane とは別の Vercel プロジェクトにデプロイする。Node.js 24 と pnpm 11 は既存リポジトリの設定に合わせる。
+- 単一オーナーの既存セッションを一覧から開き、新規作成、会話、Turn の確認・中断、名前とメタデータの編集を行う。
+- Runtime の起動・停止とセッション削除は詳細パネルから行う。全オーナー横断の管理、API キー管理、請求、ファイル編集、ファイル添付は初版の対象外。
+- 指示、メッセージ、状態の正は Control Plane と OpenCode。クライアントが保持する会話は画面用の一時データとし、独自の会話データベースは追加しない。
 
-```text
-Browser ── 同一オリジン / アプリセッション ──> Console on Vercel
-                                                │
-                                                └── Bearer ──> Control Plane /v1
-```
+## 2. 画面と利用の流れ
 
-- 初版のログイン方式は GitHub OAuth を想定する。許可した GitHub アカウント ID をアプリ側で確認し、許可された利用者はデプロイ先に設定された同一オーナーを操作する。
-- サーバー側の API クライアントが Control Plane URL と Bearer キーを環境設定から取得する。接続先とパスはサーバーで決定する。データ取得、更新、SSE の各入口で認可を検証し、更新では Origin と CSRF 対策も適用する。
-- 初期表示の取得はサーバーから直接 API クライアントを使う。ブラウザからの更新と SSE は、同一オリジンの Route Handler を通す。オーナーのデータは共有キャッシュの対象外とし、API キー、指示本文、イベントの生データをアプリログへ出さない。
-- DTO、入力検証、Problem、イベント判定に [`@cloud-opencode/contracts`](../packages/contracts) を再利用する。API の追加・変更は OpenAPI と既存の契約テストを起点に確認する。
+| 画面 | 内容 |
+| --- | --- |
+| `/sessions` | 状態で絞り込めるセッション一覧。タイトル、更新時刻、状態を表示し、無題時は短縮 ID を表示する。新規作成やセッション選択の入口とする。フィルタ変更時はカーソルを破棄し、次ページには設定が一致する API の `nextCursor` を使う。 |
+| `/sessions/[sessionId]` | 左にセッション一覧、中央に会話と入力欄、右に Runtime・Drive・Turn 履歴。会話に指示、応答、起動やツールの短い進捗を時系列で置く。Turn を明示選択した場合は `?turn=` に同期する。狭い画面では会話を優先し、セッション一覧と詳細はボタンで開く。 |
+| 新規セッション | タイトル、GitHub URL、ref は任意。モデル、エージェント、許可ドメイン、Drive 容量、メタデータは詳細設定に置く。Drive 割り当て中を表示し、Sandbox と初回 clone は初回実行で開始されることを伝える。 |
+| `/login` | ホスト版におけるサインイン入口。指定した GitHub アカウントで続行し、認証後は元のセッションへの内部 URL に戻る。期限切れ時は会話の再取得へ復帰できるようにする。 |
 
-## 2. 画面と操作
+**初めて開くとき。** セッションと Turn 一覧から、指示と実行結果を復元する。応答本文は選択した Turn の journal から再生できる範囲を表示する。canonical な会話履歴は「会話履歴を取得」で読み込む。停止中はボタンを「起動して履歴を読む」とし、履歴の取得で Runtime が起動し得ることを伝える。状態確認と SSE 再生は Runtime を起動しない。履歴 API に起動を禁止するオプションがないため、表示・フィルタ・定期更新からは呼ばない。初回指示前は空の会話として表示する。
 
-| 画面 | ルート | 表示と操作 |
+**指示を送るとき。** 送信直後は入力を保持し、Turn 受理で一件のユーザーメッセージに結び付ける。入力はセッションごとに保持し、既存 Turn が実行中でも次の指示を下書きできる。送信は active Turn がなくなった後に行う。モデルとエージェントは詳細設定で上書きできる。選択肢の列挙 API がないため、初版は既定値と明示入力を用意する。
+
+**実行中に離れたとき。** 別セッションへの移動やタブ閉鎖では購読だけを解除する。開き直すと `activeTurnId` の購読を開始する。停止したい場合は対象 Turn ID を指定して「Turn を中断」を実行する。`202` を受付として示し、`aborted`、`completed`、`failed` の実結果を表示する。
+
+**応答を読むとき。** 本文は会話の列に表示し、ツールの過程は折りたたみにする。ユーザーが過去を読んでいる間はスクロールを維持して「最新へ」を表示する。応答の文字ごとの読み上げを避け、受理、再接続、終端などを読み上げる。履歴取得後は `opencodeUserMessageId` と `opencodeAssistantMessageIds` でキャッシュ内の過渡表示を canonical メッセージに差し替え、複数の assistant メッセージと履歴ページの重複を扱う。
+
+### 見た目と応答状態
+
+添付案の深緑、白い会話面、3列構成を採用する。背景 `#F3F5F4`、面 `#FFFFFF`、本文 `#17201D`、補助文字 `#55625D`、罫線 `#D5DCD9`、主操作 `#0F6B5C`。本文は IBM Plex Sans JP、ID は IBM Plex Mono を候補とし、モックは端末のフォントで開ける。状態はラベルと色を併用する。幅、キーボード操作、フォーカスの視認性、長いパスや日本語の折り返しを検証する。
+
+| 状態 | 表示と操作 |
+| --- | --- |
+| 作成直後・起動中 | Drive 割り当てと Runtime 起動は別表示。Turn の起動イベントが届く場合は現在の段階を表示。受理後に画面を閉じても実行が続くことを明示する。 |
+| 応答中・中断中 | 本文と最後に受信したイベント位置を表示。中断中も送信を待つ。詳細パネルから停止する場合は先に Turn 終端を待つ。 |
+| 接続断・再接続 | 会話を保持して「実行は続いています」と表示し、「今すぐ再接続」を提供。通信状態と Turn 状態を別に扱う。 |
+| イベント保持期限切れ | Turn の概要を残し、会話履歴を取得できることを示す。停止中の起動は明示操作を待つ。 |
+| 実行失敗 | 失敗理由と可能な次の操作を示す。clone 失敗時は URL・ref・許可リストの確認と新規作成を案内。 |
+| 復旧が必要 | `SESSION_RECOVERY_REQUIRED` では送信を止め、API が返した `requestId` を運用者に共有できるようにする。 |
+| 削除中 | 対象名と Drive／会話が消えることを確認して送信。受付後は更新操作を閉じ、tombstone が見えなくなったら一覧へ戻る。 |
+
+## 3. API と SSE
+
+### HTTP の割り当て
+
+| 操作 | HTTP | 用途 |
 | --- | --- | --- |
-| セッション一覧 | `/sessions` | タイトル、リポジトリ、Session の状態、Runtime の状態、最終活動を表で比較する。状態フィルタを URL に同期し、API の `nextCursor` で次ページを取得する。ヘッダーは API の疎通結果を示す。 |
-| セッション作成 | 一覧の「セッションを作成」 | タイトルと任意の GitHub URL／ref を最初に表示する。エージェント、モデル、許可する追加ドメイン、Drive 容量、メタデータは詳細設定に置く。作成結果の ID で詳細へ移動する。 |
-| セッション詳細 | `/sessions/[sessionId]?turn=…` | Turn 一覧、選択した Turn のタイムライン、Runtime と Drive の情報を表示する。指示送信、中断、Sandbox の起動・停止をここで行う。選択した Turn に直接アクセスできる。 |
-| 会話履歴 | 詳細の「会話」 | 「会話履歴を取得」からページ単位で取得する。停止中の Sandbox を起動する場合があることを取得前に伝える。初期表示、タブ切替、自動更新では履歴 API を呼ばない。 |
-| セッション設定 | 詳細の「設定」 | タイトルとメタデータを編集する。削除時は対象のセッション名と、Drive に保存したデータも消えることを確認ダイアログに示す。 |
-
-### レイアウトと視覚仕様
-
-```text
-セッション / example-repo                  実行中    [Turn を中断]
-──────────────────────────────────────────────────────────────
-実行履歴              選択中の Turn                   Runtime / Drive
-09:42  実行中         09:42:01  指示を受理             Sandbox 稼働中
-09:31  完了           09:42:03  Drive を接続           Generation 3
-09:18  失敗           09:42:08  Runtime 準備完了
-                      09:42:09  実行開始
-──────────────────────────────────────────────────────────────
-                      [ 次の指示を入力                 ] [送信]
-```
-
-- 実行タイムラインを詳細の中心に置く。受理、起動、実行、終端を時刻順に並べ、失敗した段階と理由を表示する。過去のイベントを読んでいる間はスクロール位置を維持する。
-- 背景は `#F2F5F8`、面は `#FFFFFF`、本文は `#182634`、補助文字は `#536476`、罫線は `#D7DFE8`、主操作は `#126B65`。本文は Noto Sans JP、ID とイベント番号は Geist Mono を使用する。
-- 広い画面は左に Turn 一覧、中央にタイムライン、右に Runtime と Drive を置く。狭い画面は「実行」「会話」「Runtime」を切り替える。長いリポジトリ名や ID は詳細で全文を確認できるようにする。
-- 状態は色とラベルで伝える。キーボードで操作できる一覧とタブ、可視フォーカス、確認後のフォーカス復帰、非同期状態の読み上げ、動きの軽減を確認する。
-
-## 3. 公開 API との対応
-
-| 操作 | HTTP | 画面 |
-| --- | --- | --- |
-| `getHealth` | `GET /v1/health` | API 疎通表示 |
-| `listSessions` | `GET /v1/sessions` | 一覧と状態フィルタ |
-| `createSession` | `POST /v1/sessions` | 作成 |
-| `getSession` | `GET /v1/sessions/{sessionId}` | 詳細、削除中の状態確認 |
-| `updateSession` | `PATCH /v1/sessions/{sessionId}` | タイトル・メタデータ編集 |
+| `getHealth` | `GET /v1/health` | 接続状態の診断。ログイン確認は別に行う |
+| `listSessions` | `GET /v1/sessions` | セッション一覧・絞り込み |
+| `createSession` | `POST /v1/sessions` | 新規作成 |
+| `getSession` | `GET /v1/sessions/{sessionId}` | 詳細と active Turn の取得 |
+| `updateSession` | `PATCH /v1/sessions/{sessionId}` | タイトルと metadata の編集 |
 | `deleteSession` | `DELETE /v1/sessions/{sessionId}` | 確認後の削除 |
 | `sendMessage` | `POST /v1/sessions/{sessionId}/messages` | 指示を送信 |
-| `listMessages` | `GET /v1/sessions/{sessionId}/messages` | 明示的な会話履歴の取得 |
-| `listTurns` | `GET /v1/sessions/{sessionId}/turns` | 実行履歴 |
-| `getTurn` | `GET /v1/sessions/{sessionId}/turns/{turnId}` | 選択中の Turn と終端確認 |
-| `streamTurnEvents` | `GET /v1/sessions/{sessionId}/turns/{turnId}/events` | タイムラインと再接続 |
-| `abortTurn` | `POST /v1/sessions/{sessionId}/abort` | 選択した active Turn を中断 |
-| `getRuntime` | `GET /v1/sessions/{sessionId}/runtime` | Runtime 状態と世代 |
-| `startRuntime` | `POST /v1/sessions/{sessionId}/runtime/start` | Sandbox の起動 |
-| `stopRuntime` | `POST /v1/sessions/{sessionId}/runtime/stop` | Sandbox の停止 |
+| `listMessages` | `GET /v1/sessions/{sessionId}/messages` | 明示取得する会話履歴 |
+| `listTurns` | `GET /v1/sessions/{sessionId}/turns` | 実行履歴と指示の概要 |
+| `getTurn` | `GET /v1/sessions/{sessionId}/turns/{turnId}` | 結果の確認と復旧 |
+| `streamTurnEvents` | `GET /v1/sessions/{sessionId}/turns/{turnId}/events` | ライブ応答・再購読・リプレイ |
+| `abortTurn` | `POST /v1/sessions/{sessionId}/abort` | 対象 Turn を指定して中断 |
+| `getRuntime` | `GET /v1/sessions/{sessionId}/runtime` | 状態・世代・アイドル停止予定 |
+| `startRuntime` | `POST /v1/sessions/{sessionId}/runtime/start` | 任意の事前起動 |
+| `stopRuntime` | `POST /v1/sessions/{sessionId}/runtime/stop` | Drive を保持して停止 |
 
-### 状態と再試行
+変更の `202` は受付として扱い、必要な詳細だけを再取得する。PATCH のタイトル消去は `null`、metadata の全消去は `{}`。`429` は `Retry-After` に従う。停止中に API が返す null の Sandbox ID、generation、時刻や、Drive の `lastPersistedAt` は値がない状態として表示する。
 
-- Session の `phase`、Runtime の `state`、Turn の `status` はそれぞれ API の値を表示する。作成直後の `201 provisioning` は「Drive を割り当て中」と示す。Runtime 停止中は Sandbox ID、generation、停止予定などの null を区別して表示する。
-- 起動・停止・中断・削除の `202` は受付として表示する。必要な詳細を再取得して結果を確定する。中断には `turnId` を指定し、競合で `completed` に着地した場合も最終状態を表示する。削除中は更新操作を制限し、tombstone が見えなくなったら一覧へ戻れるようにする。
-- active Turn があるときは中断の導線を示し、停止は Turn の終端後に行う。Runtime の停止は Drive を保持する。`409` では最新状態を取得し、競合の内容に応じて次の操作を案内する。
-- タイトルの消去には `null` を使用する。メタデータは PATCH で全体を置き換え、全消去は `{}` を送信する。フィルタや並び順を変えたときは、直前の一覧カーソルを破棄する。
-- 各 POST の論理操作に `Idempotency-Key` を割り当てる。送信結果が不明な場合は、契約の保持期間内に同じキーと本文で再試行する。編集後は新しい操作として扱う。`429` は `Retry-After` を尊重し、障害表示には取得できた `requestId` を添える。
+### 送信と購読の選択
 
-### Turn のライブ表示
+| 経路 | 振る舞い |
+| --- | --- |
+| **Web 初版の既定** | `POST /messages` は `Accept: application/json` で `202 + Turn`。Turn ID を得てから同一オリジンの GET 中継を `fetch` で開く。二段階でも journal が seq 0 から返すため、GET 前に発生したイベントを再生できる。 |
+| **API の POST SSE** | `Accept: text/event-stream` では `200` と最初の `turn.accepted` を受け取る。既知の Turn の復帰は GET。将来 Web で採用する場合、最初のイベントより前の切断は元の本文・キーで JSON 受理へ再試行し、ID を回収する。 |
+| **二重実行の防止** | POST ごとに `Idempotency-Key` を用意する。応答が不明なら保持期限（48 時間）内に元の本文とキーで再試行する。`Accept` はハッシュ対象外。変更済みの本文には新しいキーを使い、期限経過後や確定した失敗からの再実行はユーザーが明示する。 |
 
-1. `Accept: application/json` で指示を送信する。`202` から Turn ID を得て、同一オリジンの SSE 入口を購読する。
-2. 初回はカーソルを省略して seq 0 から表示する。切断時は最後に表示した seq、`stream.continue` を受けたときは `afterSeq` から排他的に再開する。Turn ID と seq で重複を防ぐ。
-3. `turn.completed`、`turn.failed`、`turn.aborted` で Turn を確定する。接続だけが切れた場合は Turn を確認し、実行中なら再接続する。終端、画面離脱、Turn の切替で不要になった接続は閉じる。
-4. `410 JOURNAL_EXPIRED` ではイベントの保持期間（Turn 終端から 24 時間）の経過を示し、`getTurn` で結果表示を続ける。OpenCode の会話履歴は会話タブから取得できる。
+```mermaid
+sequenceDiagram
+    participant B as ブラウザ
+    participant W as Console
+    participant C as Control Plane
+    B->>W: 指示と Idempotency-Key
+    W->>C: POST messages / Accept application/json
+    C-->>B: Console 経由で 202 と Turn ID
+    B->>W: GET Turn events
+    W->>C: GET events / Accept text/event-stream
+    C-->>B: Console 経由で seq 0 から中継
+    C-->>B: stream.continue / afterSeq
+    B->>W: GET Turn events / Last-Event-ID
+    W->>C: 同じカーソルで再購読
+    C-->>B: Console 経由で終端イベント
+```
 
-## 4. 実装計画
+### 受信・再接続・履歴との統合
 
-### 1. 接続と認証
+1. **中継。** サーバーでセッションを認可後、許可した API パスに Bearer を付ける。SSE 本文はバッファリングせずに中継し、キャッシュ対象外とする。ブラウザ切断は上流の購読終了に伝播させる。実行を中断する API は別操作とする。GET の初回 HTTP エラーを読めるよう、ブラウザでは `fetch` と SSE パーサーを使う。
+2. **解析。** バイト分割された UTF-8、複数 `data:` 行、CRLF、keep-alive コメントを扱う。公開 `id` が Turn 内の seq であり、OpenCode 独自 ID や durable seq とは区別する。Turn ごとに最後に適用した seq を保持し、同じ seq の再配信を無視する。欠番は見過ごさず最後の適用位置から取り直す。
+3. **投影。** `turn.accepted`、`runtime.starting`、`runtime.ready` と `turn.started` を進捗へ変換する。`opencode.event` は対応済みの OpenCode V2 payload のみ読む。例として `session.text.delta` の `assistantMessageID` と `ordinal` ごとに本文を一時構築する。未知イベントはスキップし、対応済みのツールの状態だけを表示する。本文はテキストまたはサニタイズ済み Markdown として描画する。fixture で実 payload と表示を照合する。
+4. **再開。** 初回はカーソルを省略。続きは `Last-Event-ID` または `after` の片方を指定し、受信済み seq の次から読む。`stream.continue` は seq を消費しない。受信した `afterSeq` がローカルの適用位置と一致するときはすぐに再接続する。適用済みイベントがない場合はカーソルを省略する。予期しない EOF は `getTurn` で状態を照会し、実行中または未取得の終端があればバックオフ付きで再購読する。再読み込みで会話の投影が消えたら seq 0 から再生する。
+5. **結果。** 終端イベントまたは `getTurn` の `completed`、`failed`、`aborted` で結果を表示する。`410 JOURNAL_EXPIRED` で購読を止め、概要を保持する。Turn 終端後24時間を過ぎた本文は明示的に取得する会話履歴から読む。`400 INVALID_CURSOR` は状態照会後にローカル投影を破棄して一度だけ先頭から再生する。`401` はアプリの認証切れと上流キーの設定エラーを区別する。
+6. **予算。** Vercel では Control Plane と Console の二つの Function の接続時間上限がある。Console の上限を検証環境で確認し、短い方の期限で接続が閉じても上記の手順で復帰する。表示中の Turn 一件を購読し、画面を切り替えると不要な購読を閉じる。
 
-- [ ] `apps/console` の workspace 設定と、サーバー側の API クライアント・認証を追加する。
-- [ ] ローカルでは契約 fixture で疎通を確認する。検証用 Control Plane が用意できたら、実デプロイの `/v1/health` と認証付き一覧を確認する。
-- [ ] 未認証・権限外のアクセスが上流に届かず、ログイン後のブラウザ通信や配信データに Bearer キーが含まれないことを確認する。
+## 4. ログインと Vercel への配置
 
-### 2. 一覧・詳細・作成
+**共有 URL へ公開する場合はログインが必要。** Control Plane の Bearer キーは人のログインを表すものではなく、同じキーで API を呼ぶ利用者はそのオーナーの会話と操作権限を共有する。初版は一人または少人数の同一オーナー利用を想定し、GitHub OAuth と不変の GitHub アカウント ID の許可リストを推奨する。既存の組織 SSO がある場合は、同じ認可条件で置き換えられる。
 
-- [ ] 一覧、セッション詳細の外枠、作成フォーム、設定フォームを実装する。
-- [ ] 空一覧、ページ送り、フィルタ切替、無効なカーソル、作成直後の Drive 割り当て中、タイトル消去とメタデータ全置換を確認する。
+- `apps/console` に Next.js App Router と TypeScript のアプリを作り、同じリポジトリの別 Vercel プロジェクトに配置。Node.js 24 と pnpm 11 は既存設定に合わせる。サーバー側クライアントは [共有 DTO・バリデーション](../packages/contracts) を使う。
+- ブラウザは同一オリジンの HTTP と SSE のみを使う。アプリ認証のセッション Cookie は HttpOnly・Secure・SameSite を設定する。各読み取り、更新、購読で認可を行い、更新は Origin と CSRF を検証する。ログアウト時にブラウザは購読を閉じる。中継の接続時間はアプリセッションの有効期限を超えないようにし、再接続ごとに再認可する。
+- API URL と Bearer キーはデプロイ環境ごとにサーバー側に置く。ブラウザ指定の上流 URL、任意プロキシ、ブラウザへのキー返却、URL へのキー埋め込みを避ける。アプリのログは許可した操作名、ステータス、`requestId` を中心にし、会話・認証情報を共有キャッシュとログの対象から外す。
+- 静的モックはログインの見た目も含むローカルデモ。最初の PR Preview は合成データで検証する。実 API を使う Preview は検証用オーナーとキーを使い、ホスト側の認証を適用する。Production は別設定とする。
+- 将来オーナーごとにデータを分ける場合は、ログイン主体と API の owner をサーバー側で結び付ける設計を追加する。
 
-### 3. Turn とイベント
+## 5. 実装順と完了条件
 
-- [ ] 指示送信、Turn の選択、SSE 中継、タイムライン、会話の明示取得を実装する。
-- [ ] 二重送信、seq 0、重複イベント、意図的な接続切断、`stream.continue`、保持期限切れを fixture で確認する。詳細を開くだけで会話の取得 API を呼ばないことを確認する。
+| 工程 | 変更する場所 | 完了条件 |
+| --- | --- | --- |
+| 1. 接続・認証 | `apps/console/app/login`、`src/server/`、`app/api/` | モック上流で未認証・許可外を拒否し、レスポンス、HTML、ログに Bearer が出ない。検証環境で health と認証付き一覧が通る。 |
+| 2. セッションと会話 | `app/sessions/`、`src/features/sessions/` | 作成から最初の指示への導線、状態絞り込み、URL 復元、空・失敗・読み込み、明示履歴取得を確認する。停止中の表示だけでは履歴 API を呼ばない。 |
+| 3. ライブ Turn | `src/features/chat/`、`app/api/` の events 中継 | 二重送信、途中の UTF-8 分割、seq 0、継続、欠番、未知イベント、複数の assistant メッセージ、再読み込み、410、認証切れをテスト。接続を切っても実行が継続し、復帰後に本文が重複しない。 |
+| 4. ライフサイクル | `src/features/sessions/` の詳細と設定 | 中断と完了の競合、実行中の停止拒否、Drive の保持、復旧要求、削除中の更新制限を確認する。 |
+| 5. Vercel Preview | アプリのビルドと既存 CI、Console 用 Vercel プロジェクト | 型検査とビルドを通す。固定データで PC・モバイル・キーボードを確認した後、検証用セッションで作成→指示→接続断と復帰→終端→停止→明示履歴取得→削除を通す。 |
 
-### 4. Sandbox の操作と削除
+実装着手時に、検証用 Control Plane の接続先、ログインの許可アカウント、Vercel 上での実パスと SSE 上限を確認する。SSE とライフサイクルの詳細は [既存のイベント設計](design/event-streaming.md) を参照する。
 
-- [ ] Sandbox の起動・停止、Turn ID を指定した中断、セッション削除を実装する。処理中の状態に限って必要な情報を更新する。
-- [ ] 実行中の停止拒否、中断と完了の競合、停止後の Drive 保持、再起動後の世代変更、削除中の更新拒否を確認する。
-
-### 5. Vercel Preview と受け入れ
-
-- [ ] Console 用 Vercel プロジェクトの Root Directory を `apps/console` に設定し、workspace の共有パッケージを含めてビルドする。既存 CI にフロントエンドの型検査・テスト・ビルドを組み込む。
-- [ ] 固定データの PR Preview を PC とモバイルで確認する。実 API への接続は、検証用 Control Plane・オーナー・キーを使用する。Production の接続先と認証設定は検証環境から分離する。
-- [ ] 検証用セッションで作成、起動、指示、SSE の切断と再開、中断または終端、停止、削除を通す。二つの Vercel Function を経由する SSE の接続時間と切断時の解放も確認する。
-
-## 参考
-
-- デザインの方向性とレビュー観点は Anthropic の [frontend-design](https://skills.sh/anthropics/skills/frontend-design) と Vercel の [web-design-guidelines](https://skills.sh/vercel-labs/agent-skills/web-design-guidelines) を参照。
-- 工程と完了条件の分解は Superpowers の [writing-plans](https://skills.sh/obra/superpowers/writing-plans) を参照。
-- デプロイ構成は [Vercel のモノレポドキュメント](https://vercel.com/docs/monorepos) を参照。
+画面・レビューの判断には [Anthropic frontend-design](https://skills.sh/anthropics/skills/frontend-design) と [Vercel web-design-guidelines](https://skills.sh/vercel-labs/agent-skills/web-design-guidelines) を使い、工程の分割には [Superpowers writing-plans](https://skills.sh/obra/superpowers/writing-plans) を使った。

@@ -1,0 +1,729 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+  <title>Cloud OpenCode · セッションクライアント</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --surface: #fff; --canvas: #f3f5f4; --ink: #17201d; --muted: #55625d;
+      --rule: #d5dcd9; --control: #84958e; --accent: #0f6b5c; --accent-dark: #094e43;
+      --tint: #e3efeb; --warn: #fff0d1; --warn-ink: #754500; --danger: #9c1f18;
+      --mono: "IBM Plex Mono", ui-monospace, monospace;
+      font: 14px/1.6 "IBM Plex Sans JP", system-ui, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; color: var(--ink); background: var(--canvas); }
+    body, html { height: 100%; }
+    button, input, select, textarea { color: inherit; font: inherit; }
+    button, select { cursor: pointer; }
+    button { touch-action: manipulation; }
+    button:disabled { cursor: default; opacity: .56; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    h1, h2, h3, p, dl, dd, ul, ol { margin: 0; }
+    [hidden] { display: none !important; }
+    .skip, .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .skip:focus { width: auto; height: auto; clip-path: none; z-index: 10; padding: 8px; background: white; }
+    .shell { min-height: 100%; height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr); }
+    .top { display: flex; align-items: center; gap: 10px; padding: 9px 22px; background: var(--surface); border-bottom: 1px solid var(--rule); }
+    .mark { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 7px; background: var(--accent-dark); color: white; font: 700 15px var(--mono); }
+    .brand { font-weight: 750; letter-spacing: -.02em; }
+    .demo-short { display: none; }
+    .demo-label { margin-inline-start: auto; color: var(--muted); font-size: 12px; }
+    .workspace { display: grid; grid-template-columns: 256px minmax(0, 1fr) 280px; min-height: 0; }
+    .sidebar, .details { min-width: 0; min-height: 0; overflow: auto; }
+    .sidebar { padding: 20px 14px; border-right: 1px solid var(--rule); }
+    .details { padding: 20px 17px; border-left: 1px solid var(--rule); background: #f8faf9; }
+    .sidebar h2, .details h2 { font-size: 14px; }
+    .pane-title { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 0 0 14px; }
+    .button { display: inline-flex; justify-content: center; align-items: center; min-height: 38px; gap: 6px; padding: 6px 12px; border: 1px solid var(--control); border-radius: 8px; background: var(--surface); font-weight: 620; }
+    .button:hover:not(:disabled) { background: var(--canvas); }
+    .primary { background: var(--accent); color: white; border-color: var(--accent); }
+    .primary:hover:not(:disabled) { background: var(--accent-dark); }
+    .quiet { border-color: transparent; background: transparent; color: var(--accent-dark); }
+    .danger { color: var(--danger); }
+    .full { width: 100%; }
+    .sidebar label, .field label { display: block; margin-bottom: 4px; font-size: 12px; font-weight: 650; }
+    .filter { margin: 18px 0 12px; }
+    input, select, textarea { border: 1px solid var(--control); border-radius: 8px; min-height: 38px; background: white; padding: 7px 10px; }
+    .filter select, .field input, .field textarea { width: 100%; }
+    .session-list, .turn-list, .tools { list-style: none; padding: 0; }
+    .session-list li + li, .turn-list li + li { margin-top: 4px; }
+    .record { border: 1px solid transparent; border-radius: 8px; width: 100%; text-align: left; background: transparent; padding: 9px 10px; overflow-wrap: anywhere; }
+    .record:hover { background: #eaf0ed; }
+    .record[aria-current] { border-color: #c3d9d0; background: var(--tint); }
+    .record strong { display: block; font-size: 13px; }
+    .record-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 5px; color: var(--muted); font-size: 11px; }
+    .pill { display: inline-flex; align-items: center; gap: 6px; min-height: 23px; padding: 1px 8px; border-radius: 20px; background: #e9edeb; color: #45514c; font-size: 11px; font-weight: 650; white-space: nowrap; }
+    .pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+    .busy, .idle, .completed { background: var(--tint); color: var(--accent-dark); }
+    .starting, .aborting { background: var(--warn); color: var(--warn-ink); }
+    .error, .failed { background: #f8e4df; color: var(--danger); }
+    .chat { display: grid; min-width: 0; min-height: 0; grid-template-rows: auto minmax(0, 1fr) auto; background: var(--surface); }
+    .chat-head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 15px 24px; border-bottom: 1px solid var(--rule); }
+    .chat-title { min-width: 0; flex: 1 1 230px; }
+    .chat-head h1 { font-size: clamp(17px, 2vw, 23px); line-height: 1.32; letter-spacing: -.025em; overflow-wrap: anywhere; }
+    .repo, .small { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+    .repo, .mono { font-family: var(--mono); }
+    .chat-head .pill { margin-left: auto; }
+    .messages { padding: 25px 24px 18px; overflow: auto; overscroll-behavior: contain; }
+    .conversation, .composer-inner { max-width: 740px; margin-inline: auto; }
+    .conversation > * + * { margin-top: 20px; }
+    .user { max-width: 88%; margin-left: auto; padding: 12px 15px; border: 1px solid #d1e2da; border-radius: 13px 13px 4px 13px; background: #ebf4ef; overflow-wrap: anywhere; white-space: pre-wrap; }
+    .assistant { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 11px; }
+    .avatar { display: grid; place-items: center; width: 26px; height: 26px; border: 1px solid #b7d2c5; border-radius: 7px; color: var(--accent-dark); background: var(--tint); font: 750 12px var(--mono); }
+    .assistant h2 { font-size: 13px; margin-bottom: 7px; }
+    .assistant p { overflow-wrap: anywhere; white-space: pre-wrap; }
+    .toolbox { margin: 12px 0; border: 1px solid var(--rule); border-radius: 8px; background: #fafbf9; }
+    .toolbox summary { padding: 8px 11px; font-size: 12px; cursor: pointer; }
+    .tools li { border-top: 1px solid var(--rule); padding: 8px 10px; display: flex; justify-content: space-between; gap: 10px; line-height: 1.45; overflow-wrap: anywhere; }
+    .tools code { font-size: 12px; }
+    .strip { border: 1px solid var(--rule); border-left: 3px solid var(--accent); border-radius: 8px; padding: 10px 12px; background: #f3f8f5; font-size: 13px; }
+    .strip p + p, .strip .button { margin-top: 7px; }
+    .strip.warn { border-left-color: #b47010; background: #fffaef; }
+    .strip.fail { border-left-color: var(--danger); background: #fdf3f1; }
+    .composer { border-top: 1px solid var(--rule); padding: 11px 24px 16px; background: var(--surface); }
+    .composer textarea { display: block; width: 100%; min-height: 65px; max-height: 140px; resize: vertical; border-color: var(--control); padding: 10px; }
+    .compose-status { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 7px; font-size: 12px; color: var(--muted); margin-bottom: 7px; }
+    .compose-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+    .compose-controls .primary { margin-left: auto; }
+    .compose-controls input { width: min(150px, 100%); min-width: 0; }
+    .details section { padding: 14px 0; border-top: 1px solid var(--rule); }
+    .details h3 { font-size: 12px; margin-bottom: 9px; }
+    .details dl { font-size: 12px; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px 10px; }
+    .details dt { color: var(--muted); }
+    .details dd { text-align: right; overflow-wrap: anywhere; }
+    .details section > .button { margin-top: 10px; }
+    .turn-list .record { padding: 7px 6px; font-size: 12px; }
+    .details .small { margin-top: 6px; }
+    .mobile, .overlay { display: none; }
+    dialog { max-width: min(520px, calc(100% - 28px)); max-height: calc(100% - 36px); width: 100%; padding: 22px; border: 1px solid var(--rule); border-radius: 14px; color: var(--ink); background: white; }
+    dialog::backdrop { background: rgb(23 32 29 / .44); }
+    dialog h2 { font-size: 19px; margin-bottom: 8px; }
+    .field { margin-top: 11px; }
+    dialog details { margin-top: 13px; }
+    dialog summary { cursor: pointer; }
+    .dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+    .login { align-self: center; justify-self: center; width: min(435px, calc(100% - 32px)); padding: 26px; border: 1px solid var(--rule); border-radius: 14px; background: white; }
+    .login p, .login button { margin-top: 12px; }
+    @media (max-width: 1050px) {
+      .workspace { grid-template-columns: 222px minmax(0, 1fr) 226px; }
+    }
+    @media (max-width: 850px) {
+      .workspace { display: block; position: relative; }
+      .chat { height: 100%; }
+      .top { padding-inline: 12px; }
+      .sidebar, .details { display: none; position: absolute; inset-block: 0; width: min(300px, 88vw); z-index: 3; background: var(--canvas); }
+      .sidebar { left: 0; }
+      .details { right: 0; }
+      .workspace[data-panel="sessions"] .sidebar, .workspace[data-panel="details"] .details { display: block; }
+      .workspace[data-panel]:not([data-panel=""]) .overlay { display: block; position: absolute; z-index: 2; inset: 0; width: 100%; background: rgb(23 32 29 / .35); border: 0; }
+      .mobile { display: inline-flex; }
+      .chat-head, .messages, .composer { padding-inline: 14px; }
+    }
+    @media (max-width: 430px) {
+      .top { gap: 7px; }
+      .top .brand, .top .button { font-size: 12px; white-space: nowrap; }
+      .top .button { padding-inline: 6px; }
+      .top .mark, .demo-full { display: none; }
+      .demo-short { display: inline; white-space: nowrap; }
+      .chat-head { padding-block: 10px; gap: 6px; }
+      .chat-title { flex-basis: 100%; }
+      .chat-head .pill { margin-left: 0; }
+      .chat-head .button { font-size: 12px; padding-inline: 7px; }
+      .compose-controls input { flex: 1 1 85px; width: 0; font-size: 13px; }
+      .compose-controls .button, .chat-head .button, .top .button { min-height: 42px; }
+    }
+  </style>
+</head>
+<body>
+  <a href="#chat-title" class="skip">会話に移動</a>
+  <div class="shell">
+    <header class="top">
+      <button class="button quiet mobile" id="show-sessions" aria-controls="sessions-pane" aria-expanded="false">セッション</button>
+      <span class="mark" aria-hidden="true">&gt;_</span>
+      <span class="brand">Cloud OpenCode</span>
+      <span class="demo-label"><span class="demo-full">モック · サンプルデータ</span><span class="demo-short">モック</span></span>
+      <button class="button quiet" id="logout">ログアウト</button>
+    </header>
+    <div class="workspace" id="workspace" data-panel="">
+      <button class="overlay" id="overlay" aria-label="パネルを閉じる" tabindex="-1"></button>
+      <aside class="sidebar" id="sessions-pane" aria-label="セッション">
+        <div class="pane-title"><h2>セッション</h2><button class="button quiet mobile" data-close>閉じる</button></div>
+        <button class="button primary full" id="new-session">＋ 新しいセッション</button>
+        <div class="filter">
+          <label for="phase">状態で絞り込む</label>
+          <select id="phase"><option value="">すべて</option><option value="busy">実行中</option><option value="idle">待機中</option><option value="starting">起動中</option><option value="stopped">停止中</option><option value="error">要確認</option></select>
+        </div>
+        <ul class="session-list" id="sessions"></ul>
+      </aside>
+      <main class="chat" id="chat">
+        <header class="chat-head">
+          <div class="chat-title"><h1 id="chat-title" tabindex="-1"></h1><p class="repo" id="repo"></p></div>
+          <span class="pill" id="session-state"></span>
+          <button class="button" id="history">会話履歴を取得</button>
+          <button class="button danger" id="abort" hidden>Turn を中断</button>
+          <button class="button mobile" id="show-details" aria-controls="details-pane" aria-expanded="false">詳細</button>
+        </header>
+        <div class="messages" id="messages" tabindex="0" aria-label="会話">
+          <div class="conversation" id="conversation"></div>
+        </div>
+        <form class="composer" id="composer">
+          <div class="composer-inner">
+            <div class="compose-status">
+              <span id="send-status" role="status"></span>
+              <button type="button" class="button quiet" id="latest" hidden>最新へ ↓</button>
+              <button type="button" class="button quiet" id="disconnect" hidden>接続断を試す</button>
+            </div>
+            <label for="prompt" class="sr-only">OpenCode への指示</label>
+            <textarea id="prompt" name="prompt" maxlength="32000" placeholder="OpenCode への指示を入力…"></textarea>
+            <div class="compose-controls">
+              <label for="model" class="sr-only">モデル</label><input id="model" name="model" placeholder="モデル · 既定">
+              <label for="agent" class="sr-only">エージェント</label><input id="agent" name="agent" placeholder="エージェント">
+              <button class="button primary" id="send" type="submit">送信 ↑</button>
+            </div>
+          </div>
+        </form>
+      </main>
+      <aside class="details" id="details-pane" aria-label="実行の詳細">
+        <div class="pane-title"><h2>実行の詳細</h2><button class="button quiet mobile" data-close>閉じる</button></div>
+        <div id="details"></div>
+      </aside>
+    </div>
+    <main class="login" id="login" hidden>
+      <h1>Cloud OpenCode にログイン</h1>
+      <p>共有環境では、許可された GitHub アカウントでセッションを開きます。</p>
+      <p class="small">モックでは GitHub に接続せず、サンプルの会話に戻ります。</p>
+      <button class="button primary full" id="login-button">GitHub で続行（モック）</button>
+    </main>
+  </div>
+
+  <dialog id="create-dialog" aria-labelledby="create-title">
+    <form method="dialog" id="create-form">
+      <h2 id="create-title">新しいセッション</h2>
+      <p class="small">作成時は Drive を用意します。Sandbox と初回の clone は最初の指示で開始します。</p>
+      <div class="field"><label for="title">タイトル</label><input id="title" name="title" maxlength="200" placeholder="例　README の英訳…"></div>
+      <div class="field"><label for="source">GitHub リポジトリ</label><input type="url" id="source" name="source" placeholder="https://github.com/owner/repo" aria-describedby="source-help"><p class="small" id="source-help">許可リストに登録されたリポジトリを指定できます。</p></div>
+      <div class="field"><label for="ref">ブランチ・タグ・コミット</label><input id="ref" name="ref" maxlength="255" placeholder="省略時は既定ブランチ"></div>
+      <details>
+        <summary>詳細設定</summary>
+        <div class="field"><label for="create-model">モデル</label><input id="create-model" name="model" placeholder="provider/model"></div>
+        <div class="field"><label for="create-agent">エージェント</label><input id="create-agent" name="agent" placeholder="サービスの既定値"></div>
+        <div class="field"><label for="domains">追加で許可するドメイン</label><input id="domains" name="domains" placeholder="example.com"></div>
+        <div class="field"><label for="size">Drive 容量（GiB）</label><input type="number" min="1" id="size" name="size"></div>
+        <div class="field"><label for="create-metadata">メタデータ（JSON）</label><textarea id="create-metadata" name="metadata" rows="2" placeholder='{"team":"docs"}'></textarea></div>
+      </details>
+      <div class="dialog-actions"><button type="button" class="button" data-cancel>キャンセル</button><button class="button primary" type="submit">セッションを作成</button></div>
+    </form>
+  </dialog>
+  <dialog id="settings-dialog" aria-labelledby="settings-title">
+    <form method="dialog" id="settings-form">
+      <h2 id="settings-title">セッションの設定</h2>
+      <div class="field"><label for="edit-title">タイトル</label><input id="edit-title" name="title" maxlength="200"></div>
+      <div class="field"><label for="edit-metadata">メタデータ（JSON）</label><textarea id="edit-metadata" name="metadata" rows="3"></textarea></div>
+      <p class="small">保存すると、メタデータ全体を置き換えます。</p>
+      <div class="dialog-actions"><button type="button" class="button" data-cancel>キャンセル</button><button class="button primary" type="submit">保存</button></div>
+    </form>
+  </dialog>
+  <dialog id="delete-dialog" aria-labelledby="delete-title">
+    <form method="dialog" id="delete-form">
+      <h2 id="delete-title">セッションを削除</h2>
+      <p id="delete-copy"></p>
+      <div class="dialog-actions"><button type="button" class="button" data-cancel>キャンセル</button><button class="button danger" type="submit">セッションを削除する</button></div>
+    </form>
+  </dialog>
+  <script>
+    const byId = (id) => document.getElementById(id);
+    const element = (tag, className, content) => {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (content) node.textContent = content;
+      return node;
+    };
+    const button = (label, handler, extra = "", focusKey = "") => {
+      const node = element("button", `button ${extra}`, label);
+      node.type = "button";
+      if (focusKey) node.dataset.focusKey = focusKey;
+      node.addEventListener("click", handler);
+      return node;
+    };
+    const labels = {
+      busy: "実行中", running: "実行中", idle: "待機中", stopped: "停止中", error: "要確認",
+      starting: "起動中", completed: "完了", failed: "失敗", aborted: "中断済み",
+      aborting: "中断中", provisioning: "Drive 割り当て中", deleting: "削除中",
+    };
+    const pill = (status) => element("span", `pill ${status}`, labels[status] || status);
+    const makeTurn = (id, prompt, status, text = "") => ({ id, prompt, status, text });
+    const current = {
+      id: "ses_demo001", title: "SSE 再接続のテストを追加", source: "example/repository @ main",
+      phase: "busy", updated: "たった今", generation: 3, seq: 42, selected: "trn_demo042",
+      turns: [
+        { ...makeTurn("trn_demo042", "Last-Event-ID での再接続テストを書いて。", "running", "まず中継の実装を確認しました。after = lastSeq の境界値も追加し、テストを実行しています。"), tools: true },
+        makeTurn("trn_demo041", "relay の動作を調査して。", "completed", "SSE はターンごとに実イベントの連番を振り、切断後は最後に受信した位置の次から再開できます。"),
+      ],
+    };
+    const sessions = [
+      current,
+      { id: "ses_demo002", title: "売上 CSV の前処理", source: "example/data-pipeline @ main", phase: "idle", updated: "8分前", generation: 1, turns: [] },
+      { id: "ses_demo003", title: "README の英訳", source: "example/docs @ main", phase: "stopped", updated: "昨日", generation: 2, turns: [{ ...makeTurn("trn_demo013", "README を英訳して。", "completed"), expired: true }] },
+      { id: "ses_demo004", title: "リポジトリの初期セットアップ", source: "example/private-repo @ preview", phase: "error", updated: "昨日", generation: 1, turns: [{ ...makeTurn("trn_demo008", "README と構成を確認して。", "failed"), failure: "repository_clone_failed" }] },
+      { id: "ses_demo005", title: "セッションの復旧が必要", source: "example/repository", phase: "error", updated: "12/18", generation: 1, turns: [], recovery: true },
+    ];
+
+    let selectedId = current.id;
+    let nextId = 10;
+    let mobilePanel = "";
+    let followLatest = true;
+    const compactView = window.matchMedia("(max-width: 850px)");
+    const workspace = byId("workspace");
+    const messages = byId("messages");
+    const currentSession = () => sessions.find(({ id }) => id === selectedId);
+    const selectedTurn = (session) => session?.turns.find(({ id }) => id === session.selected) || session?.turns[0];
+    const activeTurn = (session) => session?.turns.find(({ status }) => ["running", "aborting"].includes(status));
+
+    function selectPanel(panel, restore = true) {
+      const oldPanel = mobilePanel;
+      mobilePanel = panel;
+      workspace.dataset.panel = panel;
+      byId("chat").inert = Boolean(panel);
+      byId("show-sessions").setAttribute("aria-expanded", String(panel === "sessions"));
+      byId("show-details").setAttribute("aria-expanded", String(panel === "details"));
+      if (panel) {
+        byId(`${panel}-pane`).querySelector("[data-close]").focus();
+      } else if (restore && oldPanel) {
+        byId(`show-${oldPanel}`).focus();
+      }
+    }
+
+    function selectSession(id) {
+      selectedId = id;
+      followLatest = true;
+      byId("prompt").value = currentSession().draft || "";
+      byId("model").value = currentSession().model || "";
+      byId("agent").value = currentSession().agent || "";
+      if (mobilePanel) {
+        selectPanel("", false);
+        byId("chat-title").focus();
+      }
+      render();
+    }
+
+    function renderSessions(session) {
+      const list = byId("sessions");
+      list.replaceChildren();
+      const phase = byId("phase").value;
+      for (const item of sessions.filter((entry) => !phase || entry.phase === phase)) {
+        const record = button("", () => selectSession(item.id), "record", item.id);
+        record.className = "record";
+        record.append(element("strong", "", item.title || "無題のセッション"));
+        const meta = element("span", "record-meta");
+        meta.append(pill(item.phase), element("span", "", item.updated));
+        record.append(meta);
+        if (item === session) record.setAttribute("aria-current", "true");
+        const row = element("li");
+        row.append(record);
+        list.append(row);
+      }
+      if (!list.children.length) list.append(element("li", "small", "該当するセッションはありません。"));
+    }
+
+    function notice(content, hint, variant = "") {
+      const box = element("div", `strip ${variant}`);
+      box.append(element("p", "", content));
+      if (hint) box.append(element("p", "small", hint));
+      return box;
+    }
+
+    function renderConversation(session, turn) {
+      const chat = byId("conversation");
+      chat.replaceChildren();
+      if (!session) {
+        chat.append(notice("セッションを作成して、OpenCode に指示を送れます。"));
+        chat.append(button("新しいセッション", () => byId("new-session").click(), "primary"));
+        return;
+      }
+      if (session.recovery) chat.append(notice("このセッションは復旧が必要です。", "運用者に伝える ID　SESSION_RECOVERY_REQUIRED · req_demo7e31", "fail"));
+      if (session.phase === "deleting") chat.append(notice("セッションを削除しています…"));
+      const turns = turn ? session.turns.slice(session.turns.indexOf(turn)).reverse() : [];
+      if (!turns.length && !session.recovery && session.phase !== "deleting") {
+        chat.append(notice("このセッションにはまだ指示がありません。", "最初の指示を送ると OpenCode が起動します。"));
+      }
+      for (const item of turns) {
+        chat.append(element("p", "user", item.prompt));
+        if (item.expired && !session.historyLoaded) {
+          chat.append(notice("実行は完了しました。イベントの保持期間は終了しています。", "応答本文は会話履歴から読み込めます。Sandbox が停止中の場合は起動します。", "warn"));
+        }
+        if (item.failure) {
+          const failure = notice("リポジトリを clone できませんでした。", `${item.failure} · URL、ref、許可リストを確認してください。`, "fail");
+          failure.append(button("新しいセッション", () => byId("new-session").click()));
+          chat.append(failure);
+        }
+        if (item.text || item.tools || session.phase === "starting") {
+          const response = element("article", "assistant");
+          const avatar = element("span", "avatar", "OC");
+          avatar.setAttribute("aria-hidden", "true");
+          const body = element("div");
+          body.append(element("h2", "", "OpenCode"));
+          if (item.tools) {
+            body.append(element("p", "", "中継コードを調べ、再接続時のテストを追加します。"));
+            const details = element("details", "toolbox");
+            details.open = item.toolsOpen ?? !compactView.matches;
+            details.dataset.focusKey = `tools-${item.id}`;
+            details.addEventListener("toggle", () => { item.toolsOpen = details.open; });
+            details.append(element("summary", "", "使用したツール · 3 件"));
+            const tools = element("ul", "tools");
+            for (const [command, status] of [
+              ["read   src/services/relay.ts", "完了"],
+              ["edit   tests/relay.test.ts", "完了"],
+              ["test   pnpm vitest relay", labels[item.status]],
+            ]) {
+              const row = element("li");
+              row.append(element("code", "", command), element("span", "small", status));
+              tools.append(row);
+            }
+            details.append(tools);
+            body.append(details);
+          }
+          body.append(element("p", "", item.text || "Sandbox を起動しています…"));
+          response.append(avatar, body);
+          chat.append(response);
+        }
+      }
+      if (session.phase === "starting") chat.append(notice("Sandbox を起動しています…", "Drive 接続 → Sandbox 起動 → OpenCode 準備"));
+      if (session.disconnected && activeTurn(session)) {
+        const offline = notice("接続が途切れました。Turn の実行は続いています。", `seq ${session.seq} の続きから再接続します。`, "warn");
+        offline.append(button("今すぐ再接続", () => reconnect(session)));
+        chat.append(offline);
+      }
+      if (followLatest) messages.scrollTop = messages.scrollHeight;
+      else byId("latest").hidden = false;
+    }
+
+    function renderDetails(session, turn) {
+      const target = byId("details");
+      target.replaceChildren();
+      if (!session) return;
+      const runtime = element("section");
+      runtime.append(element("h3", "", "Runtime"));
+      const description = element("dl");
+      const canStop = session.phase === "idle" && !session.loadingHistory;
+      const canStart = session.phase === "stopped";
+      const offline = ["stopped", "error", "provisioning", "deleting"].includes(session.phase);
+      for (const [label, value] of [
+        ["状態", offline ? "停止中" : labels[session.phase]],
+        ["Generation", offline ? "—" : String(session.generation)],
+        ["アイドル停止", canStop ? "待機タイマー有効" : "—"],
+      ]) description.append(element("dt", "", label), element("dd", label === "Generation" ? "mono" : "", value));
+      runtime.append(description);
+      const control = button(canStart ? "Sandbox を起動" : "Sandbox を停止", () => changeRuntime(session, canStart), "full", "runtime");
+      control.disabled = !canStart && !canStop;
+      runtime.append(control);
+      if (activeTurn(session)) runtime.append(element("p", "small", "停止するには先に Turn を中断します。"));
+      const drive = element("section");
+      drive.append(element("h3", "", "Drive"), element("p", "small", "Sandbox を停止しても、Drive のデータは保持されます。"));
+      if (session.size) drive.append(element("p", "small", `容量 ${session.size} GiB`));
+      const history = element("section");
+      history.append(element("h3", "", "実行履歴"));
+      const items = element("ul", "turn-list");
+      for (const item of session.turns) {
+        const pick = button(item.prompt, () => { session.selected = item.id; followLatest = true; selectPanel(""); render(); }, "", item.id);
+        pick.className = "record";
+        if (turn === item) pick.setAttribute("aria-current", "true");
+        const state = element("span", "record-meta");
+        state.append(pill(item.status));
+        pick.append(state);
+        const row = element("li");
+        row.append(pick);
+        items.append(row);
+      }
+      if (!items.children.length) items.append(element("li", "small", "実行履歴はまだありません。"));
+      history.append(items);
+      const manage = element("section");
+      const edit = button("タイトル・メタデータを編集", () => {
+        byId("edit-title").value = session.title;
+        byId("edit-metadata").value = JSON.stringify(session.metadata || {}, null, 2);
+        byId("settings-dialog").showModal();
+      }, "full", "edit");
+      const remove = button("セッションを削除", () => {
+        byId("delete-copy").textContent = `「${session.title || "無題のセッション"}」の実行中の Turn を中断し、Drive と会話を削除します。元に戻せません。`;
+        byId("delete-dialog").showModal();
+      }, "danger full", "delete");
+      edit.disabled = remove.disabled = session.phase === "deleting";
+      manage.append(edit, remove);
+      target.append(runtime, drive, history, manage);
+    }
+
+    function syncComposer(session) {
+      const active = activeTurn(session);
+      for (const name of ["prompt", "model", "agent"]) byId(name).disabled = !session || session.phase === "deleting" || session.recovery;
+      byId("send").disabled = !session || !byId("prompt").value.trim() || Boolean(active) || session.recovery ||
+        ["deleting", "provisioning", "starting"].includes(session.phase);
+      byId("abort").hidden = !active || session.phase === "deleting";
+      byId("abort").disabled = active?.status === "aborting";
+      byId("disconnect").hidden = !active || active.status === "aborting" || session.disconnected || session.phase === "deleting";
+      const status = !session ? "セッションを選択してください。" : active
+        ? (session.disconnected ? `再接続待ち · seq ${session.seq}` :
+          `seq ${session.seq} まで受信 · 下書き可`)
+        : session.recovery ? "セッションの復旧後に指示を送信できます。" : "";
+      if (byId("send-status").textContent !== status) byId("send-status").textContent = status;
+    }
+
+    function render() {
+      const session = currentSession();
+      const turn = selectedTurn(session);
+      const focused = document.activeElement;
+      const focusKey = focused?.closest("[data-focus-key]")?.dataset.focusKey;
+      renderSessions(session);
+      byId("chat-title").textContent = session?.title || (session ? "無題のセッション" : "セッションを選択");
+      byId("repo").textContent = session?.source || "";
+      byId("session-state").hidden = !session;
+      if (session) {
+        byId("session-state").className = `pill ${session.phase}`;
+        byId("session-state").textContent = labels[session.phase];
+      }
+      const history = byId("history");
+      history.hidden = !session?.turns.length || session.phase === "deleting";
+      history.disabled = Boolean(session?.loadingHistory) || session?.phase === "starting" || Boolean(session?.recovery);
+      history.textContent = session?.loadingHistory ? "履歴を取得中…" :
+        session?.phase === "stopped" ? "起動して履歴を読む" : "会話履歴を取得";
+      renderConversation(session, turn);
+      renderDetails(session, turn);
+      syncComposer(session);
+      if (focusKey && !focused.isConnected) {
+        const replacement = [...document.querySelectorAll("[data-focus-key]")].find((node) => node.dataset.focusKey === focusKey);
+        (replacement?.querySelector("summary") || replacement)?.focus({ preventScroll: true });
+      }
+    }
+
+    function renderIfCurrent(session) {
+      if (session === currentSession()) render();
+    }
+
+    function scheduleResponse(session, turn, delay = 1100) {
+      clearTimeout(session.timer);
+      session.timer = setTimeout(() => {
+        if (turn.status !== "running" || session.disconnected || session.phase === "deleting") return;
+        if (session.phase === "starting") session.phase = "busy";
+        session.seq += 1;
+        const chunks = session === current
+          ? ["接続を再開し、受信したイベントの重複がないことを確認しました。", "seq 0 からの再生と、最後のイベント位置からの再接続のテストが通りました。"]
+          : ["依頼を受け付けました。対象の変更箇所を確認しています。", "変更内容を確認し、この Turn の実行を完了しました。"];
+        const index = turn.chunkIndex || 0;
+        turn.text += (turn.text ? "\n\n" : "") + chunks[index];
+        turn.chunkIndex = index + 1;
+        if (turn.chunkIndex === chunks.length) {
+          turn.status = "completed";
+          session.phase = "idle";
+        } else {
+          scheduleResponse(session, turn);
+        }
+        renderIfCurrent(session);
+      }, delay);
+    }
+
+    function reconnect(session) {
+      const turn = activeTurn(session);
+      if (!turn || session.phase === "deleting") return;
+      session.disconnected = false;
+      followLatest = true;
+      renderIfCurrent(session);
+      scheduleResponse(session, turn, 700);
+    }
+
+    function changeRuntime(session, start) {
+      if (start) {
+        session.phase = "starting";
+        session.generation += 1;
+        setTimeout(() => {
+          if (session.phase === "starting") session.phase = "idle";
+          renderIfCurrent(session);
+        }, 900);
+      } else {
+        session.phase = "stopped";
+      }
+      renderIfCurrent(session);
+    }
+
+    function loadHistory() {
+      const session = currentSession();
+      if (!session || session.loadingHistory || session.recovery) return;
+      const wake = session.phase === "stopped";
+      session.loadingHistory = true;
+      if (wake) changeRuntime(session, true);
+      render();
+      setTimeout(() => {
+        if (session.phase === "deleting") return;
+        session.loadingHistory = false;
+        session.historyLoaded = true;
+        for (const turn of session.turns) {
+          if (turn.expired) turn.text = "README の説明を英訳しました。インストール手順と使用例は元の内容に沿って整理しました。";
+        }
+        renderIfCurrent(session);
+      }, wake ? 1150 : 400);
+    }
+
+    byId("composer").addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (byId("send").disabled) return;
+      const session = currentSession();
+      const turn = makeTurn(`trn_demo${nextId++}`, byId("prompt").value.trim(), "running");
+      session.turns.unshift(turn);
+      session.selected = turn.id;
+      session.seq = 0;
+      session.updated = "たった今";
+      session.disconnected = false;
+      if (session.phase === "stopped" || session.phase === "error") {
+        session.generation += 1;
+        session.phase = "starting";
+      } else {
+        session.phase = "busy";
+      }
+      session.draft = "";
+      byId("prompt").value = "";
+      followLatest = true;
+      render();
+      scheduleResponse(session, turn);
+    });
+    for (const name of ["prompt", "model", "agent"]) {
+      byId(name).addEventListener("input", (event) => {
+        const session = currentSession();
+        if (!session) return;
+        session[name === "prompt" ? "draft" : name] = event.target.value;
+        syncComposer(session);
+      });
+    }
+    byId("prompt").addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.isComposing) {
+        event.preventDefault();
+        if (!byId("send").disabled) byId("composer").requestSubmit();
+      }
+    });
+    byId("abort").addEventListener("click", () => {
+      const session = currentSession();
+      const turn = activeTurn(session);
+      if (!turn) return;
+      clearTimeout(session.timer);
+      turn.status = "aborting";
+      render();
+      setTimeout(() => {
+        turn.status = "aborted";
+        if (session.phase !== "deleting") session.phase = "idle";
+        renderIfCurrent(session);
+      }, 500);
+    });
+    byId("disconnect").addEventListener("click", () => {
+      const session = currentSession();
+      session.disconnected = true;
+      clearTimeout(session.timer);
+      followLatest = true;
+      render();
+    });
+    byId("latest").addEventListener("click", () => { followLatest = true; messages.scrollTop = messages.scrollHeight; });
+    messages.addEventListener("scroll", () => {
+      followLatest = messages.scrollHeight - messages.clientHeight - messages.scrollTop < 55;
+      byId("latest").hidden = followLatest;
+    });
+    byId("history").addEventListener("click", loadHistory);
+    byId("phase").addEventListener("change", () => renderSessions(currentSession()));
+
+    byId("show-sessions").addEventListener("click", () => selectPanel("sessions"));
+    byId("show-details").addEventListener("click", () => selectPanel("details"));
+    compactView.addEventListener("change", () => { if (!compactView.matches && mobilePanel) selectPanel("", false); });
+    byId("overlay").addEventListener("click", () => selectPanel(""));
+    document.querySelectorAll("[data-close]").forEach((item) => item.addEventListener("click", () => selectPanel("")));
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && mobilePanel && !document.querySelector("dialog[open]")) selectPanel("");
+    });
+    document.querySelectorAll("[data-cancel]").forEach((item) => item.addEventListener("click", () => item.closest("dialog").close()));
+
+    byId("new-session").addEventListener("click", () => {
+      byId("create-form").reset();
+      byId("source").setCustomValidity("");
+      byId("create-metadata").setCustomValidity("");
+      byId("create-dialog").showModal();
+    });
+    byId("source").addEventListener("input", (event) => event.target.setCustomValidity(""));
+    function readMetadata(input) {
+      try {
+        const data = input.value.trim() ? JSON.parse(input.value) : {};
+        if (!data || Array.isArray(data) || typeof data !== "object" || Object.values(data).some((value) => typeof value !== "string")) throw new Error();
+        return data;
+      } catch {
+        input.setCustomValidity('文字列の値を持つ JSON オブジェクトを入力してください。例 {"team":"docs"}');
+        input.reportValidity();
+        return null;
+      }
+    }
+
+    byId("create-metadata").addEventListener("input", (event) => event.target.setCustomValidity(""));
+    byId("create-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      const form = new FormData(event.currentTarget);
+      const url = form.get("source").trim();
+      if (url && !/^https:\/\/github\.com\/[a-z0-9-]+\/[a-z0-9_.-]+$/i.test(url)) {
+        const source = byId("source");
+        source.setCustomValidity("https://github.com/owner/repo の形式で入力してください。");
+        source.reportValidity();
+        return;
+      }
+      const metadata = readMetadata(byId("create-metadata"));
+      if (!metadata) return;
+      const session = {
+        id: `ses_demo${nextId++}`, title: form.get("title").trim(), metadata, size: form.get("size"),
+        source: url ? url.slice("https://github.com/".length) + (form.get("ref") ? ` @ ${form.get("ref")}` : "") : "",
+        model: form.get("model"), agent: form.get("agent"), domains: form.get("domains"), phase: "provisioning", generation: 0, updated: "たった今", turns: [],
+      };
+      sessions.unshift(session);
+      byId("phase").value = "";
+      byId("create-dialog").close();
+      selectSession(session.id);
+      setTimeout(() => { session.phase = "stopped"; renderIfCurrent(session); }, 550);
+    });
+    byId("edit-metadata").addEventListener("input", (event) => event.target.setCustomValidity(""));
+    byId("settings-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      const session = currentSession();
+      const metadata = readMetadata(byId("edit-metadata"));
+      if (!metadata) return;
+      session.metadata = metadata;
+      session.title = byId("edit-title").value.trim();
+      byId("settings-dialog").close();
+      render();
+    });
+    byId("delete-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      const session = currentSession();
+      session.phase = "deleting";
+      clearTimeout(session.timer);
+      byId("delete-dialog").close();
+      render();
+      setTimeout(() => {
+        sessions.splice(sessions.indexOf(session), 1);
+        if (selectedId === session.id) {
+          if (sessions.length) selectSession(sessions[0].id);
+          else { selectedId = null; byId("prompt").value = ""; selectPanel(""); render(); }
+        } else renderSessions(currentSession());
+      }, 680);
+    });
+    byId("logout").addEventListener("click", () => {
+      selectPanel("", false);
+      workspace.hidden = true;
+      byId("logout").hidden = true;
+      byId("show-sessions").hidden = true;
+      byId("login").hidden = false;
+      byId("login-button").focus();
+    });
+    byId("login-button").addEventListener("click", () => {
+      byId("login").hidden = true;
+      byId("logout").hidden = false;
+      byId("show-sessions").hidden = false;
+      workspace.hidden = false;
+      byId("chat-title").focus();
+    });
+
+    render();
+  </script>
+</body>
+</html>
