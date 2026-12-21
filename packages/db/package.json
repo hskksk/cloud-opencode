@@ -1,0 +1,23 @@
+{
+  "name": "@cloud-opencode/db",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "types": "./src/index.ts",
+  "scripts": {
+    "typecheck": "tsc -b",
+    "test": "vitest run --config vitest.config.ts"
+  },
+  "dependencies": {
+    "@cloud-opencode/contracts": "workspace:*",
+    "@cloud-opencode/domain": "workspace:*",
+    "drizzle-orm": "0.45.4",
+    "postgres": "4.3.0"
+  }
+}

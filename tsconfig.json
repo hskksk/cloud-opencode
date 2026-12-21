@@ -1,0 +1,12 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./apps/control-plane/tsconfig.json" },
+    { "path": "./apps/runtime-agent/tsconfig.json" },
+    { "path": "./packages/contracts/tsconfig.json" },
+    { "path": "./packages/db/tsconfig.json" },
+    { "path": "./packages/domain/tsconfig.json" },
+    { "path": "./packages/opencode-adapter/tsconfig.json" },
+    { "path": "./packages/runtime-provider/tsconfig.json" }
+  ]
+}

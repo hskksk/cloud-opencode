@@ -1,0 +1,25 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "api/queues/operations.ts": {
+      "experimentalTriggers": [
+        {
+          "type": "queue/v2beta",
+          "topic": "control-operations",
+          "retryAfterSeconds": 5,
+          "maxDeliveries": 20
+        }
+      ]
+    }
+  },
+  "crons": [
+    {
+      "path": "/api/outbox/dispatch",
+      "schedule": "* * * * *"
+    },
+    {
+      "path": "/api/cron/reaper",
+      "schedule": "* * * * *"
+    }
+  ]
+}

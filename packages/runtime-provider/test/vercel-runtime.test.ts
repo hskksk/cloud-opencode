@@ -1,0 +1,355 @@
+import { describe, expect, it } from 'vitest';
+import type { Sandbox } from '@vercel/sandbox';
+import { DRIVE_META_PATH, parseDriveMeta } from '../src/bootstrap.js';
+import { VercelSandboxBackend } from '../src/vercel-runtime-provider.js';
+import { ManualClock } from './helpers.js';
+
+function apiError(status: number, code?: string): unknown {
+  return {
+    response: { status },
+    json: code === undefined ? undefined : { error: { code } },
+  };
+}
+
+class FakeSdkSandbox {
+  readonly name: string;
+  readonly region: string;
+  status: 'pending' | 'running' | 'stopping' | 'stopped' | 'failed' | 'aborted' | 'snapshotting' =
+    'running';
+  tags: Record<string, string> | undefined;
+  mounts: Record<string, { drive: string; mode: 'read-write' | 'snapshot'; snapshot?: string }> =
+    {};
+  readonly sessionId = 'sbxses_adapter';
+  readonly startedAt = new Date('2026-12-19T00:00:00.000Z');
+  readonly createdAt = new Date('2026-12-19T00:00:00.000Z');
+  extending: number[] = [];
+  stopCalls = 0;
+  deleteCalls: Array<{ deleteOrphanSnapshots?: boolean }> = [];
+  commands: Array<Record<string, unknown>> = [];
+  updateCalls: Array<Record<string, unknown>> = [];
+  readonly files = new Map<string, string>();
+  readonly dirs = new Set<string>(['/vol']);
+
+  constructor(name: string, region: string) {
+    this.name = name;
+    this.region = region;
+  }
+
+  get expiresAt(): Date | undefined {
+    return new Date('2026-12-19T01:00:00.000Z');
+  }
+
+  currentSession() {
+    const name = this.name;
+    const sessionId = this.sessionId;
+    return {
+      sessionId,
+      status: this.status,
+      startedAt: this.startedAt,
+      createdAt: this.createdAt,
+      domain(port: number) {
+        return `https://${name}-${sessionId}-${String(port)}.vercel.test`;
+      },
+      extendTimeout: async (ms: number) => {
+        this.extending.push(ms);
+      },
+    };
+  }
+
+  async update(params: Record<string, unknown>) {
+    this.updateCalls.push(params);
+    if (params.tags) this.tags = params.tags as Record<string, string>;
+  }
+
+  async stop() {
+    this.stopCalls += 1;
+    this.status = 'stopped';
+  }
+
+  async delete(opts: { deleteOrphanSnapshots?: boolean } = {}) {
+    this.deleteCalls.push(opts);
+    this.status = 'stopped';
+  }
+
+  async runCommand(params: Record<string, unknown>) {
+    this.commands.push(params);
+    return {};
+  }
+
+  readonly fs = {
+    readdir: async (path: string) => {
+      if (!this.dirs.has(path)) {
+        const error = new Error(`ENOENT ${path}`) as NodeJS.ErrnoException;
+        error.code = 'ENOENT';
+        throw error;
+      }
+      const prefix = `${path}/`;
+      const names = new Set<string>();
+      for (const dir of this.dirs) {
+        if (dir.startsWith(prefix)) names.add(dir.slice(prefix.length).split('/')[0] ?? '');
+      }
+      for (const file of this.files.keys()) {
+        if (file.startsWith(prefix)) names.add(file.slice(prefix.length).split('/')[0] ?? '');
+      }
+      return [...names].filter(Boolean).sort();
+    },
+    readFile: async (path: string, encoding: string) => {
+      if (!this.files.has(path)) {
+        const error = new Error(`ENOENT ${path}`) as NodeJS.ErrnoException;
+        error.code = 'ENOENT';
+        throw error;
+      }
+      void encoding;
+      return this.files.get(path) ?? '';
+    },
+    mkdir: async (path: string) => {
+      const parts = path.split('/').filter(Boolean);
+      let current = '';
+      for (const part of parts) {
+        current = `${current}/${part}`;
+        this.dirs.add(current);
+      }
+    },
+    writeFile: async (path: string, content: string) => {
+      this.files.set(path, content);
+    },
+  };
+}
+
+function makeBackend() {
+  const sandboxes = new Map<string, FakeSdkSandbox>();
+  const createParams: Array<Record<string, unknown>> = [];
+  const deletedSnapshotIds: string[] = [];
+  const snapshotState: Array<{ id: string; status: 'created' | 'deleted' | 'failed' }> = [];
+  let snapshotListError: unknown = null;
+  let snapshotDeleteError: unknown = null;
+
+  const backend = new VercelSandboxBackend({
+    clock: new ManualClock(),
+    readinessProbe: { isReady: async () => true },
+    sandboxSdk: {
+      async get(params) {
+        if (params.name === 'missing') throw apiError(404);
+        if (params.name === 'lost' && params.resume) throw apiError(410, 'snapshot_not_found');
+        if (params.name === 'broken') throw apiError(500, 'internal');
+        const sandbox = sandboxes.get(params.name) ?? new FakeSdkSandbox(params.name, 'hnd1');
+        sandboxes.set(params.name, sandbox);
+        return sandbox as unknown as Sandbox;
+      },
+      async create(params) {
+        createParams.push(params as unknown as Record<string, unknown>);
+        const record = params as unknown as {
+          name: string;
+          region: string;
+          mounts?: Record<
+            string,
+            { drive: string; mode: 'read-write' | 'snapshot'; snapshot?: string }
+          >;
+          tags?: Record<string, string>;
+        };
+        const sandbox = new FakeSdkSandbox(record.name, record.region);
+        sandbox.mounts = record.mounts ? { ...record.mounts } : {};
+        sandbox.tags = record.tags ? { ...record.tags } : undefined;
+        sandboxes.set(record.name, sandbox);
+        return sandbox as unknown as Sandbox;
+      },
+    },
+    snapshotSdk: {
+      async list() {
+        if (snapshotListError) throw snapshotListError;
+        return (async function* () {
+          for (const snapshot of snapshotState) yield snapshot;
+        })();
+      },
+      async get(params) {
+        return {
+          async delete() {
+            if (snapshotDeleteError) throw snapshotDeleteError;
+            deletedSnapshotIds.push(params.snapshotId);
+            const found = snapshotState.find((item) => item.id === params.snapshotId);
+            if (found) found.status = 'deleted';
+          },
+        };
+      },
+    },
+  });
+
+  return {
+    backend,
+    sandboxes,
+    createParams,
+    deletedSnapshotIds,
+    snapshotState,
+    setSnapshotListError(value: unknown) {
+      snapshotListError = value;
+    },
+    setSnapshotDeleteError(value: unknown) {
+      snapshotDeleteError = value;
+    },
+  };
+}
+
+describe('VercelSandboxBackend mapping', () => {
+  it('creates from image or runtime snapshot with /vol mount and tags', async () => {
+    const f = makeBackend();
+    const handle = await f.backend.create({
+      name: 'sandbox-1',
+      region: 'hnd1',
+      mounts: { '/vol': { drive: 'drive-1', mode: 'read-write' } },
+      tags: { managedBy: 'cloud-opencode', generation: '1' },
+      timeoutMs: 60_000,
+      ports: [8080],
+      persistent: true,
+      snapshotExpirationMs: 1000,
+      keepLastSnapshotsCount: 1,
+    });
+    expect(f.createParams[0]).toMatchObject({
+      name: 'sandbox-1',
+      region: 'hnd1',
+      mounts: { '/vol': { drive: 'drive-1', mode: 'read-write' } },
+      tags: { managedBy: 'cloud-opencode', generation: '1' },
+      timeout: 60_000,
+      ports: [8080],
+      persistent: true,
+      snapshotExpiration: 1000,
+      keepLastSnapshots: { count: 1 },
+    });
+    expect(f.createParams[0]?.source).toBeUndefined();
+    expect(f.createParams[0]?.env).toBeUndefined();
+    expect(handle.mounts['/vol']).toEqual({ drive: 'drive-1', mode: 'read-write' });
+    expect(handle.endpoint(8080)).toContain('vercel.test');
+    expect(handle.sessionId).toBe('sbxses_adapter');
+
+    await f.backend.create({
+      name: 'sandbox-2',
+      region: 'hnd1',
+      mounts: {},
+      tags: {},
+      timeoutMs: 1,
+      ports: [],
+      persistent: true,
+      snapshotExpirationMs: 1,
+      keepLastSnapshotsCount: 1,
+      runtimeSnapshotId: 'snap_runtime',
+    });
+    expect(f.createParams[1]).toMatchObject({
+      source: { type: 'snapshot', snapshotId: 'snap_runtime' },
+    });
+  });
+
+  it('maps get 404 to null and resume snapshot loss / generic errors', async () => {
+    const f = makeBackend();
+    expect(await f.backend.get('missing')).toBeNull();
+    await expect(f.backend.resume('lost')).rejects.toMatchObject({
+      code: 'SNAPSHOT_NOT_FOUND',
+    });
+    await expect(f.backend.resume('broken')).rejects.toMatchObject({
+      code: 'PROVIDER_API_ERROR',
+      status: 500,
+      retryable: true,
+    });
+  });
+
+  it('bootstraps meta.json, starts the agent detached with env, and updates tags', async () => {
+    const f = makeBackend();
+    const handle = await f.backend.create({
+      name: 'sandbox-1',
+      region: 'hnd1',
+      mounts: { '/vol': { drive: 'drive-1', mode: 'read-write' } },
+      tags: {},
+      timeoutMs: 60_000,
+      ports: [8080],
+      persistent: true,
+      snapshotExpirationMs: 1000,
+      keepLastSnapshotsCount: 1,
+    });
+    const sandbox = f.sandboxes.get('sandbox-1');
+    if (!sandbox) throw new Error('missing fake sdk sandbox');
+    await handle.updateTags({ generation: '2' });
+    expect(sandbox.tags).toEqual({ generation: '2' });
+
+    const outcome = await handle.bootstrap({
+      ref: {
+        sessionId: 'ses_1' as never,
+        runtimeId: 'rtm_1' as never,
+        generation: 1,
+        sandboxName: 'sandbox-1',
+        region: 'hnd1',
+        agentPort: 8080,
+      },
+      bootstrap: {
+        opencodeVersion: '2.6.4',
+        runtimeToken: 'secret-token',
+        controlPlaneUrl: 'https://cp.example.test',
+        model: 'opencode-go/model',
+      },
+      source: null,
+      expectedOpencodeSessionId: 'ses_opencode_1',
+      clock: new ManualClock(),
+      resolveEndpoint: () => handle.endpoint(8080),
+    });
+    expect(outcome.volumeKind).toBe('fresh');
+    const meta = parseDriveMeta(sandbox.files.get(DRIVE_META_PATH) ?? '');
+    expect(meta).toMatchObject({
+      sessionId: 'ses_1',
+      opencodeSessionId: 'ses_opencode_1',
+      cloneState: 'ready',
+    });
+    expect(sandbox.commands).toHaveLength(1);
+    expect(sandbox.commands[0]).toMatchObject({
+      cmd: 'runtime-agent',
+      detached: true,
+      cwd: '/vol',
+      env: {
+        RUNTIME_TOKEN: 'secret-token',
+        CONTROL_PLANE_URL: 'https://cp.example.test',
+        OPENCODE_VERSION: '2.6.4',
+      },
+    });
+  });
+
+  it('lists snapshots, treats list errors distinctly, and deletes remaining snapshots', async () => {
+    const f = makeBackend();
+    f.snapshotState.push({ id: 'snap_1', status: 'created' }, { id: 'snap_2', status: 'deleted' });
+    expect(await f.backend.listSnapshotsBySandboxName('sandbox-1')).toEqual([
+      { id: 'snap_1', status: 'created' },
+      { id: 'snap_2', status: 'deleted' },
+    ]);
+    await f.backend.deleteSnapshotsBySandboxName('sandbox-1');
+    expect(f.deletedSnapshotIds).toEqual(['snap_1']);
+
+    f.setSnapshotListError(apiError(503));
+    await expect(f.backend.listSnapshotsBySandboxName('sandbox-1')).rejects.toMatchObject({
+      code: 'SNAPSHOT_LIST_FAILED',
+      status: 503,
+      retryable: true,
+    });
+    f.setSnapshotListError(null);
+
+    f.snapshotState.push({ id: 'snap_3', status: 'created' });
+    f.setSnapshotDeleteError(apiError(500));
+    await expect(f.backend.deleteSnapshotsBySandboxName('sandbox-1')).rejects.toMatchObject({
+      code: 'PROVIDER_API_ERROR',
+    });
+  });
+
+  it('maps stop, delete orphan snapshots, and extend timeout to SDK methods', async () => {
+    const f = makeBackend();
+    const handle = await f.backend.create({
+      name: 'sandbox-1',
+      region: 'hnd1',
+      mounts: {},
+      tags: {},
+      timeoutMs: 60_000,
+      ports: [8080],
+      persistent: true,
+      snapshotExpirationMs: 1000,
+      keepLastSnapshotsCount: 1,
+    });
+    await handle.extendTimeout(5_000);
+    await handle.delete({ deleteOrphanSnapshots: true });
+    const sandbox = f.sandboxes.get('sandbox-1');
+    expect(sandbox?.extending).toEqual([5_000]);
+    expect(sandbox?.deleteCalls).toEqual([{ deleteOrphanSnapshots: true }]);
+  });
+});
