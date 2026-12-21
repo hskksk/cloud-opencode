@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { MetadataSchema, ModelRefSchema, NetworkPolicySchema, Rfc3339Schema } from './common.js';
-import { SessionIdSchema, TurnIdSchema } from './ids.js';
+import { SessionIdSchema, TurnIdSchema } from './id-schemas.js';
 import { OpencodeEventEnvelopeSchema } from './opencode.js';
 
 // Keep these literals aligned with docs/openapi.yaml components.schemas.

@@ -5,3 +5,6 @@ pnpm-lock.yaml
 docs/
 supabase/
 AGENTS.md
+
+.next
+next-env.d.ts
