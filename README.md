@@ -106,6 +106,11 @@ DB や SDK に依存しない純粋関数です。状態遷移は `{ ok: true, s
   `turn_reconciliations`（`pending / draining / complete / error`）、quarantine drain の結果。
   cursor 未確定時は Turn を failed / aborted にしても `recovery_required` を維持し新規 prompt を拒否する
 
+## セッションクライアント
+
+`apps/console` は Control Plane に接続する Web クライアントです。
+起動、GitHub OAuth、Vercel Preview の設定については [Console の README](apps/console/README.md) を参照してください。
+
 ## テスト
 
 - `packages/contracts/test/openapi-compat.test.ts`: OpenAPI との契約検査と代表 fixture 検証
