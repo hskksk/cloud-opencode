@@ -1,4 +1,6 @@
 import type { Message, Turn } from '@cloud-opencode/contracts/public-api';
+import { streamedText } from './projection';
+import type { TurnProjection } from './projection';
 
 export function chronologicalTurns(turns: Turn[]) {
   return [...turns].sort(
@@ -17,12 +19,16 @@ export function messageText(message: Message) {
     .join('\n');
 }
 
-export function assignedMessages(turn: Turn, messages: Map<string, Message>) {
-  return {
-    user: messages.get(turn.opencodeUserMessageId),
-    assistants: turn.opencodeAssistantMessageIds.flatMap((id) => {
-      const message = messages.get(id);
-      return message ? [message] : [];
-    }),
-  };
+export function assistantMessages(
+  turn: Turn,
+  messages: Map<string, Message>,
+  projection?: TurnProjection,
+) {
+  const ids = new Set([...turn.opencodeAssistantMessageIds, ...(projection?.text.keys() ?? [])]);
+  return [...ids].flatMap((id) => {
+    const canonical = messages.get(id);
+    const parts = projection?.text.get(id);
+    const text = canonical ? messageText(canonical) : parts ? streamedText(parts) : '';
+    return text ? [{ id, text }] : [];
+  });
 }

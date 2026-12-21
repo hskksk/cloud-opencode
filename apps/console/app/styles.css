@@ -555,3 +555,25 @@ dialog .notice {
     flex-basis: 100%;
   }
 }
+
+.toolbox {
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: #f8faf9;
+  font-size: 0.875rem;
+}
+.toolbox summary {
+  padding: 8px 10px;
+}
+.toolbox ul {
+  list-style: none;
+  padding: 0;
+}
+.toolbox li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--rule);
+  overflow-wrap: anywhere;
+}
