@@ -2,17 +2,14 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { TURN_TERMINAL_STATUSES } from '@cloud-opencode/contracts/public-api';
 import type { Message, MessageList, Session, Turn } from '@cloud-opencode/contracts/public-api';
 import { apiQuery, ConsoleApiError, errorText, sessionPath } from '../api';
 import { Composer } from '../chat/composer';
-import {
-  assignedMessages,
-  chronologicalMessages,
-  chronologicalTurns,
-  messageText,
-} from '../chat/history';
+import { chronologicalMessages, chronologicalTurns, messageText } from '../chat/history';
+import { assistantMessages } from '../chat/history';
+import { useTurnStream } from '../chat/use-turn-stream';
 import { Modal } from './dialog';
 import {
   dateTime,
@@ -95,6 +92,17 @@ export function SessionView({
     return () => window.clearInterval(timer);
   }, [data.refreshTurns, unconfirmedActive]);
 
+  const streamTurnId = turnId ?? activeId ?? selected?.id;
+  const syncTurn = useCallback(
+    (turn: Turn) => {
+      data.applyTurn(turn);
+      if (TURN_TERMINAL_STATUSES.has(turn.status)) void data.refresh();
+    },
+    [data.applyTurn, data.refresh],
+  );
+  const stream = useTurnStream(id, streamTurnId, syncTurn);
+  const connection = streamTurnId ? stream.snapshots.get(streamTurnId) : undefined;
+
   const selectedId = selected?.id;
   useEffect(() => {
     if (!turnId || selectedId !== turnId) return;
@@ -159,7 +167,11 @@ export function SessionView({
     session.runtime.state === 'stopped' && session.opencodeSessionId !== null;
   const canonical = new Map(messages.map((message) => [message.id, message]));
   const assigned = new Set(
-    turns.flatMap((turn) => [turn.opencodeUserMessageId, ...turn.opencodeAssistantMessageIds]),
+    turns.flatMap((turn) => [
+      turn.opencodeUserMessageId,
+      ...turn.opencodeAssistantMessageIds,
+      ...(stream.snapshots.get(turn.id)?.projection.text.keys() ?? []),
+    ]),
   );
   const standalone = chronologicalMessages(messages.filter((message) => !assigned.has(message.id)));
   const turnEntries = turns.map((turn) => ({
@@ -355,22 +367,71 @@ export function SessionView({
                   />
                 );
               const item = turn!;
-              const mapped = assignedMessages(item, canonical);
+              const canonicalUser = canonical.get(item.opencodeUserMessageId);
+              const projection = stream.snapshots.get(item.id)?.projection;
+              const assistants = assistantMessages(item, canonical, projection);
+              const status =
+                projection?.status && TURN_TERMINAL_STATUSES.has(projection.status)
+                  ? projection.status
+                  : item.status === 'aborting' || TURN_TERMINAL_STATUSES.has(item.status)
+                    ? item.status
+                    : (projection?.status ?? item.status);
+              const failure = projection?.reason ?? item.failureReason;
               return (
                 <section key={item.id} id={item.id} className="turn" aria-label={`Turn ${item.id}`}>
-                  <Bubble user text={mapped.user ? messageText(mapped.user) : item.inputText} />
-                  {mapped.assistants.map((assistant) => (
-                    <Bubble key={assistant.id} text={messageText(assistant)} />
+                  <Bubble user text={canonicalUser ? messageText(canonicalUser) : item.inputText} />
+                  {assistants.map((assistant) => (
+                    <Bubble key={assistant.id} text={assistant.text} />
                   ))}
-                  <p className="small turn-summary">
-                    {turnStatuses[item.status]} · {dateTime(item.createdAt)}
-                  </p>
-                  {item.failureReason && (
-                    <p className="notice danger">{failures[item.failureReason]}</p>
+                  {projection && projection.tools.size > 0 && (
+                    <details className="toolbox">
+                      <summary>ツールの進捗（{projection.tools.size}）</summary>
+                      <ul>
+                        {[...projection.tools].map(([key, tool]) => (
+                          <li key={key}>
+                            <span className="mono">{tool.name}</span>
+                            <span>{tool.status}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
                   )}
+                  {projection?.progress && !TURN_TERMINAL_STATUSES.has(status) && (
+                    <p className="small" role="status">
+                      {projection.progress}
+                    </p>
+                  )}
+                  <p className="small turn-summary" role="status">
+                    {turnStatuses[status]} · {dateTime(item.createdAt)}
+                    {projection?.seq != null && (
+                      <span aria-hidden="true"> · seq {projection.seq}</span>
+                    )}
+                  </p>
+                  {failure && <p className="notice danger">{failures[failure]}</p>}
                 </section>
               );
             })}
+            {connection?.connection === 'reconnecting' && (
+              <div className="notice" role="status">
+                接続が途切れました。実行は続いています。{' '}
+                <button className="button" onClick={stream.reconnect}>
+                  今すぐ再接続
+                </button>
+              </div>
+            )}
+            {connection?.connection === 'expired' && (
+              <p className="notice" role="status">
+                {errorText(connection.error)}
+              </p>
+            )}
+            {connection?.connection === 'error' && (
+              <div className="notice danger" role="alert">
+                {errorText(connection.error)}{' '}
+                <button className="button" onClick={stream.reconnect}>
+                  今すぐ再接続
+                </button>
+              </div>
+            )}
           </div>
         </div>
         {!atLatest && (

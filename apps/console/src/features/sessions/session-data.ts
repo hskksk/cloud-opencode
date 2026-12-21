@@ -3,7 +3,27 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Session, Turn, TurnList } from '@cloud-opencode/contracts/public-api';
 import { apiJson, apiQuery, ConsoleApiError, sessionPath } from '../api';
+import { TURN_TERMINAL_STATUSES } from '@cloud-opencode/contracts/public-api';
 import { mergeById } from './presentation';
+
+function mergeTurns(current: Turn[], incoming: Turn[]) {
+  const cached = new Map(current.map((turn) => [turn.id, turn]));
+  return mergeById(
+    current,
+    incoming.filter((turn) => {
+      const previous = cached.get(turn.id);
+      if (!previous) return true;
+      if (previous.lastSeq > turn.lastSeq) return false;
+      if (TURN_TERMINAL_STATUSES.has(previous.status) && previous.status !== turn.status)
+        return false;
+      return (
+        previous.status !== 'aborting' ||
+        turn.status === 'aborting' ||
+        TURN_TERMINAL_STATUSES.has(turn.status)
+      );
+    }),
+  );
+}
 
 export function useSessionData(
   id: string,
@@ -29,7 +49,7 @@ export function useSessionData(
     [onChange],
   );
   const applyTurn = useCallback((turn: Turn) => {
-    setTurns((before) => mergeById(before, [turn]));
+    setTurns((before) => mergeTurns(before, [turn]));
   }, []);
 
   const refresh = useCallback(async () => {
@@ -58,7 +78,7 @@ export function useSessionData(
           signal,
         );
         if (signal.aborted || request !== turnListRequest.current) return;
-        setTurns((before) => mergeById(before, page.items));
+        setTurns((before) => mergeTurns(before, page.items));
         if (after || !firstPageLoaded.current) setCursor(page.nextCursor);
         firstPageLoaded.current = true;
         setTurnError(undefined);
