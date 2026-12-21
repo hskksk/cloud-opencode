@@ -49,6 +49,7 @@ export function Composer({
   session,
   csrf,
   blocked,
+  active,
   onAccepted,
   onRecovery,
   onSync,
@@ -56,6 +57,7 @@ export function Composer({
   session: Session;
   csrf: string;
   blocked: boolean;
+  active: boolean;
   onAccepted: (turn: Turn) => void;
   onRecovery: (error: ConsoleApiError) => void;
   onSync: () => void;
@@ -83,15 +85,27 @@ export function Composer({
     if (mounted.current) setDraft(value);
   }
 
+  function payload(value: Draft) {
+    return {
+      text: value.text,
+      ...(value.model.trim() && { model: value.model.trim() }),
+      ...(value.agent.trim() && { agent: value.agent.trim() }),
+    };
+  }
+
+  function canReplay(value: Draft) {
+    return (
+      value.attempt !== undefined &&
+      Date.now() - value.attempt.at < idempotencyAge &&
+      value.attempt.body === JSON.stringify(payload(value))
+    );
+  }
+
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (blocked || sending.current) return;
     const snapshot = current.current;
-    const parsed = SendMessageRequestSchema.safeParse({
-      text: snapshot.text,
-      ...(snapshot.model.trim() && { model: snapshot.model.trim() }),
-      ...(snapshot.agent.trim() && { agent: snapshot.agent.trim() }),
-    });
+    if (blocked || sending.current || (active && !canReplay(snapshot))) return;
+    const parsed = SendMessageRequestSchema.safeParse(payload(snapshot));
     if (!snapshot.text.trim() || !parsed.success) {
       setFailure(
         Object.assign(new Error('指示とモデル（provider/model）を確認してください。'), {
@@ -157,7 +171,7 @@ export function Composer({
             {errorText(failure)}
           </p>
         )}
-        {session.activeTurnId && (
+        {active && !canReplay(draft) && (
           <p className="small">次の指示を下書きできます。送信は Turn の終了後に行えます。</p>
         )}
         <label className="sr-only" htmlFor="prompt">
@@ -193,8 +207,11 @@ export function Composer({
               </label>
             </div>
           </details>
-          <button className="button primary" disabled={blocked || pending || !draft.text.trim()}>
-            {pending ? '送信中…' : draft.attempt ? '送信を再試行 ↑' : '送信 ↑'}
+          <button
+            className="button primary"
+            disabled={blocked || pending || !draft.text.trim() || (active && !canReplay(draft))}
+          >
+            {pending ? '送信中…' : canReplay(draft) ? '送信を再試行 ↑' : '送信 ↑'}
           </button>
         </div>
       </div>

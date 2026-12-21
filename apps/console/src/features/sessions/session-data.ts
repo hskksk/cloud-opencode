@@ -48,6 +48,14 @@ export function useSessionData(
     },
     [onChange],
   );
+  const adoptSession = useCallback(
+    (value: Session) => {
+      sessionRequest.current++;
+      setSessionError(undefined);
+      applySession(value);
+    },
+    [applySession],
+  );
   const applyTurn = useCallback((turn: Turn) => {
     setTurns((before) => mergeTurns(before, [turn]));
   }, []);
@@ -146,7 +154,7 @@ export function useSessionData(
     hasMore: cursor !== null,
     refresh,
     refreshTurns,
-    applySession,
+    adoptSession,
     applyTurn,
   };
 }
