@@ -8,3 +8,7 @@ AGENTS.md
 
 .next
 next-env.d.ts
+
+# Playwright
+test-results/
+playwright-report/

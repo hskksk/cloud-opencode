@@ -107,9 +107,10 @@ export function SessionView({
   const activeTurn = turns.find((turn) => turn.id === activeId);
   const deleting = session?.phase === 'deleting';
   const onDeleted = useCallback(() => {
+    closeDetails();
     refreshList();
     router.replace('/sessions');
-  }, [refreshList, router]);
+  }, [closeDetails, refreshList, router]);
   const lifecycle = useLifecycle({
     id,
     csrf,
@@ -158,7 +159,14 @@ export function SessionView({
       void data.refresh();
       void data.refreshTurns();
     } catch (error) {
-      if (!abort.signal.aborted) setHistoryError(error);
+      if (!abort.signal.aborted) {
+        if (error instanceof ConsoleApiError && error.code === 'SESSION_RECOVERY_REQUIRED') {
+          setRecovery(error);
+        } else {
+          setHistoryError(error);
+        }
+        void data.refresh();
+      }
     } finally {
       if (!abort.signal.aborted) {
         historyRequest.current = null;

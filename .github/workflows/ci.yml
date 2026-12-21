@@ -30,6 +30,12 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Run checks without a database
         run: pnpm check
+      - name: Build the Console
+        run: pnpm --filter @cloud-opencode/console build
+      - name: Install Chromium for Console end-to-end tests
+        run: pnpm --filter @cloud-opencode/console exec playwright install --with-deps chromium
+      - name: Verify the Console with a fixture Control Plane
+        run: pnpm --filter @cloud-opencode/console test:e2e
 
   db:
     name: migrations / pgTAP / DB integration tests
