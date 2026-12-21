@@ -9,7 +9,8 @@
     "pnpm": ">=11.0.0"
   },
   "scripts": {
-    "typecheck": "tsc -b && tsc -p scripts/tsconfig.json",
+    "typecheck": "tsc -b && tsc -p scripts/tsconfig.json && pnpm --filter @cloud-opencode/console typecheck",
+    "dev:console": "pnpm --filter @cloud-opencode/console dev",
     "dev:control-plane": "pnpm --filter @cloud-opencode/control-plane dev",
     "dev:turn-e2e": "tsx scripts/dev-turn-e2e.ts",
     "test": "vitest run",

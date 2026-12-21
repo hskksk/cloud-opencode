@@ -5,6 +5,14 @@ export default defineConfig({
     projects: [
       {
         test: {
+          name: '@cloud-opencode/console',
+          root: 'apps/console',
+          include: ['test/**/*.test.ts'],
+          environment: 'node',
+        },
+      },
+      {
+        test: {
           name: '@cloud-opencode/control-plane',
           root: 'apps/control-plane',
           include: ['test/**/*.test.ts'],

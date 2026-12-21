@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./public-api": "./src/public-api.ts",
+    "./errors": "./src/errors.ts",
+    "./id-schemas": "./src/id-schemas.ts",
     ".": {
       "types": "./src/index.ts",
       "default": "./src/index.ts"

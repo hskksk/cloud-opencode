@@ -1,0 +1,97 @@
+:root {
+  color-scheme: light;
+  --canvas: #f3f5f4;
+  --surface: #fff;
+  --ink: #17201d;
+  --muted: #55625d;
+  --rule: #d5dcd9;
+  --control: #84958e;
+  --accent: #0f6b5c;
+  --accent-dark: #094e43;
+  --mono: 'IBM Plex Mono', ui-monospace, monospace;
+  font:
+    14px/1.6 'IBM Plex Sans JP',
+    system-ui,
+    sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: var(--canvas);
+  color: var(--ink);
+}
+button,
+input,
+select,
+textarea {
+  color: inherit;
+  font: inherit;
+}
+button {
+  cursor: pointer;
+}
+button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  padding: 7px 12px;
+  background: var(--surface);
+  border: 1px solid var(--control);
+  border-radius: 8px;
+  font-weight: 650;
+}
+.button:hover:not(:disabled) {
+  background: var(--canvas);
+}
+.primary {
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent);
+}
+.primary:hover:not(:disabled) {
+  background: var(--accent-dark);
+}
+.brand-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: var(--accent-dark);
+  color: #fff;
+  font: 700 15px var(--mono);
+}
+.login-page {
+  display: grid;
+  min-height: 100dvh;
+  place-items: center;
+  padding: 16px;
+}
+.login-card {
+  width: min(100%, 435px);
+  padding: 26px;
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  background: var(--surface);
+}
+.login-card h1 {
+  margin: 10px 0;
+}
+.login-card p {
+  color: var(--muted);
+}
+.login-card .button {
+  width: 100%;
+}
