@@ -4,3 +4,4 @@ coverage
 pnpm-lock.yaml
 docs/
 supabase/
+AGENTS.md
