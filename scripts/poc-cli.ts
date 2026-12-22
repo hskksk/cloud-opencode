@@ -1,6 +1,7 @@
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { createDb, type DbHandle } from '../packages/db/src/client.js';
+import { loadEnvFiles } from '../apps/control-plane/src/dev-server.js';
 import { runManageApiKeyCli } from './manage-api-key.js';
 
 /**
@@ -684,8 +685,17 @@ export interface PocCliOptions {
 export async function runPocCli(options: PocCliOptions): Promise<number> {
   const stdout = options.stdout ?? ((text: string) => process.stdout.write(text));
   const stderr = options.stderr ?? ((text: string) => process.stderr.write(text));
+  if (options.env === undefined) {
+    loadEnvFiles(process.cwd());
+  }
   const env = options.env ?? process.env;
   try {
+    // `key` delegates to manage-api-key, which has its own options
+    // (--name, --expires-at, --no-revoke-old, ...), so delegate before the
+    // PoC CLI parses its global argument set.
+    if (options.argv[0] === 'key') {
+      return await runManageApiKeyCli({ argv: options.argv.slice(1), env, stdout, stderr });
+    }
     const args = parseArgs(options.argv);
     if (args.flags.has('--help') || args.flags.has('-h')) {
       stdout(`${USAGE}\n`);
@@ -699,10 +709,6 @@ export async function runPocCli(options: PocCliOptions): Promise<number> {
     switch (command) {
       case 'preflight':
         return await runPreflight(args, env, stdout);
-      case 'key': {
-        const rest = options.argv.slice(options.argv.indexOf('key') + 1);
-        return await runManageApiKeyCli({ argv: rest, env, stdout, stderr });
-      }
       case 'db':
         return await runDbView(args, env, stdout);
       case 'cleanup':

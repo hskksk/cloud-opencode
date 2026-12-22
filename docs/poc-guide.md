@@ -142,8 +142,8 @@ LOG_LEVEL=info
 # GITHUB_ALLOWED_REPOSITORIES=*:<owner>/<repo>
 ```
 
-1. dev サーバーを `.env.local` を置いて起動し直す。
-2. CLI 用に環境変数を export する（`pnpm poc` / `pnpm poc:verify` は `.env.local` を自動では読みません）。
+1. dev サーバーを `.env.local` を置いて起動し直す（`pnpm poc` も同じ `.env.local` / `.env` を読みます。`pnpm poc:verify` は読みません）。
+2. `pnpm poc:verify` を同じ端末で使う場合は環境変数を export する。
 
    ```bash
    set -a; source .env.local; set +a
