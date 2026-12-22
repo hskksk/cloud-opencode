@@ -34,25 +34,42 @@ interface Options {
   readonly noPrompt: boolean;
   readonly model: string | null;
   readonly prompt: string;
+  readonly createWithModel: boolean;
+  readonly agent: string | null;
+  readonly permissions: boolean;
+  readonly modelEnv: boolean;
 }
 
 function parseArgs(argv: readonly string[]): Options {
   let noPrompt = false;
   let model: string | null = null;
   let prompt = 'Reply with the single word OK.';
+  let createWithModel = false;
+  let agent: string | null = null;
+  let permissions = false;
+  let modelEnv = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === '--no-prompt') noPrompt = true;
     else if (arg === '--model') model = argv[++index] ?? null;
     else if (arg === '--prompt') prompt = argv[++index] ?? prompt;
+    else if (arg === '--create-with-model') createWithModel = true;
+    else if (arg === '--agent') agent = argv[++index] ?? null;
+    else if (arg === '--permissions') permissions = true;
+    else if (arg === '--model-env') modelEnv = true;
     else if (arg === '--help' || arg === '-h') {
       process.stdout.write(
-        'Usage: opencode-serve-demo [--no-prompt] [--model provider/model] [--prompt text]\n',
+        'Usage: opencode-serve-demo [--no-prompt] [--model provider/model] [--prompt text]\n' +
+          '  bisect options (mimic runtime-agent):\n' +
+          '  --create-with-model   pass the model to session create instead of switchModel\n' +
+          '  --agent <name>        create the session with an agent\n' +
+          '  --permissions         create the session with the runtime-agent permission rules\n' +
+          '  --model-env           set OPENCODE_DEFAULT_MODEL / OPENCODE_ALLOWED_MODELS for serve\n',
       );
       process.exit(0);
     } else throw new Error(`Unknown option: ${arg}`);
   }
-  return { noPrompt, model, prompt };
+  return { noPrompt, model, prompt, createWithModel, agent, permissions, modelEnv };
 }
 
 async function freePort(): Promise<number> {
@@ -94,12 +111,20 @@ async function main(): Promise<number> {
       HOME: process.env.HOME ?? homedir(),
       OPENCODE_DB: join(workRoot, 'opencode.db'),
       OPENCODE_PASSWORD: password,
+      ...(options.modelEnv && options.model !== null
+        ? {
+            OPENCODE_DEFAULT_MODEL: options.model,
+            OPENCODE_ALLOWED_MODELS: options.model,
+          }
+        : {}),
     },
     stdio: ['ignore', 'ignore', 'pipe'],
     // Own process group so shutdown can stop MCP server children too.
     detached: true,
   });
+  let shuttingDown = false;
   child.stderr.on('data', (chunk: Buffer) => {
+    if (shuttingDown) return;
     const text = chunk.toString('utf8').trim();
     if (text.length > 0) process.stderr.write(`[serve] ${text.slice(0, 200)}\n`);
   });
@@ -125,15 +150,36 @@ async function main(): Promise<number> {
     process.stdout.write(`connected: opencode v${info.version} at http://127.0.0.1:${port}\n`);
 
     const sessionId = `ses_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
+    const modelRef =
+      options.model === null
+        ? null
+        : (() => {
+            const [providerID, id] = options.model.split('/') as [string, string];
+            return { providerID, id };
+          })();
     const session = await adapter.createSession({
       id: sessionId,
       title: 'opencode serve demo',
       directory: workspace,
+      ...(options.agent === null ? {} : { agent: options.agent }),
+      ...(options.createWithModel && modelRef !== null ? { model: modelRef } : {}),
+      ...(options.permissions
+        ? {
+            permissions: [
+              { action: '*', resource: '*', effect: 'allow' as const },
+              { action: 'question', resource: '*', effect: 'deny' as const },
+            ],
+          }
+        : {}),
     });
-    process.stdout.write(`session: ${session.id} (${session.location.directory})\n`);
-    if (options.model !== null) {
-      const [providerID, id] = options.model.split('/') as [string, string];
-      await adapter.switchModel({ sessionId, model: { providerID, id } });
+    process.stdout.write(
+      `session: ${session.id} (${session.location.directory})` +
+        `${options.agent === null ? '' : ` agent=${options.agent}`}` +
+        `${options.createWithModel && modelRef !== null ? ` model=${options.model}` : ''}` +
+        `${options.permissions ? ' permissions=runtime-agent-default' : ''}\n`,
+    );
+    if (modelRef !== null && !options.createWithModel) {
+      await adapter.switchModel({ sessionId, model: modelRef });
       process.stdout.write(`model switched: ${options.model}\n`);
     }
 
@@ -188,6 +234,7 @@ async function main(): Promise<number> {
     process.stdout.write(`terminal: ${outcome}\n`);
     return terminalEvent === 'session.execution.succeeded' ? 0 : 1;
   } finally {
+    shuttingDown = true;
     // Kill the whole process group: `opencode serve` waits for MCP children
     // (railway, context7, ...) on SIGTERM and they would keep the stderr pipe
     // (and this process) alive.
