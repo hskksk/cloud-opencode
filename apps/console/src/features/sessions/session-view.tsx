@@ -52,7 +52,7 @@ export function SessionView({
   refreshList,
   mobile,
   detailsOpen,
-  openDetails,
+  toggleDetails,
   closeDetails,
 }: {
   id: string;
@@ -62,7 +62,7 @@ export function SessionView({
   refreshList: () => void;
   mobile: boolean;
   detailsOpen: boolean;
-  openDetails: () => void;
+  toggleDetails: () => void;
   closeDetails: () => void;
 }) {
   const router = useRouter();
@@ -254,7 +254,11 @@ export function SessionView({
       <section>
         <h3>Turn 履歴</h3>
         {turnId && (
-          <Link className="record" href={sessionHref(id)} onClick={closeDetails}>
+          <Link
+            className="record"
+            href={sessionHref(id)}
+            onClick={mobile ? closeDetails : undefined}
+          >
             最新の Turn に戻る
           </Link>
         )}
@@ -264,7 +268,7 @@ export function SessionView({
               <Link
                 className="record"
                 href={sessionHref(id, turn.id)}
-                onClick={closeDetails}
+                onClick={mobile ? closeDetails : undefined}
                 aria-current={selected?.id === turn.id ? 'true' : undefined}
               >
                 <strong>{turn.inputText.slice(0, 80)}</strong>
@@ -318,29 +322,15 @@ export function SessionView({
                   : '会話履歴を取得'}
             </button>
           )}
-          {activeId && !deleting && (
-            <button
-              className="button danger"
-              disabled={Boolean(
-                lifecycle.pending ||
-                activeTurn?.status === 'aborting' ||
-                (activeTurn && TURN_TERMINAL_STATUSES.has(activeTurn.status)),
-              )}
-              onClick={() => void lifecycle.abort(activeId)}
-            >
-              {activeTurn?.status === 'aborting' ? '中断処理中' : 'Turn を中断'}
-            </button>
-          )}
-          {mobile && (
-            <button
-              className="button"
-              onClick={openDetails}
-              aria-haspopup="dialog"
-              aria-expanded={detailsOpen}
-            >
-              詳細
-            </button>
-          )}
+          <button
+            className="button quiet"
+            onClick={toggleDetails}
+            aria-haspopup={mobile ? 'dialog' : undefined}
+            aria-expanded={detailsOpen}
+            aria-controls={mobile ? undefined : 'execution-details'}
+          >
+            詳細
+          </button>
           {historyStartsRuntime && (
             <p className="small history-note">会話履歴の取得には Runtime の起動が必要です。</p>
           )}
@@ -514,6 +504,23 @@ export function SessionView({
           session={session}
           csrf={csrf}
           active={Boolean(activeId)}
+          abortControl={
+            activeId &&
+            !deleting && (
+              <button
+                type="button"
+                className="button danger"
+                disabled={Boolean(
+                  lifecycle.pending ||
+                  activeTurn?.status === 'aborting' ||
+                  (activeTurn && TURN_TERMINAL_STATUSES.has(activeTurn.status)),
+                )}
+                onClick={() => void lifecycle.abort(activeId)}
+              >
+                {activeTurn?.status === 'aborting' ? '中断処理中' : 'Turn を中断'}
+              </button>
+            )
+          }
           blocked={Boolean(
             deleting || recovery || lifecycle.pending || session.phase === 'stopping',
           )}
@@ -528,8 +535,13 @@ export function SessionView({
           onSync={() => void data.refresh()}
         />
       </main>
-      <aside className="details" aria-label="実行の詳細">
-        {!mobile && (
+      <aside
+        id="execution-details"
+        className="details"
+        aria-label="実行の詳細"
+        hidden={mobile || !detailsOpen}
+      >
+        {!mobile && detailsOpen && (
           <>
             <h2>実行の詳細</h2>
             {detail}

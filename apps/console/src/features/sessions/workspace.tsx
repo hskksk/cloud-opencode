@@ -45,6 +45,7 @@ export function Workspace({
   const router = useRouter();
   const mobile = useSyncExternalStore(subscribe, mobileSnapshot, serverSnapshot);
   const [panel, setPanel] = useState<'sessions' | 'details' | null>(null);
+  const [desktopDetails, setDesktopDetails] = useState(false);
   const [create, setCreate] = useState(false);
   const [expired, setExpired] = useState(false);
   const [revision, setRevision] = useState(0);
@@ -52,6 +53,12 @@ export function Workspace({
   const closePanel = useCallback(() => setPanel(null), []);
   const refreshList = useCallback(() => setRevision((value) => value + 1), []);
   const onSession = useCallback((session: Session) => setCurrent(session), []);
+  const detailsOpen = mobile ? panel === 'details' : desktopDetails;
+
+  function toggleDetails() {
+    if (mobile) setPanel(panel === 'details' ? null : 'details');
+    else setDesktopDetails(!desktopDetails);
+  }
 
   useEffect(() => {
     const expire = () => setExpired(true);
@@ -126,7 +133,7 @@ export function Workspace({
             </form>
           )}
         </header>
-        <div className="workspace">
+        <div className={sessionId && desktopDetails ? 'workspace with-details' : 'workspace'}>
           <aside className="sidebar" aria-label="セッション">
             {!mobile && (
               <>
@@ -154,8 +161,8 @@ export function Workspace({
               onSession={onSession}
               refreshList={refreshList}
               mobile={mobile}
-              detailsOpen={panel === 'details'}
-              openDetails={() => setPanel('details')}
+              detailsOpen={detailsOpen}
+              toggleDetails={toggleDetails}
               closeDetails={closePanel}
             />
           ) : (
