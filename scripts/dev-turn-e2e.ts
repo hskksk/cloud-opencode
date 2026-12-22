@@ -16,14 +16,16 @@ import { buildOpencodeServeEnv } from '../apps/runtime-agent/src/main.js';
 import { writeDriveMeta } from '../apps/runtime-agent/src/meta.js';
 import {
   OpenCodeProcessManager,
+  nodeProcessSpawner,
   type OpenCodeProcessController,
+  type ProcessSpawner,
 } from '../apps/runtime-agent/src/opencode/process.js';
 import { createDrivePaths } from '../apps/runtime-agent/src/paths.js';
 import { createInternalApp } from '../apps/runtime-agent/src/routes/internal.js';
 import { RuntimeAgentService } from '../apps/runtime-agent/src/services/runtime-agent.js';
 import { deriveRuntimeToken } from '../apps/control-plane/src/config.js';
 import { generateApiKey } from '../apps/control-plane/src/services/api-keys.js';
-import { startDevServer } from '../apps/control-plane/src/dev-server.js';
+import { loadEnvFiles, startDevServer } from '../apps/control-plane/src/dev-server.js';
 
 /**
  * Local Turn smoke test without Vercel:
@@ -35,11 +37,12 @@ import { startDevServer } from '../apps/control-plane/src/dev-server.js';
  *   DATABASE_URL=... pnpm exec tsx scripts/dev-turn-e2e.ts
  *   DATABASE_URL=... pnpm exec tsx scripts/dev-turn-e2e.ts --opencode real --model opencode-go/glm-5
  *
- * Real mode starts the local `opencode` CLI, reuses the operator's OpenCode
- * config/auth through the real HOME/XDG directories, and keeps the OpenCode
- * database inside the temporary Drive (removed on exit). Real mode performs
- * actual inference and therefore consumes OpenCode Go / provider usage and may
- * incur cost.
+ * Real mode starts the local `opencode` CLI. When OPENCODE_GO_API_KEY is set it
+ * is injected into the spawned OpenCode process (local emulation of the sandbox
+ * egress firewall) with HOME/XDG and the OpenCode DB kept inside the temporary
+ * Drive; otherwise the operator's CLI auth is reused. Real mode performs actual
+ * inference and therefore consumes OpenCode Go / provider usage and may incur
+ * cost. The key is never printed.
  */
 
 const PINNED_OPENCODE_VERSION = '2.6.4';
@@ -167,6 +170,8 @@ async function detectOpencodeVersion(): Promise<string> {
 
 async function main(): Promise<number> {
   const options = parseArgs(process.argv.slice(2));
+  // Same env source as the dev server: .env.local/.env from cwd or workspace root.
+  loadEnvFiles(process.cwd());
   const databaseUrl = process.env.DATABASE_URL;
   if (!databaseUrl) {
     process.stderr.write('DATABASE_URL is required\n');
@@ -305,24 +310,52 @@ async function main(): Promise<number> {
 
     const agentConfig = loadRuntimeAgentConfigFromEnv(agentEnv);
     if (realOpencodePort !== null) {
-      // Reuse the operator's local OpenCode config/auth via the real HOME/XDG
-      // directories, but keep the OpenCode database inside the temporary Drive
-      // so the local installation's state is never modified.
-      const realHome = process.env.HOME ?? homedir();
+      // In the deployed Sandbox the real key never reaches OpenCode: Vercel's
+      // egress firewall injects it per matching request. Locally there is no
+      // firewall, so when OPENCODE_GO_API_KEY is available we inject it into
+      // the spawned OpenCode process as a local-only emulation, keeping
+      // HOME/XDG inside the temporary Drive. Without a key we fall back to the
+      // operator's CLI auth (which differs from the sandbox design).
+      const goApiKey = process.env.OPENCODE_GO_API_KEY?.trim() ?? '';
+      const injectKey = goApiKey.length > 0;
       const baseOpencodeEnv = buildOpencodeServeEnv(agentConfig, drivePaths, process.env);
       await mkdir(join(driveRoot, 'home', '.local', 'share', 'opencode'), { recursive: true });
+      if (injectKey) {
+        process.stdout.write(
+          'injecting OPENCODE_GO_API_KEY into the local OpenCode process ' +
+            '(local emulation of the sandbox egress firewall; the key is never printed)\n',
+        );
+      } else {
+        process.stderr.write(
+          'warning: OPENCODE_GO_API_KEY is not set; reusing the local OpenCode CLI auth ' +
+            '(this differs from the sandbox egress-firewall design)\n',
+        );
+      }
+      const realHome = process.env.HOME ?? homedir();
+      const spawner: ProcessSpawner = injectKey
+        ? {
+            spawn: (command, args, spawnOptions) =>
+              nodeProcessSpawner.spawn(command, args, {
+                ...spawnOptions,
+                env: { ...spawnOptions.env, OPENCODE_GO_API_KEY: goApiKey },
+              }),
+          }
+        : nodeProcessSpawner;
       opencodeProcess = new OpenCodeProcessManager({
         password: opencodePassword,
         port: realOpencodePort,
         cwd: drivePaths.workspacePath,
-        opencodeEnv: {
-          ...baseOpencodeEnv,
-          HOME: realHome,
-          XDG_DATA_HOME: process.env.XDG_DATA_HOME ?? join(realHome, '.local', 'share'),
-          XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME ?? join(realHome, '.config'),
-          XDG_STATE_HOME: process.env.XDG_STATE_HOME ?? join(realHome, '.local', 'state'),
-          XDG_CACHE_HOME: process.env.XDG_CACHE_HOME ?? join(realHome, '.cache'),
-        },
+        opencodeEnv: injectKey
+          ? baseOpencodeEnv
+          : {
+              ...baseOpencodeEnv,
+              HOME: realHome,
+              XDG_DATA_HOME: process.env.XDG_DATA_HOME ?? join(realHome, '.local', 'share'),
+              XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME ?? join(realHome, '.config'),
+              XDG_STATE_HOME: process.env.XDG_STATE_HOME ?? join(realHome, '.local', 'state'),
+              XDG_CACHE_HOME: process.env.XDG_CACHE_HOME ?? join(realHome, '.cache'),
+            },
+        spawner,
         killTimeoutMs: 5_000,
       });
     }

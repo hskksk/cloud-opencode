@@ -196,7 +196,7 @@ DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres' \
 - 実際に推論が走り、OpenCode Go / provider の利用上限と料金を消費します。
 - ローカル設定の MCP サーバー / plugin も読み込まれるため、起動が遅くなったり認証エラーが出たりします。検証用の最小設定を使うのがおすすめです。
 - 認証・設定は実 HOME から読み、OpenCode DB は一時 Drive 内に作られます（終了時に削除）。
-- **`OPENCODE_GO_API_KEY` は OpenCode 子プロセスへ渡りません**（runtime-agent が secret を除外する設計）。これは Control Plane 側の egress brokering 用の設定です。ローカルで OpenCode Go のモデルを使うには、通常の `opencode auth login` で OpenCode Go に認証してください。
+- **`OPENCODE_GO_API_KEY`** は、本番では Control Plane 側の egress brokering 用設定です（Sandbox の OpenCode には渡りません）。ローカルの `dev-turn-e2e --opencode real` では、この値が環境にあれば Sandbox の firewall 注入を模して OpenCode プロセスへ渡します。無い場合は OpenCode CLI の認証ストアを使います。どちらもキーは表示されません。
 
 # 4. PoC-4 の集計（実測値を用意できた場合）
 pnpm poc:verify --dry-run --stage poc4 --measurements ./poc4-measurements.json \
