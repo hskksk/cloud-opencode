@@ -96,6 +96,8 @@ async function main(): Promise<number> {
       OPENCODE_PASSWORD: password,
     },
     stdio: ['ignore', 'ignore', 'pipe'],
+    // Own process group so shutdown can stop MCP server children too.
+    detached: true,
   });
   child.stderr.on('data', (chunk: Buffer) => {
     const text = chunk.toString('utf8').trim();
@@ -186,13 +188,26 @@ async function main(): Promise<number> {
     process.stdout.write(`terminal: ${outcome}\n`);
     return terminalEvent === 'session.execution.succeeded' ? 0 : 1;
   } finally {
-    child.kill('SIGTERM');
+    // Kill the whole process group: `opencode serve` waits for MCP children
+    // (railway, context7, ...) on SIGTERM and they would keep the stderr pipe
+    // (and this process) alive.
+    const pid = child.pid;
+    const killGroup = (signal: NodeJS.Signals): void => {
+      if (pid === undefined) return;
+      try {
+        process.kill(-pid, signal);
+      } catch {
+        try {
+          child.kill(signal);
+        } catch {
+          // already exited
+        }
+      }
+    };
+    killGroup('SIGTERM');
     await sleep(500);
-    try {
-      child.kill('SIGKILL');
-    } catch {
-      // already exited
-    }
+    killGroup('SIGKILL');
+    child.stderr?.destroy();
   }
 }
 
