@@ -1,4 +1,5 @@
 import { redirect } from 'next/navigation';
+import { consoleUsesMock } from '../../src/mock/mode';
 import { sessionReturnPath } from '../../src/server/access';
 import { consoleSession, signIn } from '../../src/server/auth';
 
@@ -11,6 +12,7 @@ export default async function Login({
 }) {
   const query = await searchParams;
   const next = sessionReturnPath(query.next);
+  if (consoleUsesMock()) redirect(next);
   if (!query.error && (await consoleSession())) redirect(next);
 
   async function login() {

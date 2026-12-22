@@ -31,7 +31,10 @@ export async function requestApi(path: string, init: RequestInit = {}) {
   if (rateLimitedUntil > Date.now()) {
     throw new ConsoleApiError(429, 'RATE_LIMITED', undefined, rateLimitedUntil);
   }
-  const response = await fetch(endpoint(path), { ...init, cache: 'no-store' });
+  const response =
+    typeof document !== 'undefined' && document.querySelector('[data-console-mock]')
+      ? (await import('../mock/api')).requestMock(path, init)
+      : await fetch(endpoint(path), { ...init, cache: 'no-store' });
   if (response.ok) return response;
 
   const problem: { code?: string; requestId?: string } =

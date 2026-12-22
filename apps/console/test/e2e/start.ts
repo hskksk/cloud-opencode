@@ -1,3 +1,4 @@
-import { runFixture } from './fixture';
+import { runFixture, runMockConsole } from './fixture';
 
-runFixture();
+if (process.argv.includes('--mock')) runMockConsole();
+else runFixture();
