@@ -1,9 +1,10 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { createWriteStream } from 'node:fs';
 import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
 import { createServer as createNetServer, type AddressInfo } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { serve } from '@hono/node-server';
 import { createDb, type DbHandle } from '../packages/db/src/client.js';
 import { generateRuntimeId } from '../packages/contracts/src/ids.js';
@@ -50,6 +51,9 @@ const PINNED_OPENCODE_VERSION = '2.6.4';
 interface RunOptions {
   readonly opencode: 'mock' | 'real';
   readonly model: string | null;
+  readonly auth: 'auto' | 'cli' | 'key';
+  readonly opencodeLog: string | null;
+  readonly opencodeLogLevel: string | null;
   readonly waitMs: number;
   readonly prompt: string;
 }
@@ -57,6 +61,9 @@ interface RunOptions {
 function parseArgs(argv: readonly string[]): RunOptions {
   let opencode: 'mock' | 'real' = 'mock';
   let model: string | null = null;
+  let auth: 'auto' | 'cli' | 'key' = 'auto';
+  let opencodeLog: string | null = null;
+  let opencodeLogLevel: string | null = null;
   let waitMs = 120_000;
   let prompt = 'Reply with the single word OK.';
   for (let index = 0; index < argv.length; index += 1) {
@@ -73,6 +80,16 @@ function parseArgs(argv: readonly string[]): RunOptions {
     } else if (arg === '--model') {
       model = value();
       if (!/^[^/\s]+\/[^/\s]+$/.test(model)) throw new Error('--model must be provider/model');
+    } else if (arg === '--opencode-auth') {
+      const mode = value();
+      if (mode !== 'auto' && mode !== 'cli' && mode !== 'key') {
+        throw new Error('--opencode-auth must be auto, cli or key');
+      }
+      auth = mode;
+    } else if (arg === '--opencode-log') {
+      opencodeLog = value();
+    } else if (arg === '--opencode-log-level') {
+      opencodeLogLevel = value();
     } else if (arg === '--wait-ms') {
       waitMs = Number(value());
       if (!Number.isInteger(waitMs) || waitMs < 1_000) {
@@ -82,14 +99,22 @@ function parseArgs(argv: readonly string[]): RunOptions {
       prompt = value();
     } else if (arg === '--help' || arg === '-h') {
       process.stdout.write(
-        'Usage: dev-turn-e2e [--opencode mock|real] [--model provider/model] [--wait-ms <ms>] [--prompt <text>]\n',
+        'Usage: dev-turn-e2e [--opencode mock|real] [--model provider/model] [--opencode-auth auto|cli|key] [--opencode-log <file>] [--opencode-log-level <level>] [--wait-ms <ms>] [--prompt <text>]\n',
       );
       process.exit(0);
     } else {
       throw new Error(`Unknown option: ${arg}`);
     }
   }
-  return { opencode, model, waitMs, prompt };
+  return {
+    opencode,
+    model,
+    auth,
+    opencodeLog,
+    opencodeLogLevel,
+    waitMs,
+    prompt,
+  };
 }
 
 function fail(message: string): never {
@@ -322,7 +347,11 @@ async function main(): Promise<number> {
         if (value !== undefined && value.length > 0) injectableKeys[name] = value;
       }
       const injectedNames = Object.keys(injectableKeys);
-      const injectKey = injectedNames.length > 0;
+      if (options.auth === 'key' && injectedNames.length === 0) {
+        fail('--opencode-auth key requires OPENCODE_API_KEY or OPENCODE_GO_API_KEY');
+      }
+      const injectKey =
+        options.auth === 'key' || (options.auth === 'auto' && injectedNames.length > 0);
       const baseOpencodeEnv = buildOpencodeServeEnv(agentConfig, drivePaths, process.env);
       await mkdir(join(driveRoot, 'home', '.local', 'share', 'opencode'), { recursive: true });
       if (injectKey) {
@@ -332,20 +361,43 @@ async function main(): Promise<number> {
         );
       } else {
         process.stderr.write(
-          'warning: OPENCODE_API_KEY / OPENCODE_GO_API_KEY are not set; reusing the local ' +
-            'OpenCode CLI auth (this differs from the sandbox egress-firewall design)\n',
+          'warning: using the local OpenCode CLI auth store (differs from the sandbox ' +
+            'egress-firewall design); pass --opencode-auth key to inject env keys instead\n',
         );
       }
       const realHome = process.env.HOME ?? homedir();
-      const spawner: ProcessSpawner = injectKey
-        ? {
-            spawn: (command, args, spawnOptions) =>
-              nodeProcessSpawner.spawn(command, args, {
-                ...spawnOptions,
-                env: { ...spawnOptions.env, ...injectableKeys },
-              }),
+      const logPath = options.opencodeLog === null ? null : resolve(options.opencodeLog);
+      const logLevel = options.opencodeLogLevel ?? (logPath === null ? null : 'debug');
+      if (logPath !== null) {
+        process.stdout.write(
+          `teeing OpenCode server stdout/stderr to ${logPath} ` +
+            `(log level ${logLevel ?? 'default'}; the file may contain prompts and provider details)\n`,
+        );
+      }
+      const spawner: ProcessSpawner = {
+        spawn: (command, args, spawnOptions) => {
+          const finalArgs = logLevel === null ? [...args] : [...args, '--log-level', logLevel];
+          const env = injectKey ? { ...spawnOptions.env, ...injectableKeys } : spawnOptions.env;
+          if (logPath === null) {
+            return nodeProcessSpawner.spawn(command, finalArgs, { ...spawnOptions, env });
           }
-        : nodeProcessSpawner;
+          const stream = createWriteStream(logPath, { flags: 'a' });
+          const child = spawn(command, finalArgs, {
+            cwd: spawnOptions.cwd,
+            env,
+            stdio: ['ignore', 'pipe', 'pipe'],
+          });
+          child.stdout.pipe(stream, { end: false });
+          child.stderr.pipe(stream, { end: false });
+          child.once('exit', () => stream.end());
+          return {
+            pid: child.pid,
+            onExit: (listener) => child.once('exit', (code, signal) => listener(code, signal)),
+            onError: (listener) => child.once('error', listener),
+            kill: (signal) => child.kill(signal),
+          };
+        },
+      };
       opencodeProcess = new OpenCodeProcessManager({
         password: opencodePassword,
         port: realOpencodePort,
