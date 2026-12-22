@@ -42,6 +42,8 @@ Commands:
     events --turn <trn_...>
     keys --owner <id>
   cleanup --session <ses_...>      DELETE a PoC Session via the API and report remaining rows
+          [--purge-rows]            Also delete leftover DB rows (FK order) when the API
+                                    cannot see the Session (other owner / already gone)
           [--revoke-key <keyId>] [--wait-ms <n>]
   help                              Show this help
 
@@ -71,7 +73,7 @@ const VALUE_FLAGS = new Set([
   '--key-id',
   '--wait-ms',
 ]);
-const BOOLEAN_FLAGS = new Set(['--json', '--allow-remote', '--help', '-h']);
+const BOOLEAN_FLAGS = new Set(['--json', '--allow-remote', '--purge-rows', '--help', '-h']);
 
 function parseArgs(argv: readonly string[]): ParsedArgs {
   const positionals: string[] = [];
@@ -575,30 +577,43 @@ async function runCleanup(
   stdout: (text: string) => void,
 ): Promise<number> {
   const sessionId = requiredValue(args, '--session');
-  const apiKey = env.POC_API_KEY?.trim();
-  const baseUrl = env.CONTROL_PLANE_URL?.trim().replace(/\/+$/, '');
-  if (!apiKey) throw new CliError('POC_API_KEY is required');
-  if (!baseUrl) throw new CliError('CONTROL_PLANE_URL is required');
+  const purgeRows = args.flags.has('--purge-rows');
+  const apiKey = env.POC_API_KEY?.trim() ?? null;
+  const baseUrl = env.CONTROL_PLANE_URL?.trim().replace(/\/+$/, '') ?? null;
+  if (!purgeRows) {
+    if (!apiKey) throw new CliError('POC_API_KEY is required (or pass --purge-rows)');
+    if (!baseUrl) throw new CliError('CONTROL_PLANE_URL is required (or pass --purge-rows)');
+  }
   const waitMs = Number(args.values['--wait-ms'] ?? 30_000);
   if (!Number.isInteger(waitMs) || waitMs < 0 || waitMs > 600_000) {
     throw new CliError('--wait-ms must be an integer between 0 and 600000');
   }
 
-  const headers = { authorization: `Bearer ${apiKey}` };
-  const deletion = await fetch(`${baseUrl}/v1/sessions/${sessionId}`, {
-    method: 'DELETE',
-    headers,
-    signal: AbortSignal.timeout(15_000),
-  });
-  const accepted = deletion.status === 202 || deletion.status === 404;
-  const poll =
-    deletion.status === 202
-      ? await pollSession(baseUrl, apiKey, sessionId, waitMs)
-      : {
-          outcome: deletion.status === 404 ? 'gone' : 'unexpected',
-          lastStatus: deletion.status,
-          lastPhase: null,
-        };
+  let deleteStatus: number | null = null;
+  let poll: SessionPoll = { outcome: 'unexpected', lastStatus: null, lastPhase: null };
+  if (apiKey !== null && baseUrl !== null) {
+    try {
+      const deletion = await fetch(`${baseUrl}/v1/sessions/${sessionId}`, {
+        method: 'DELETE',
+        headers: { authorization: `Bearer ${apiKey}` },
+        signal: AbortSignal.timeout(15_000),
+      });
+      deleteStatus = deletion.status;
+      poll =
+        deletion.status === 202
+          ? await pollSession(baseUrl, apiKey, sessionId, waitMs)
+          : {
+              outcome: deletion.status === 404 ? 'gone' : 'unexpected',
+              lastStatus: deletion.status,
+              lastPhase: null,
+            };
+    } catch (error) {
+      process.stderr.write(
+        `warning: DELETE request failed (${error instanceof Error ? error.name : 'Error'}); continuing with DB checks\n`,
+      );
+    }
+  }
+  const accepted = deleteStatus === 202 || deleteStatus === 404;
 
   let remaining: Array<Record<string, unknown>> = [];
   let remainingChecked = false;
@@ -619,6 +634,65 @@ async function runCleanup(
     });
   }
 
+  // When the API cannot see the Session (different owner key or already gone)
+  // but child rows remain, --purge-rows removes them in FK order.
+  let purged: Record<string, number> | null = null;
+  if (remainingChecked && args.flags.has('--purge-rows')) {
+    const counts = remaining[0] ?? {};
+    const rowNames = ['operations', 'outbox_events', 'runtimes', 'volumes', 'turns'];
+    const hasRows = rowNames.some((name) => Number(counts[name] ?? 0) > 0);
+    if (hasRows) {
+      purged = await withDb(env, async (db) =>
+        db.sql.begin(async (tx) => {
+          const outboxEvents = await tx`
+            delete from control.outbox_events
+            where operation_id in (
+              select id from control.operations where session_id = ${sessionId}
+            )
+            returning id
+          `;
+          const operations = await tx`
+            delete from control.operations where session_id = ${sessionId} returning id
+          `;
+          const turnEvents = await tx`
+            delete from control.turn_events where session_id = ${sessionId} returning turn_id
+          `;
+          const reconciliations = await tx`
+            delete from control.turn_reconciliations where session_id = ${sessionId}
+            returning turn_id
+          `;
+          await tx`
+            update control.managed_sessions
+            set current_runtime_id = null, active_turn_id = null
+            where id = ${sessionId}
+          `;
+          const turns = await tx`
+            delete from control.turns where session_id = ${sessionId} returning id
+          `;
+          const runtimes = await tx`
+            delete from control.runtimes where session_id = ${sessionId} returning id
+          `;
+          const volumes = await tx`
+            delete from control.volumes where session_id = ${sessionId} returning id
+          `;
+          const managedSessions = await tx`
+            delete from control.managed_sessions where id = ${sessionId} returning id
+          `;
+          return {
+            outboxEvents: outboxEvents.length,
+            operations: operations.length,
+            turnEvents: turnEvents.length,
+            reconciliations: reconciliations.length,
+            turns: turns.length,
+            runtimes: runtimes.length,
+            volumes: volumes.length,
+            managedSessions: managedSessions.length,
+          };
+        }),
+      );
+    }
+  }
+
   let revoked: Record<string, unknown> | null = null;
   const revokeKeyId = args.values['--key-id']?.trim();
   if (revokeKeyId) {
@@ -636,34 +710,51 @@ async function runCleanup(
     }
   }
 
-  const ok = accepted && (poll.outcome === 'gone' || poll.outcome === 'tombstone');
+  const ok =
+    (accepted && (poll.outcome === 'gone' || poll.outcome === 'tombstone')) || purged !== null;
   const manualSteps = [
     'Vercel 管理画面で Sandbox / Snapshot / Drive の残存と課金を確認する',
     'GitHub の検証用 token を revoke し、テスト repo の権限を確認する',
     'OpenCode Go / Supabase / Vercel の利用量と請求を確認する',
   ];
+  if (remainingChecked && purged === null) {
+    const counts = remaining[0] ?? {};
+    const hasRows = ['operations', 'outbox_events', 'runtimes', 'volumes', 'turns'].some(
+      (name) => Number(counts[name] ?? 0) > 0,
+    );
+    if (hasRows) {
+      manualSteps.unshift(
+        '残存行があります（API キーの owner が異なる / Session が既に消えている場合）: ' +
+          `pnpm poc cleanup --session ${sessionId} --purge-rows`,
+      );
+    }
+  }
   emit(
     args,
     stdout,
     {
       ok,
       sessionId,
-      deleteStatus: deletion.status,
+      deleteStatus,
       poll,
       remainingChecked,
       remaining,
+      purged,
       revoked,
       manualSteps,
     },
     () => {
       stdout(`session: ${sessionId}\n`);
-      stdout(`DELETE: HTTP ${deletion.status}\n`);
+      stdout(`DELETE: HTTP ${deleteStatus ?? 'unreachable'}\n`);
       stdout(
         `state: ${poll.outcome} (HTTP ${poll.lastStatus ?? 'none'}${poll.lastPhase ? ` phase=${poll.lastPhase}` : ''})\n`,
       );
       if (remainingChecked) {
         stdout('\n## remaining rows\n');
         printTable(stdout, remaining);
+      }
+      if (purged !== null) {
+        stdout(`\n## purged rows\n${JSON.stringify(purged)}\n`);
       }
       if (revoked !== null) {
         stdout(`\napi key revoked: ${String(revoked.keyId)} (exit ${String(revoked.exitCode)})\n`);

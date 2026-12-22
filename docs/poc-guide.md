@@ -203,6 +203,9 @@ pnpm poc:verify --dry-run --stage poc4 --measurements ./poc4-measurements.json \
 
 # 5. 後片付け
 pnpm poc cleanup --session ses_... --key-id key_...
+# API の DELETE が 404 / 401 でも DB 行が残る場合は --purge-rows を付ける
+# （API キーの owner が異なる / Session が既に消えているケース）
+pnpm poc cleanup --session ses_... --purge-rows
 ```
 
 ローカルで**できない**こと（B で実施）:
@@ -341,6 +344,9 @@ pnpm poc:verify --dry-run --stage poc4 --measurements ./poc4-measurements.json \
 
 # 6. cleanup
 pnpm poc cleanup --session ses_... --key-id key_...
+# API の DELETE が 404 / 401 でも DB 行が残る場合は --purge-rows を付ける
+# （API キーの owner が異なる / Session が既に消えているケース）
+pnpm poc cleanup --session ses_... --purge-rows
 ```
 
 `--create-test-session` を付けない場合、Session 依存の自動チェックは skip になります。`--keep-resources` を付けると CLI は Session を削除しません（手動 cleanup 対象としてレポートに残ります）。
