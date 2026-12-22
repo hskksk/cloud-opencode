@@ -1087,11 +1087,6 @@ export class RuntimeAgentService {
       directory: this.paths.workspacePath,
       permissions: this.sessionPermissions,
       ...(request.agent === undefined ? {} : { agent: request.agent }),
-      ...(model === undefined
-        ? this.config.opencodeDefaultModel === undefined
-          ? {}
-          : { model: this.config.opencodeDefaultModel }
-        : { model }),
     };
     const ensured = await this.deps.adapter.ensureSession(ensureInput);
     if (request.agent !== undefined && !ensured.created) {
@@ -1100,10 +1095,14 @@ export class RuntimeAgentService {
         agent: request.agent,
       });
     }
-    if (model !== undefined && !ensured.created) {
+    // Applying the model after creation (not in session.create) keeps the
+    // provider/model route usable; passing a model at create time made
+    // OpenCode report the model as unavailable on the next prompt.
+    const modelToApply = model ?? (ensured.created ? this.config.opencodeDefaultModel : undefined);
+    if (modelToApply !== undefined) {
       await this.deps.adapter.switchModel({
         sessionId: request.opencodeSessionId,
-        model,
+        model: modelToApply,
       });
     }
     const metaUpdated =

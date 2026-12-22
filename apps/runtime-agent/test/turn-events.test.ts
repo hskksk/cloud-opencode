@@ -179,8 +179,16 @@ describe('Turn event ingestion and prompt-accepted gating', () => {
     expect(createSessionCall?.body).toMatchObject({
       id: TEST_OPENCODE_SESSION_ID,
       agent: 'build',
-      model: { providerID: 'opencode-go', id: 'glm-5' },
       location: { directory: harness.paths.workspacePath },
+    });
+    expect(createSessionCall?.body).not.toHaveProperty('model');
+    const switchModelCall = harness.opencode.requests.find(
+      (request) =>
+        request.method === 'POST' &&
+        request.path === `/api/session/${TEST_OPENCODE_SESSION_ID}/model`,
+    );
+    expect(switchModelCall?.body).toMatchObject({
+      model: { providerID: 'opencode-go', id: 'glm-5' },
     });
     expect(createSessionCall?.body).toMatchObject({
       permissions: expect.arrayContaining([
