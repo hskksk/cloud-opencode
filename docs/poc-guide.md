@@ -2,7 +2,7 @@
 
 本書は `scripts/verify-poc.ts` を使って、`docs/design/operations.md` §21 の PoC-1〜PoC-4 と §23 の残リスクを、実環境で再現可能に検証するための手順書です。
 
-- 対象 CLI: `scripts/verify-poc.ts`（Node.js 24 系。リポジトリの `engines` は `>=24 <25`。`node --experimental-strip-types` で実行）
+- 対象 CLI: `scripts/verify-poc.ts`（`pnpm poc:verify` で実行。Node.js 24 系。リポジトリの `engines` は `>=24 <25`）
 - 既定モード: **dry-run / preflight**（ネットワーク接続なし）
 - 実接続: `--execute` を明示した場合のみ。**本番環境では絶対に実行しないでください。**
 - 本書の作業は **検証用の Vercel プロジェクト / Supabase プロジェクト / OpenCode Go / GitHub テストリポジトリ** を前提にしています。
@@ -10,13 +10,56 @@
 > **重要な注意（未検証範囲）**
 > このリポジトリ作業では credential が提供されていないため、Vercel Sandbox / Vercel Drive / OpenCode Go / GitHub / Supabase remote への実接続は行っていません。実行確認済みなのは、credential なし環境での `--help`、`--dry-run`、`--require-credentials`、`--execute`（不足 credential で exit 3）、`--self-test`、ESLint、Prettier、一時的な `tsc` 型検査です。実環境の結果は必ず運用者が記録し、未実施項目を「合格」と記録しないでください。
 
+## 0. クイックスタート
+
+リポジトリ root で実行します。すべて `tsx` 経由なので `node --experimental-strip-types` を手打ちする必要はありません。
+
+```bash
+# 1. 環境確認（secret の値は表示せず、存在・形式・接続のみ確認）
+pnpm poc preflight
+
+# 2. API キー発行（平文 apiKey は一度だけ表示。secret manager に保存する）
+pnpm poc key create --owner owner_poc_verify --name "PoC Verify Owner" --json
+
+# 3. credential なしの preflight / self-test
+pnpm poc:verify --self-test
+pnpm poc:verify --dry-run --json --out poc-preflight.json
+
+# 4. 最小 live 接続（Session 作成なし・課金なし）
+export POC_API_KEY='co_...' CONTROL_PLANE_URL='http://127.0.0.1:3000'
+pnpm poc:verify --execute --stage poc1 --json --out poc-live-basic.json
+
+# 5. 破棄可能 Session で Turn / SSE / 冪等性まで検証（Sandbox / OpenCode Go の課金あり）
+pnpm poc:verify --execute --stage all --create-test-session --run-turn \
+  --repository-url https://github.com/<owner>/<private-test-repo> \
+  --wait-ms 180000 --cleanup-wait-ms 60000 --json --out poc-live-turn.json
+
+# 6. 状態調査（手打ち SQL の代わり）
+pnpm poc db check --session ses_...
+pnpm poc db operations --session ses_...
+pnpm poc db outbox
+
+# 7. 後片付け（Session 削除 + API キー revoke + 残存行の確認）
+pnpm poc cleanup --session ses_... --key-id key_...
+```
+
+| コマンド | 用途 |
+| --- | --- |
+| `pnpm poc preflight` | 必須 env・Control Plane health・DB schema の確認 |
+| `pnpm poc key ...` | API キーの create / rotate / revoke / list（`scripts/manage-api-key.ts` に委譲） |
+| `pnpm poc db ...` | `control` schema の読み取り専用ビュー（check / sessions / turns / runtimes / operations / outbox / events / keys） |
+| `pnpm poc cleanup ...` | Session の DELETE、tombstone 確認、残存 operation / runtime / volume 行の表示 |
+| `pnpm poc:verify ...` | PoC 本体（`scripts/verify-poc.ts`）。詳細は §3 |
+
+`pnpm poc` と `pnpm poc:verify` は `--json` に対応しています。secret の値はどのコマンドも出力しません。
+
 ## 1. 実行前の前提
 
 ### 1.1 環境・アカウント
 
 | 項目 | 前提 |
 | --- | --- |
-| Node.js | 24 系を推奨（リポジトリの `.node-version` は 24）。`node --experimental-strip-types scripts/verify-poc.ts --help` が動くこと。 |
+| Node.js | 24 系を推奨（リポジトリの `.node-version` は 24）。`pnpm poc:verify --help` が動くこと。 |
 | Control Plane | 検証用デプロイまたはローカルの Control Plane が起動しており、`GET /v1/health` が `{"status":"ok"}` を返すこと。 |
 | Vercel | 検証専用のプロジェクト / チーム。Sandbox・Drive・Snapshot を利用できるプラン。既定 region は `hnd1`（`--region` / `SANDBOX_REGION` で上書き可能）。本番プロジェクトを共有しないこと。 |
 | Supabase | ローカル（`supabase start`）または検証専用プロジェクト。`DATABASE_URL`・`DIRECT_DATABASE_URL`・`SUPABASE_URL`・`SUPABASE_SECRET_KEY` を Control Plane に設定。migration 適用済みであること。 |
@@ -43,33 +86,21 @@
 
 公開 API キーは wire 形式 `co_<prefix>_<secret>` です。サーバは `key_prefix` で行を引き、`HMAC-SHA-256(API_KEY_PEPPER, secret)` を `key_hash` と照合します。平文キーは保存されません。既存の運用実装は `scripts/manage-api-key.ts` の `runManageApiKeyCli`（`create` / `rotate` / `revoke` / `list`）です。同等の手順を手動で行う場合は、次のように検証用 DB の **直接接続（`DIRECT_DATABASE_URL` または Supabase SQL Editor）** で実行します。アプリ用ロールではなく管理者権限で行ってください。
 
-1. `API_KEY_PEPPER` を Control Plane と同じ値に設定したローカル端末で、キーとハッシュを生成します（`API_KEY_PEPPER` は表示しない）。
+1. API キーは `pnpm poc key` で発行します（内部で `scripts/manage-api-key.ts` を実行）。`DIRECT_DATABASE_URL` と Control Plane と同じ `API_KEY_PEPPER` が必要です。
 
    ```bash
-   node --input-type=module -e "
-   import { createHmac, randomBytes } from 'node:crypto';
-   const pepper = process.env.API_KEY_PEPPER;
-   if (!pepper) throw new Error('API_KEY_PEPPER is required');
-   const prefix = randomBytes(8).toString('hex');
-   const secret = randomBytes(32).toString('base64url');
-   const id = 'key_' + randomBytes(10).toString('hex');
-   const keyHash = createHmac('sha256', pepper).update(secret).digest('hex');
-   console.log(JSON.stringify({ id, keyPrefix: prefix, keyHash, apiKey: 'co_' + prefix + '_' + secret }));
-   "
+   export DIRECT_DATABASE_URL='postgresql://...'   # 直接接続（Pooler 不可）
+   export API_KEY_PEPPER='...'                     # Control Plane と同じ値
+
+   pnpm poc key create --owner owner_poc_verify --name "PoC Verify Owner" --json
+   # => {"action":"create","apiKey":"co_...","keyId":"key_...","keyPrefix":"...","ownerId":"...","expiresAt":null}
    ```
 
-2. 出力された `apiKey` は secret manager に保存します（画面・ログ・リポジトリに残さない）。`id`・`keyPrefix`・`keyHash` を使って検証用 DB に owner とキーを登録します。`keyHash` も secret と同様に扱ってください。
+   `--expires-at 2027-01-01T00:00:00Z` で有効期限を短くできます。owner が存在しない場合は `--name` が必須です。
 
-   ```sql
-   insert into control.owners (id, name, status)
-   values ('owner_poc_verify', 'PoC Verify Owner', 'active')
-   on conflict (id) do nothing;
+2. 出力された `apiKey` は secret manager に保存します（画面・ログ・リポジトリに残さない）。`keyId` や prefix は以降の revoke / 調査で使います。`keyHash` は CLI が DB にだけ保存し、表示しません。
 
-   insert into control.api_keys (id, owner_id, key_prefix, key_hash, expires_at)
-   values ('<id>', 'owner_poc_verify', '<keyPrefix>', '<keyHash>', now() + interval '7 days');
-   ```
-
-   有効期限を短くし、検証後に revoke します。
+   > 手動で行う場合の代替: `control.owners` へ owner を insert し、`API_KEY_PEPPER` から HMAC を計算して `control.api_keys (id, owner_id, key_prefix, key_hash, expires_at)` を insert します。SQL を手打ちするより `pnpm poc key create` を推奨します（hash の計算ミスや secret の画面残留を防げます）。
 
 3. 検証端末では API キーを環境変数 `POC_API_KEY` に設定します。CLI に渡す場合は `--api-key` より `POC_API_KEY` を推奨します（プロセス一覧やシェル履歴に残りにくい）。
 
@@ -95,7 +126,7 @@
    MAX_CONCURRENT_RUNTIMES_PER_OWNER=1
    ```
 
-5. キーを revoke する場合は `control.api_keys.revoked_at = now()` を更新するか、既存の運用 CLI の `revoke --key-id <keyId>` を使用します。検証用 owner を削除する場合は、参照する session / api key が残っていないことを確認してから行います。
+5. キーを revoke する場合は `pnpm poc key revoke --key-id <keyId>` を使用します。検証用 owner を削除する場合は、参照する session / api key が残っていないことを確認してから行います。
 
 ## 3. CLI の使い方
 
@@ -103,27 +134,27 @@
 
 ```bash
 # ヘルプ
-node --experimental-strip-types scripts/verify-poc.ts --help
+pnpm poc:verify --help
 
 # 純粋関数の自己テスト（ネットワークなし）
-node --experimental-strip-types scripts/verify-poc.ts --self-test
+pnpm poc:verify --self-test
 
 # 資格情報なしの preflight / dry-run（既定モード・ネットワークなし）
-node --experimental-strip-types scripts/verify-poc.ts --dry-run
+pnpm poc:verify --dry-run
 
 # 不足 credential を厳格に検査（不足時は exit 3）
-node --experimental-strip-types scripts/verify-poc.ts --require-credentials
+pnpm poc:verify --require-credentials
 
 # ステージ選択 + JSON 出力 + レポート保存
-node --experimental-strip-types scripts/verify-poc.ts \
+pnpm poc:verify \
   --dry-run --stage poc1,poc4 --json --out /path/to/report.json
 
 # ローカル Control Plane に対する最小の実接続
-node --experimental-strip-types scripts/verify-poc.ts \
+pnpm poc:verify \
   --execute --base-url http://127.0.0.1:3000 --stage poc1,poc2 --json --out /path/to/live-report.json
 
 # 破棄可能なテスト Session を作成して Turn / SSE / 冪等性まで検証（課金あり）
-node --experimental-strip-types scripts/verify-poc.ts \
+pnpm poc:verify \
   --execute --create-test-session --run-turn \
   --repository-url https://github.com/<owner>/<private-test-repo> --repository-ref <commit-or-branch> \
   --wait-ms 180000 --cleanup-wait-ms 60000 --json --out /path/to/live-report.json
@@ -298,8 +329,8 @@ node --experimental-strip-types scripts/verify-poc.ts \
 2. **資格情報なし preflight**（安全確認）:
 
    ```bash
-   node --experimental-strip-types scripts/verify-poc.ts --dry-run --json --out poc-preflight.json
-   node --experimental-strip-types scripts/verify-poc.ts --self-test
+   pnpm poc:verify --dry-run --json --out poc-preflight.json
+   pnpm poc:verify --self-test
    ```
 
    `preflight.ok=true`、exit 0、出力に secret がないことを確認します。credential がある環境では `--require-credentials` で必須 env の不足を確認します。
@@ -309,7 +340,7 @@ node --experimental-strip-types scripts/verify-poc.ts \
    ```bash
    export POC_API_KEY='...'
    export CONTROL_PLANE_URL='http://127.0.0.1:3000'
-   node --experimental-strip-types scripts/verify-poc.ts \
+   pnpm poc:verify \
      --execute --stage poc1 --json --out poc-live-basic.json
    ```
 
@@ -318,7 +349,7 @@ node --experimental-strip-types scripts/verify-poc.ts \
 4. **破棄可能 Session で Turn / SSE / 冪等性を検証**（**Sandbox・OpenCode Go の課金と利用上限に注意**）:
 
    ```bash
-   node --experimental-strip-types scripts/verify-poc.ts \
+   pnpm poc:verify \
      --execute --stage all --create-test-session --run-turn \
      --repository-url https://github.com/<owner>/<private-test-repo> \
      --wait-ms 180000 --cleanup-wait-ms 60000 \
@@ -331,7 +362,7 @@ node --experimental-strip-types scripts/verify-poc.ts \
 6. **PoC-4 計測**: `--measurements` に実測 JSON を用意して再実行する（dry-run でもファイル集計可）。
 
    ```bash
-   node --experimental-strip-types scripts/verify-poc.ts \
+   pnpm poc:verify \
      --dry-run --stage poc4 --measurements ./poc4-measurements.json \
      --json --out poc4-report.json
    ```
@@ -340,19 +371,17 @@ node --experimental-strip-types scripts/verify-poc.ts \
 
 ## 7. 実施後の cleanup
 
-1. **CLI 作成 Session の削除確認**: レポートの `cleanup.steps` と `cleanup.resources` を確認する。`--keep-resources` や cleanup 失敗時は `cleanup.manualRequired` の手順で手動 DELETE する。GET が 404 になるか、200 かつ `phase=deleting`（tombstone）であることを確認する。tombstone は既定で `REAPER_TOMBSTONE_RETENTION_MS`（30 日）保持され、Reaper が後から物理削除する。すぐに 404 にしたい検証環境では `REAPER_TOMBSTONE_RETENTION_MS=0` を設定し、Reaper の cron 周期（毎分 + jitter）以上待つ。
+1. **CLI 作成 Session の削除確認**: レポートの `cleanup.steps` と `cleanup.resources` を確認する。`--keep-resources` や cleanup 失敗時は `pnpm poc cleanup` で手動 DELETE する。GET が 404 になるか、200 かつ `phase=deleting`（tombstone）であることを確認する。tombstone は既定で `REAPER_TOMBSTONE_RETENTION_MS`（30 日）保持され、Reaper が後から物理削除する。すぐに 404 にしたい検証環境では `REAPER_TOMBSTONE_RETENTION_MS=0` を設定し、Reaper の cron 周期（毎分 + jitter）以上待つ。
 
    ```bash
-   curl -sS -X DELETE \
-     -H "Authorization: Bearer $POC_API_KEY" \
-     "$CONTROL_PLANE_URL/v1/sessions/<sessionId>"
-   curl -sS \
-     -H "Authorization: Bearer $POC_API_KEY" \
-     "$CONTROL_PLANE_URL/v1/sessions/<sessionId>"
+   export POC_API_KEY='co_...' CONTROL_PLANE_URL='http://127.0.0.1:3000'
+   pnpm poc cleanup --session ses_... --key-id key_...
    ```
 
+   `cleanup` は DELETE を送り、`phase=deleting` または 404 を待ち、残存する operation / outbox / runtime / volume / turn 行を表示します。`--wait-ms` で待ち時間を変更できます。残った外部リソース（Sandbox / Snapshot / Drive）は次項以降で手動確認します。
+
 2. **Vercel 側の課金対象**: 検証プロジェクトの Sandbox・Snapshot・Drive が残っていないこと、Sandbox が停止／削除済みであることを管理画面で確認する。Snapshot と Drive は Sandbox 削除だけでは消えないため、保持期限・削除状態を個別に確認する。Queue / Workflow / Functions の残実行や課金も確認する。
-3. **API キーの revoke**: 検証用 `control.api_keys` を `revoked_at = now()` にするか、既存の運用 CLI `revoke --key-id <keyId>` を実行する。検証専用 owner を削除する場合は参照が残っていないことを確認してから行う。
+3. **API キーの revoke**: `pnpm poc key revoke --key-id <keyId>` を実行する（`cleanup --key-id` でも同時に revoke できる）。検証専用 owner を削除する場合は参照が残っていないことを確認してから行う。
 4. **GitHub token の revoke**: fine-grained token を GitHub 設定から revoke し、検証用 private repo の権限・webhook・collaborator を確認する。テスト repo を残す場合は token が無効であることを再確認する。
 5. **OpenCode Go / Supabase / Vercel の利用量確認**: OpenCode Go の利用上限（5 時間・週・月）と請求、Supabase の DB 使用量・ログ、Vercel の請求を確認し、PoC-4 の料金表へ記録する。不要な検証プロジェクト・DB は削除する。ローカル Supabase は `supabase stop` で停止する。
 6. **ローカル秘密情報の後始末**: シェルの `POC_API_KEY` などを unset し、一時ファイル `.env`・出力レポートの扱いを確認する。レポートには secret は redact されているが、Session ID や計測値など内部情報が含まれるため、不要なら削除する。CI のログ・artifact にも注意する。

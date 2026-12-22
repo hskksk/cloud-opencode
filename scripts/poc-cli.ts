@@ -1,0 +1,734 @@
+import { pathToFileURL } from 'node:url';
+import { resolve } from 'node:path';
+import { createDb, type DbHandle } from '../packages/db/src/client.js';
+import { runManageApiKeyCli } from './manage-api-key.js';
+
+/**
+ * PoC operations CLI: wraps the repetitive manual steps from
+ * docs/poc-guide.md (API key bootstrap, control-schema inspection, cleanup)
+ * without printing secret values.
+ *
+ * Commands:
+ *   preflight
+ *   key <create|rotate|revoke|list> ...
+ *   db <check|sessions|turns|runtimes|operations|outbox|events|keys> ...
+ *   cleanup --session <ses_...> [--revoke-key <keyId>]
+ */
+
+class CliError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CliError';
+  }
+}
+
+const USAGE = `Usage: poc <command> [options]
+
+Commands:
+  preflight                          Check PoC environment variables, Control Plane health, DB schema
+  key <subcommand> [...]             API key operations (delegates to scripts/manage-api-key.ts)
+                                     create --owner <id> --name <name> [--expires-at <iso>]
+                                     rotate --key-id <id> [--expires-at <iso>] [--no-revoke-old]
+                                     revoke --key-id <id>
+                                     list --owner <id>
+  db <view> [options]               Read-only control schema views (DIRECT_DATABASE_URL or DATABASE_URL)
+    check --session <ses_...>        Session / volume / runtimes / turns / operations / outbox snapshot
+    sessions [--owner <id>] [--limit <n>]
+    turns --session <ses_...>
+    runtimes --session <ses_...>
+    operations [--session <ses_...>] [--state <state>]
+    outbox [--limit <n>]
+    events --turn <trn_...>
+    keys --owner <id>
+  cleanup --session <ses_...>      DELETE a PoC Session via the API and report remaining rows
+          [--revoke-key <keyId>] [--wait-ms <n>]
+  help                              Show this help
+
+Global options:
+  --json                             Machine-readable output
+  --allow-remote                     Permit preflight health checks against a non-loopback URL
+
+Environment (values are never printed):
+  CONTROL_PLANE_URL, POC_API_KEY, DIRECT_DATABASE_URL / DATABASE_URL,
+  OPENCODE_GO_API_KEY, GITHUB_TOKEN, API_KEY_PEPPER, RUNTIME_TOKEN_SECRET
+
+Exit codes: 0 ok, 1 check/operation failed, 2 usage error.`;
+
+interface ParsedArgs {
+  readonly positionals: string[];
+  readonly values: Record<string, string>;
+  readonly flags: Set<string>;
+  readonly json: boolean;
+}
+
+const VALUE_FLAGS = new Set([
+  '--session',
+  '--turn',
+  '--owner',
+  '--limit',
+  '--state',
+  '--key-id',
+  '--wait-ms',
+]);
+const BOOLEAN_FLAGS = new Set(['--json', '--allow-remote', '--help', '-h']);
+
+function parseArgs(argv: readonly string[]): ParsedArgs {
+  const positionals: string[] = [];
+  const values: Record<string, string> = {};
+  const flags = new Set<string>();
+  let json = false;
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === undefined) continue;
+    if (arg === '--json') {
+      json = true;
+      flags.add(arg);
+      continue;
+    }
+    if (BOOLEAN_FLAGS.has(arg)) {
+      flags.add(arg);
+      continue;
+    }
+    if (arg.startsWith('--')) {
+      const eq = arg.indexOf('=');
+      const name = eq === -1 ? arg : arg.slice(0, eq);
+      if (!VALUE_FLAGS.has(name)) throw new CliError(`Unknown option: ${name}`);
+      const value = eq !== -1 ? arg.slice(eq + 1) : argv[++index];
+      if (value === undefined) throw new CliError(`Missing value for ${name}`);
+      values[name] = value;
+      continue;
+    }
+    if (arg.startsWith('-')) throw new CliError(`Unknown option: ${arg}`);
+    positionals.push(arg);
+  }
+  return { positionals, values, flags, json };
+}
+
+function requiredValue(args: ParsedArgs, name: string): string {
+  const value = args.values[name]?.trim();
+  if (!value) throw new CliError(`${name} is required`);
+  return value;
+}
+
+function optionalLimit(args: ParsedArgs, fallback: number, max: number): number {
+  const raw = args.values['--limit'];
+  if (raw === undefined) return fallback;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 1 || value > max) {
+    throw new CliError(`--limit must be an integer between 1 and ${max}`);
+  }
+  return value;
+}
+
+function isLoopbackUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    return (
+      url.hostname === '127.0.0.1' ||
+      url.hostname === 'localhost' ||
+      url.hostname === '::1' ||
+      url.hostname === '0.0.0.0'
+    );
+  } catch {
+    return false;
+  }
+}
+
+function normalizeRow(row: Record<string, unknown>): Record<string, unknown> {
+  const output: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(row)) {
+    if (value instanceof Date) output[key] = value.toISOString();
+    else if (typeof value === 'bigint') output[key] = value.toString();
+    else output[key] = value;
+  }
+  return output;
+}
+
+function cell(value: unknown): string {
+  if (value === null || value === undefined) return '-';
+  if (typeof value === 'object') return JSON.stringify(value);
+  return String(value);
+}
+
+function printTable(
+  stdout: (text: string) => void,
+  rows: readonly Record<string, unknown>[],
+  columns?: readonly string[],
+): void {
+  if (rows.length === 0) {
+    stdout('(no rows)\n');
+    return;
+  }
+  const keys = columns ?? Object.keys(rows[0] ?? {});
+  const widths = keys.map((key) =>
+    Math.min(60, Math.max(key.length, ...rows.map((row) => cell(row[key]).length))),
+  );
+  const line = (values: readonly string[]): string =>
+    values
+      .map((value, index) => {
+        const width = widths[index] ?? value.length;
+        return value.length > width
+          ? `${value.slice(0, Math.max(0, width - 1))}…`
+          : value.padEnd(width);
+      })
+      .join('  ')
+      .trimEnd();
+  stdout(`${line(keys)}\n`);
+  for (const row of rows) {
+    stdout(`${line(keys.map((key) => cell(row[key])))}\n`);
+  }
+}
+
+function emit(
+  args: ParsedArgs,
+  stdout: (text: string) => void,
+  payload: Record<string, unknown>,
+  text: () => void,
+): void {
+  if (args.json) {
+    stdout(`${JSON.stringify(payload)}\n`);
+    return;
+  }
+  text();
+}
+
+function databaseUrl(env: NodeJS.ProcessEnv): string {
+  const url = env.DIRECT_DATABASE_URL?.trim() || env.DATABASE_URL?.trim();
+  if (!url) throw new CliError('DIRECT_DATABASE_URL or DATABASE_URL is required');
+  return url;
+}
+
+function openDb(env: NodeJS.ProcessEnv): DbHandle {
+  return createDb({
+    url: databaseUrl(env),
+    max: 2,
+    applicationName: 'cloud-opencode-poc-cli',
+  });
+}
+
+async function withDb<T>(env: NodeJS.ProcessEnv, fn: (db: DbHandle) => Promise<T>): Promise<T> {
+  const db = openDb(env);
+  try {
+    return await fn(db);
+  } finally {
+    await db.close();
+  }
+}
+
+async function runPreflight(
+  args: ParsedArgs,
+  env: NodeJS.ProcessEnv,
+  stdout: (text: string) => void,
+): Promise<number> {
+  const baseUrl = env.CONTROL_PLANE_URL?.trim() ?? '';
+  const apiKey = env.POC_API_KEY?.trim() ?? '';
+  const dbUrl = env.DIRECT_DATABASE_URL?.trim() || env.DATABASE_URL?.trim() || '';
+  const rows: Array<Record<string, unknown>> = [];
+  const push = (
+    name: string,
+    required: boolean,
+    present: boolean,
+    status: string,
+    note: string | null = null,
+  ): void => {
+    rows.push({ name, required, present, status, note });
+  };
+
+  push('CONTROL_PLANE_URL', true, baseUrl.length > 0, baseUrl.length > 0 ? 'ok' : 'missing');
+  push(
+    'POC_API_KEY',
+    true,
+    apiKey.length > 0,
+    apiKey.length === 0
+      ? 'missing'
+      : /^co_[A-Za-z0-9]{8,32}_[A-Za-z0-9_-]{32,}$/.test(apiKey)
+        ? 'ok'
+        : 'invalid format',
+  );
+  push(
+    'DIRECT_DATABASE_URL / DATABASE_URL',
+    true,
+    dbUrl.length > 0,
+    dbUrl.length > 0 ? 'ok' : 'missing',
+  );
+  for (const name of [
+    'OPENCODE_GO_API_KEY',
+    'GITHUB_TOKEN',
+    'API_KEY_PEPPER',
+    'RUNTIME_TOKEN_SECRET',
+  ]) {
+    const present = (env[name]?.trim().length ?? 0) > 0;
+    push(name, false, present, present ? 'ok' : 'missing');
+  }
+
+  let connectivityOk = true;
+  if (baseUrl.length > 0) {
+    if (!isLoopbackUrl(baseUrl) && !args.flags.has('--allow-remote')) {
+      push(
+        'control-plane health',
+        false,
+        false,
+        'skipped',
+        'non-loopback URL; pass --allow-remote',
+      );
+    } else {
+      try {
+        const response = await fetch(`${baseUrl.replace(/\/+$/, '')}/v1/health`, {
+          signal: AbortSignal.timeout(5_000),
+        });
+        const ok = response.status === 200;
+        connectivityOk = connectivityOk && ok;
+        push(
+          'control-plane health',
+          true,
+          ok,
+          ok ? `ok (${response.status})` : `failed (${response.status})`,
+        );
+      } catch {
+        connectivityOk = false;
+        push('control-plane health', true, false, 'unreachable');
+      }
+    }
+  }
+  if (dbUrl.length > 0) {
+    try {
+      const result = await withDb(
+        env,
+        async (db) => db.sql`select to_regclass('control.owners') is not null as schema_ready`,
+      );
+      const ready = Boolean(result[0]?.schema_ready);
+      connectivityOk = connectivityOk && ready;
+      push('control schema', true, ready, ready ? 'ok' : 'missing (apply supabase/migrations)');
+    } catch {
+      connectivityOk = false;
+      push('database connection', true, false, 'unreachable');
+    }
+  }
+
+  const requiredOk = rows
+    .filter((row) => row.required === true)
+    .every((row) => (typeof row.status === 'string' ? row.status.startsWith('ok') : false));
+  emit(args, stdout, { ok: requiredOk && connectivityOk, rows }, () => {
+    printTable(stdout, rows, ['name', 'required', 'present', 'status', 'note']);
+  });
+  return requiredOk && connectivityOk ? 0 : 1;
+}
+
+async function runDbView(
+  args: ParsedArgs,
+  env: NodeJS.ProcessEnv,
+  stdout: (text: string) => void,
+): Promise<number> {
+  const view = args.positionals[1];
+  if (view === undefined)
+    throw new CliError(
+      'db view is required (check|sessions|turns|runtimes|operations|outbox|events|keys)',
+    );
+  const limit = optionalLimit(args, 20, 200);
+  const sessionId = args.values['--session']?.trim() ?? null;
+
+  return withDb(env, async (db) => {
+    const sections: Array<{ name: string; rows: Array<Record<string, unknown>> }> = [];
+    const run = async (
+      name: string,
+      query: PromiseLike<Array<Record<string, unknown>>>,
+    ): Promise<void> => {
+      const rows = (await query).map(normalizeRow);
+      sections.push({ name, rows });
+    };
+
+    switch (view) {
+      case 'check': {
+        const id = sessionId;
+        if (!id) throw new CliError('--session is required for db check');
+        await run(
+          'session',
+          db.sql`
+          select id, owner_id, title, opencode_session_state, active_turn_id,
+                 current_runtime_id, deleting_at, last_activity_at, updated_at
+          from control.managed_sessions where id = ${id}
+        `,
+        );
+        await run(
+          'volume',
+          db.sql`
+          select id, provider, provider_ref, region, state, last_error, updated_at
+          from control.volumes where session_id = ${id}
+        `,
+        );
+        await run(
+          'runtimes',
+          db.sql`
+          select id, generation, state, agent_endpoint, heartbeat_at, idle_deadline,
+                 lease_owner, lease_expires_at, last_error, ended_at, updated_at
+          from control.runtimes where session_id = ${id} order by generation desc
+        `,
+        );
+        await run(
+          'turns',
+          db.sql`
+          select id, status, dispatch_state, failure_reason, last_seq, last_agent_seq,
+                 runtime_generation, reconcile_deadline, started_at, ended_at, updated_at
+          from control.turns where session_id = ${id} order by created_at desc limit 10
+        `,
+        );
+        await run(
+          'operations',
+          db.sql`
+          select id, type, turn_id, state, attempts, max_attempts, lease_owner,
+                 lease_expires_at, last_error, available_at, updated_at
+          from control.operations where session_id = ${id} order by created_at desc limit 20
+        `,
+        );
+        await run(
+          'outbox',
+          db.sql`
+          select oe.id, oe.operation_id, oe.topic, oe.published_at, oe.publish_attempts
+          from control.outbox_events oe
+          join control.operations op on op.id = oe.operation_id
+          where op.session_id = ${id} and oe.published_at is null
+          order by oe.created_at
+        `,
+        );
+        break;
+      }
+      case 'sessions': {
+        const owner = args.values['--owner']?.trim();
+        await run(
+          'sessions',
+          owner
+            ? db.sql`
+                select id, owner_id, title, opencode_session_state, active_turn_id,
+                       current_runtime_id, deleting_at, updated_at
+                from control.managed_sessions where owner_id = ${owner}
+                order by created_at desc limit ${limit}
+              `
+            : db.sql`
+                select id, owner_id, title, opencode_session_state, active_turn_id,
+                       current_runtime_id, deleting_at, updated_at
+                from control.managed_sessions order by created_at desc limit ${limit}
+              `,
+        );
+        break;
+      }
+      case 'turns': {
+        if (!sessionId) throw new CliError('--session is required for db turns');
+        await run(
+          'turns',
+          db.sql`
+          select id, status, dispatch_state, failure_reason, last_seq, last_agent_seq,
+                 runtime_generation, reconcile_deadline, started_at, ended_at, updated_at
+          from control.turns where session_id = ${sessionId}
+          order by created_at desc limit ${limit}
+        `,
+        );
+        break;
+      }
+      case 'runtimes': {
+        if (!sessionId) throw new CliError('--session is required for db runtimes');
+        await run(
+          'runtimes',
+          db.sql`
+          select id, generation, state, agent_endpoint, heartbeat_at, idle_deadline,
+                 lease_owner, lease_expires_at, last_error, ended_at, updated_at
+          from control.runtimes where session_id = ${sessionId}
+          order by generation desc limit ${limit}
+        `,
+        );
+        break;
+      }
+      case 'operations': {
+        const state = args.values['--state']?.trim();
+        if (sessionId && state) {
+          await run(
+            'operations',
+            db.sql`
+            select id, type, turn_id, state, attempts, max_attempts, lease_owner,
+                   lease_expires_at, last_error, available_at, updated_at
+            from control.operations where session_id = ${sessionId} and state = ${state}
+            order by created_at desc limit ${limit}
+          `,
+          );
+        } else if (sessionId) {
+          await run(
+            'operations',
+            db.sql`
+            select id, type, turn_id, state, attempts, max_attempts, lease_owner,
+                   lease_expires_at, last_error, available_at, updated_at
+            from control.operations where session_id = ${sessionId}
+            order by created_at desc limit ${limit}
+          `,
+          );
+        } else if (state) {
+          await run(
+            'operations',
+            db.sql`
+            select id, type, owner_id, session_id, turn_id, state, attempts, max_attempts,
+                   lease_owner, lease_expires_at, last_error, available_at, updated_at
+            from control.operations where state = ${state}
+            order by created_at desc limit ${limit}
+          `,
+          );
+        } else {
+          await run(
+            'operations',
+            db.sql`
+            select id, type, owner_id, session_id, turn_id, state, attempts, max_attempts,
+                   lease_owner, lease_expires_at, last_error, available_at, updated_at
+            from control.operations
+            where state in ('queued', 'running', 'needs_attention')
+            order by created_at desc limit ${limit}
+          `,
+          );
+        }
+        break;
+      }
+      case 'outbox': {
+        await run(
+          'outbox',
+          db.sql`
+          select oe.id, oe.operation_id, op.type, op.owner_id, op.session_id,
+                 oe.topic, oe.published_at, oe.publish_attempts, oe.created_at
+          from control.outbox_events oe
+          join control.operations op on op.id = oe.operation_id
+          where oe.published_at is null
+          order by oe.created_at limit ${limit}
+        `,
+        );
+        break;
+      }
+      case 'events': {
+        const turnId = args.values['--turn']?.trim();
+        if (!turnId) throw new CliError('--turn is required for db events');
+        await run(
+          'events',
+          db.sql`
+          select seq, agent_seq, type, expires_at, created_at
+          from control.turn_events where turn_id = ${turnId} order by seq
+        `,
+        );
+        break;
+      }
+      case 'keys': {
+        const owner = args.values['--owner']?.trim();
+        if (!owner) throw new CliError('--owner is required for db keys');
+        await run(
+          'keys',
+          db.sql`
+          select id, key_prefix, expires_at, revoked_at, last_used_at, created_at
+          from control.api_keys where owner_id = ${owner}
+          order by created_at limit ${limit}
+        `,
+        );
+        break;
+      }
+      default:
+        throw new CliError(`Unknown db view: ${view}`);
+    }
+
+    emit(args, stdout, { view, sections }, () => {
+      for (const section of sections) {
+        stdout(`## ${section.name}\n`);
+        printTable(stdout, section.rows);
+        stdout('\n');
+      }
+    });
+    return 0;
+  });
+}
+
+interface SessionPoll {
+  readonly outcome: 'gone' | 'tombstone' | 'unexpected';
+  readonly lastStatus: number | null;
+  readonly lastPhase: string | null;
+}
+
+async function pollSession(
+  baseUrl: string,
+  apiKey: string,
+  sessionId: string,
+  timeoutMs: number,
+): Promise<SessionPoll> {
+  const startedAt = Date.now();
+  let lastStatus: number | null = null;
+  let lastPhase: string | null = null;
+  while (Date.now() - startedAt <= timeoutMs) {
+    const response = await fetch(`${baseUrl}/v1/sessions/${sessionId}`, {
+      headers: { authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(10_000),
+    });
+    lastStatus = response.status;
+    if (response.status === 404) return { outcome: 'gone', lastStatus, lastPhase };
+    if (response.status !== 200) return { outcome: 'unexpected', lastStatus, lastPhase };
+    const body = (await response.json()) as { phase?: unknown };
+    lastPhase = typeof body.phase === 'string' ? body.phase : null;
+    if (lastPhase === 'deleting') return { outcome: 'tombstone', lastStatus, lastPhase };
+    await new Promise((resolveSleep) => setTimeout(resolveSleep, 500));
+  }
+  return { outcome: 'unexpected', lastStatus, lastPhase };
+}
+
+async function runCleanup(
+  args: ParsedArgs,
+  env: NodeJS.ProcessEnv,
+  stdout: (text: string) => void,
+): Promise<number> {
+  const sessionId = requiredValue(args, '--session');
+  const apiKey = env.POC_API_KEY?.trim();
+  const baseUrl = env.CONTROL_PLANE_URL?.trim().replace(/\/+$/, '');
+  if (!apiKey) throw new CliError('POC_API_KEY is required');
+  if (!baseUrl) throw new CliError('CONTROL_PLANE_URL is required');
+  const waitMs = Number(args.values['--wait-ms'] ?? 30_000);
+  if (!Number.isInteger(waitMs) || waitMs < 0 || waitMs > 600_000) {
+    throw new CliError('--wait-ms must be an integer between 0 and 600000');
+  }
+
+  const headers = { authorization: `Bearer ${apiKey}` };
+  const deletion = await fetch(`${baseUrl}/v1/sessions/${sessionId}`, {
+    method: 'DELETE',
+    headers,
+    signal: AbortSignal.timeout(15_000),
+  });
+  const accepted = deletion.status === 202 || deletion.status === 404;
+  const poll =
+    deletion.status === 202
+      ? await pollSession(baseUrl, apiKey, sessionId, waitMs)
+      : {
+          outcome: deletion.status === 404 ? 'gone' : 'unexpected',
+          lastStatus: deletion.status,
+          lastPhase: null,
+        };
+
+  let remaining: Array<Record<string, unknown>> = [];
+  let remainingChecked = false;
+  if (env.DIRECT_DATABASE_URL?.trim() || env.DATABASE_URL?.trim()) {
+    remainingChecked = true;
+    remaining = await withDb(env, async (db) => {
+      const rows = await db.sql`
+        select
+          (select count(*)::int from control.operations where session_id = ${sessionId}) as operations,
+          (select count(*)::int from control.outbox_events oe
+             join control.operations op on op.id = oe.operation_id
+             where op.session_id = ${sessionId}) as outbox_events,
+          (select count(*)::int from control.runtimes where session_id = ${sessionId}) as runtimes,
+          (select count(*)::int from control.volumes where session_id = ${sessionId}) as volumes,
+          (select count(*)::int from control.turns where session_id = ${sessionId}) as turns
+      `;
+      return rows.map(normalizeRow);
+    });
+  }
+
+  let revoked: Record<string, unknown> | null = null;
+  const revokeKeyId = args.values['--key-id']?.trim();
+  if (revokeKeyId) {
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await runManageApiKeyCli({
+      argv: ['revoke', '--key-id', revokeKeyId, '--json'],
+      env,
+      stdout: (text) => out.push(text),
+      stderr: (text) => err.push(text),
+    });
+    revoked = { keyId: revokeKeyId, exitCode: code, output: out.join('').trim() };
+    if (code !== 0) {
+      process.stderr.write(err.join(''));
+    }
+  }
+
+  const ok = accepted && (poll.outcome === 'gone' || poll.outcome === 'tombstone');
+  const manualSteps = [
+    'Vercel 管理画面で Sandbox / Snapshot / Drive の残存と課金を確認する',
+    'GitHub の検証用 token を revoke し、テスト repo の権限を確認する',
+    'OpenCode Go / Supabase / Vercel の利用量と請求を確認する',
+  ];
+  emit(
+    args,
+    stdout,
+    {
+      ok,
+      sessionId,
+      deleteStatus: deletion.status,
+      poll,
+      remainingChecked,
+      remaining,
+      revoked,
+      manualSteps,
+    },
+    () => {
+      stdout(`session: ${sessionId}\n`);
+      stdout(`DELETE: HTTP ${deletion.status}\n`);
+      stdout(
+        `state: ${poll.outcome} (HTTP ${poll.lastStatus ?? 'none'}${poll.lastPhase ? ` phase=${poll.lastPhase}` : ''})\n`,
+      );
+      if (remainingChecked) {
+        stdout('\n## remaining rows\n');
+        printTable(stdout, remaining);
+      }
+      if (revoked !== null) {
+        stdout(`\napi key revoked: ${String(revoked.keyId)} (exit ${String(revoked.exitCode)})\n`);
+      }
+      stdout('\n## manual steps\n');
+      for (const step of manualSteps) stdout(`- ${step}\n`);
+    },
+  );
+  return ok ? 0 : 1;
+}
+
+export interface PocCliOptions {
+  readonly argv: readonly string[];
+  readonly env?: NodeJS.ProcessEnv;
+  readonly stdout?: (text: string) => void;
+  readonly stderr?: (text: string) => void;
+}
+
+export async function runPocCli(options: PocCliOptions): Promise<number> {
+  const stdout = options.stdout ?? ((text: string) => process.stdout.write(text));
+  const stderr = options.stderr ?? ((text: string) => process.stderr.write(text));
+  const env = options.env ?? process.env;
+  try {
+    const args = parseArgs(options.argv);
+    if (args.flags.has('--help') || args.flags.has('-h')) {
+      stdout(`${USAGE}\n`);
+      return 0;
+    }
+    const command = args.positionals[0];
+    if (command === undefined || command === 'help') {
+      stdout(`${USAGE}\n`);
+      return 0;
+    }
+    switch (command) {
+      case 'preflight':
+        return await runPreflight(args, env, stdout);
+      case 'key': {
+        const rest = options.argv.slice(options.argv.indexOf('key') + 1);
+        return await runManageApiKeyCli({ argv: rest, env, stdout, stderr });
+      }
+      case 'db':
+        return await runDbView(args, env, stdout);
+      case 'cleanup':
+        return await runCleanup(args, env, stdout);
+      default:
+        throw new CliError(`Unknown command: ${command}`);
+    }
+  } catch (error) {
+    if (error instanceof CliError) {
+      stderr(`${error.message}\n`);
+      return 2;
+    }
+    stderr(`operation failed: ${error instanceof Error ? error.name : 'unknown'}\n`);
+    return 1;
+  }
+}
+
+const entry = process.argv[1];
+if (entry !== undefined && import.meta.url === pathToFileURL(resolve(entry)).href) {
+  runPocCli({ argv: process.argv.slice(2) }).then(
+    (code) => {
+      process.exitCode = code;
+    },
+    () => {
+      process.stderr.write('operation failed\n');
+      process.exitCode = 1;
+    },
+  );
+}
