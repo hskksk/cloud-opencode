@@ -245,6 +245,9 @@ a {
   border-color: #c3d9d0;
   background: #e3efeb;
 }
+.record-repository {
+  display: block;
+}
 .record-meta {
   display: flex;
   align-items: center;
@@ -540,7 +543,7 @@ textarea {
   width: 100%;
 }
 .filter {
-  margin: 17px 0 12px;
+  margin: 10px 0 12px;
 }
 .advanced {
   margin: 12px 0;

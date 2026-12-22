@@ -40,6 +40,9 @@ test('authenticates, creates, retries, reconnects, reads, edits, aborts and dele
   expect(await page.content()).not.toContain(fixtureBearer);
   await page.getByRole('button', { name: '＋ 新しいセッション', exact: true }).click();
   await page.getByLabel('タイトル', { exact: true }).fill('検証セッション');
+  await page
+    .getByLabel('GitHub リポジトリ', { exact: true })
+    .fill('https://github.com/example/console');
   await page.getByRole('button', { name: 'セッションを作成' }).click();
   await expect(page.getByRole('heading', { name: '検証セッション' })).toBeVisible();
   expect((await metrics()).history).toBe(0);
@@ -55,6 +58,13 @@ test('authenticates, creates, retries, reconnects, reads, edits, aborts and dele
   await expect(page.getByRole('link', { name: /検証セッション/ })).toHaveCount(0);
   await page.getByLabel('状態で絞り込む').selectOption('');
   await expect(page.getByRole('link', { name: /検証セッション/ })).toBeVisible();
+  const search = page.getByRole('searchbox', { name: 'セッションを検索' });
+  await search.fill('別のリポジトリ');
+  await expect(page.getByText('検索に一致するセッションがありません。')).toBeVisible();
+  await expect(page.getByRole('link', { name: /検証セッション/ })).toHaveCount(0);
+  await search.fill('検証 EXAMPLE/CONSOLE');
+  await expect(page.getByRole('link', { name: /検証セッション.*example\/console/ })).toBeVisible();
+  await search.clear();
 
   const prompt = page.getByRole('textbox', { name: 'OpenCode への指示' });
   const settings = page.locator('.composer-options summary');

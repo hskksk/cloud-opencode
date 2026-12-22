@@ -49,6 +49,7 @@ export function Workspace({
   const [create, setCreate] = useState(false);
   const [expired, setExpired] = useState(false);
   const [revision, setRevision] = useState(0);
+  const [sessionQuery, setSessionQuery] = useState('');
   const [current, setCurrent] = useState<Session>();
   const closePanel = useCallback(() => setPanel(null), []);
   const refreshList = useCallback(() => setRevision((value) => value + 1), []);
@@ -86,6 +87,8 @@ export function Workspace({
       selected={sessionId}
       current={current}
       revision={revision}
+      query={sessionQuery}
+      onQueryChange={setSessionQuery}
       onCreate={() => {
         closePanel();
         setCreate(true);
