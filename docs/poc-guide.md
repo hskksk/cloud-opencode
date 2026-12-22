@@ -136,7 +136,7 @@ SANDBOX_REGION=hnd1
 OPENCODE_VERSION=2.6.4
 LOG_LEVEL=info
 
-# 任意（実 GitHub clone / OpenCode Go を試す場合のみ）
+# 任意（Control Plane 側の設定。brokering を試す場合のみ）
 # OPENCODE_GO_API_KEY=
 # GITHUB_TOKEN=
 # GITHUB_ALLOWED_REPOSITORIES=*:<owner>/<repo>
@@ -196,6 +196,7 @@ DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres' \
 - 実際に推論が走り、OpenCode Go / provider の利用上限と料金を消費します。
 - ローカル設定の MCP サーバー / plugin も読み込まれるため、起動が遅くなったり認証エラーが出たりします。検証用の最小設定を使うのがおすすめです。
 - 認証・設定は実 HOME から読み、OpenCode DB は一時 Drive 内に作られます（終了時に削除）。
+- **`OPENCODE_GO_API_KEY` は OpenCode 子プロセスへ渡りません**（runtime-agent が secret を除外する設計）。これは Control Plane 側の egress brokering 用の設定です。ローカルで OpenCode Go のモデルを使うには、通常の `opencode auth login` で OpenCode Go に認証してください。
 
 # 4. PoC-4 の集計（実測値を用意できた場合）
 pnpm poc:verify --dry-run --stage poc4 --measurements ./poc4-measurements.json \
