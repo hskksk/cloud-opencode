@@ -409,6 +409,7 @@ function parseOptions(argv: readonly string[], env: Env): CliOptions {
 const SECRET_ENV_NAMES: readonly string[] = [
   'POC_API_KEY',
   'OPENCODE_GO_API_KEY',
+  'OPENCODE_API_KEY',
   'GITHUB_TOKEN',
   'API_KEY_PEPPER',
   'API_KEY_PEPPER_PREVIOUS',

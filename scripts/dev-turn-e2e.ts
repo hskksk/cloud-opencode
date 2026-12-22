@@ -312,23 +312,28 @@ async function main(): Promise<number> {
     if (realOpencodePort !== null) {
       // In the deployed Sandbox the real key never reaches OpenCode: Vercel's
       // egress firewall injects it per matching request. Locally there is no
-      // firewall, so when OPENCODE_GO_API_KEY is available we inject it into
-      // the spawned OpenCode process as a local-only emulation, keeping
-      // HOME/XDG inside the temporary Drive. Without a key we fall back to the
+      // firewall, so when OpenCode keys are available we inject them into the
+      // spawned OpenCode process as a local-only emulation, keeping HOME/XDG
+      // inside the temporary Drive. Without a key we fall back to the
       // operator's CLI auth (which differs from the sandbox design).
-      const goApiKey = process.env.OPENCODE_GO_API_KEY?.trim() ?? '';
-      const injectKey = goApiKey.length > 0;
+      const injectableKeys: Record<string, string> = {};
+      for (const name of ['OPENCODE_API_KEY', 'OPENCODE_GO_API_KEY']) {
+        const value = process.env[name]?.trim();
+        if (value !== undefined && value.length > 0) injectableKeys[name] = value;
+      }
+      const injectedNames = Object.keys(injectableKeys);
+      const injectKey = injectedNames.length > 0;
       const baseOpencodeEnv = buildOpencodeServeEnv(agentConfig, drivePaths, process.env);
       await mkdir(join(driveRoot, 'home', '.local', 'share', 'opencode'), { recursive: true });
       if (injectKey) {
         process.stdout.write(
-          'injecting OPENCODE_GO_API_KEY into the local OpenCode process ' +
-            '(local emulation of the sandbox egress firewall; the key is never printed)\n',
+          `injecting ${injectedNames.join(', ')} into the local OpenCode process ` +
+            '(local emulation of the sandbox egress firewall; values are never printed)\n',
         );
       } else {
         process.stderr.write(
-          'warning: OPENCODE_GO_API_KEY is not set; reusing the local OpenCode CLI auth ' +
-            '(this differs from the sandbox egress-firewall design)\n',
+          'warning: OPENCODE_API_KEY / OPENCODE_GO_API_KEY are not set; reusing the local ' +
+            'OpenCode CLI auth (this differs from the sandbox egress-firewall design)\n',
         );
       }
       const realHome = process.env.HOME ?? homedir();
@@ -337,7 +342,7 @@ async function main(): Promise<number> {
             spawn: (command, args, spawnOptions) =>
               nodeProcessSpawner.spawn(command, args, {
                 ...spawnOptions,
-                env: { ...spawnOptions.env, OPENCODE_GO_API_KEY: goApiKey },
+                env: { ...spawnOptions.env, ...injectableKeys },
               }),
           }
         : nodeProcessSpawner;
