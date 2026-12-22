@@ -378,13 +378,59 @@ a {
   color: var(--accent-dark);
   font: 750 12px var(--mono);
 }
-.assistant-message h3 {
+.assistant-name {
   font-size: 0.95rem;
   margin: 2px 0 5px;
+  font-weight: 700;
 }
-.assistant-message p {
+.response-markdown {
   overflow-wrap: anywhere;
-  white-space: pre-wrap;
+}
+.response-markdown > * + * {
+  margin-block-start: 0.7em;
+}
+.response-markdown blockquote {
+  margin-inline: 0;
+  padding-inline-start: 12px;
+  border-inline-start: 3px solid var(--rule);
+  color: var(--muted);
+}
+.response-markdown :not(pre) > code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--canvas);
+}
+.code-block,
+.markdown-table {
+  overflow: auto;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+}
+.code-block {
+  background: var(--canvas);
+}
+.code-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-inline: 8px;
+  border-bottom: 1px solid var(--rule);
+}
+.code-block pre,
+.tool-output {
+  overflow: auto;
+  margin: 0;
+  padding: 12px;
+  font: 0.875rem/1.5 var(--mono);
+}
+.markdown-table table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.markdown-table :is(th, td) {
+  padding: 6px 10px;
+  border: 1px solid var(--rule);
 }
 .turn-summary {
   text-align: right;
@@ -596,17 +642,33 @@ dialog .notice {
 .toolbox summary {
   padding: 8px 10px;
 }
-.toolbox ul {
+.toolbox > ul {
   list-style: none;
   padding: 0;
 }
-.toolbox li {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
+.toolbox > ul > li {
   padding: 6px 10px;
   border-top: 1px solid var(--rule);
   overflow-wrap: anywhere;
+}
+.toolbox li summary {
+  padding: 0;
+}
+.toolbox .mono,
+.tool-path {
+  margin-inline-end: 8px;
+}
+.tool-path,
+.tool-status {
+  color: var(--muted);
+}
+.tool-error,
+.tool-output {
+  margin-top: 6px;
+  white-space: pre-wrap;
+}
+.tool-output {
+  max-height: 240px;
 }
 
 .action-row {

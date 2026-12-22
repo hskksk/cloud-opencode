@@ -219,7 +219,9 @@ describe('public journal client', () => {
     });
     const first = 'msg_fixture_assistant_turn2_1';
     expect(streamedText(projection.text.get(first)!)).toBe('Working');
-    expect([...projection.tools.values()]).toEqual([{ name: 'ツール', status: '失敗' }]);
+    expect([...projection.tools.values()]).toEqual([
+      { name: 'ツール', status: '失敗', error: 'command failed' },
+    ]);
     const next = journalEvent({
       id: '40',
       event: 'opencode.event',
