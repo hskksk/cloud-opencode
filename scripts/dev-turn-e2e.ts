@@ -54,6 +54,7 @@ interface RunOptions {
   readonly auth: 'auto' | 'cli' | 'key';
   readonly opencodeLog: string | null;
   readonly opencodeLogLevel: string | null;
+  readonly printOpencodeLogs: boolean;
   readonly waitMs: number;
   readonly prompt: string;
 }
@@ -64,6 +65,7 @@ function parseArgs(argv: readonly string[]): RunOptions {
   let auth: 'auto' | 'cli' | 'key' = 'auto';
   let opencodeLog: string | null = null;
   let opencodeLogLevel: string | null = null;
+  let printOpencodeLogs = false;
   let waitMs = 120_000;
   let prompt = 'Reply with the single word OK.';
   for (let index = 0; index < argv.length; index += 1) {
@@ -90,6 +92,8 @@ function parseArgs(argv: readonly string[]): RunOptions {
       opencodeLog = value();
     } else if (arg === '--opencode-log-level') {
       opencodeLogLevel = value();
+    } else if (arg === '--opencode-print-logs') {
+      printOpencodeLogs = true;
     } else if (arg === '--wait-ms') {
       waitMs = Number(value());
       if (!Number.isInteger(waitMs) || waitMs < 1_000) {
@@ -99,7 +103,7 @@ function parseArgs(argv: readonly string[]): RunOptions {
       prompt = value();
     } else if (arg === '--help' || arg === '-h') {
       process.stdout.write(
-        'Usage: dev-turn-e2e [--opencode mock|real] [--model provider/model] [--opencode-auth auto|cli|key] [--opencode-log <file>] [--opencode-log-level <level>] [--wait-ms <ms>] [--prompt <text>]\n',
+        'Usage: dev-turn-e2e [--opencode mock|real] [--model provider/model] [--opencode-auth auto|cli|key] [--opencode-log <file>] [--opencode-log-level <level>] [--opencode-print-logs] [--wait-ms <ms>] [--prompt <text>]\n',
       );
       process.exit(0);
     } else {
@@ -112,6 +116,7 @@ function parseArgs(argv: readonly string[]): RunOptions {
     auth,
     opencodeLog,
     opencodeLogLevel,
+    printOpencodeLogs,
     waitMs,
     prompt,
   };
@@ -353,6 +358,12 @@ async function main(): Promise<number> {
       const injectKey =
         options.auth === 'key' || (options.auth === 'auto' && injectedNames.length > 0);
       const baseOpencodeEnv = buildOpencodeServeEnv(agentConfig, drivePaths, process.env);
+      // The serve process fails model routing (provider.no-route) on the local
+      // OpenCode build when these model env vars are present. The adapter still
+      // enforces allowedModels and the session model is set via switchModel.
+      const opencodeEnv: Record<string, string> = { ...baseOpencodeEnv };
+      delete opencodeEnv.OPENCODE_DEFAULT_MODEL;
+      delete opencodeEnv.OPENCODE_ALLOWED_MODELS;
       await mkdir(join(driveRoot, 'home', '.local', 'share', 'opencode'), { recursive: true });
       if (injectKey) {
         process.stdout.write(
@@ -367,36 +378,44 @@ async function main(): Promise<number> {
       }
       const realHome = process.env.HOME ?? homedir();
       const logPath = options.opencodeLog === null ? null : resolve(options.opencodeLog);
-      const logLevel = options.opencodeLogLevel ?? (logPath === null ? null : 'debug');
-      if (logPath !== null) {
+      const wantsLogs = logPath !== null || options.printOpencodeLogs;
+      const logLevel = options.opencodeLogLevel ?? (wantsLogs ? 'debug' : null);
+      if (wantsLogs) {
         process.stdout.write(
-          `teeing OpenCode server stdout/stderr to ${logPath} ` +
-            `(log level ${logLevel ?? 'default'}; the file may contain prompts and provider details)\n`,
+          `OpenCode server logs: ${logPath === null ? '' : `tee ${logPath} `}` +
+            `${options.printOpencodeLogs ? 'streamed to this terminal ' : ''}` +
+            `(log level ${logLevel ?? 'default'}; output may contain prompts and provider details)\n`,
         );
       }
       const spawner: ProcessSpawner = {
         spawn: (command, args, spawnOptions) => {
           const env: Record<string, string> = {
             ...(injectKey ? { ...spawnOptions.env, ...injectableKeys } : spawnOptions.env),
-            ...(logPath === null
-              ? {}
-              : {
+            ...(wantsLogs
+              ? {
                   OPENCODE_PRINT_LOGS: '1',
                   ...(logLevel === null ? {} : { OPENCODE_LOG_LEVEL: logLevel }),
-                }),
+                }
+              : {}),
           };
-          if (logPath === null) {
+          if (!wantsLogs) {
             return nodeProcessSpawner.spawn(command, [...args], { ...spawnOptions, env });
           }
-          const stream = createWriteStream(logPath, { flags: 'a' });
+          const stream = logPath === null ? null : createWriteStream(logPath, { flags: 'a' });
           const child = spawn(command, [...args], {
             cwd: spawnOptions.cwd,
             env,
             stdio: ['ignore', 'pipe', 'pipe'],
           });
-          child.stdout.pipe(stream, { end: false });
-          child.stderr.pipe(stream, { end: false });
-          child.once('exit', () => stream.end());
+          const forward = (source: NodeJS.ReadableStream, terminal: NodeJS.WriteStream): void => {
+            source.on('data', (chunk: Buffer | string) => {
+              stream?.write(chunk);
+              if (options.printOpencodeLogs) terminal.write(chunk);
+            });
+          };
+          forward(child.stdout, process.stdout);
+          forward(child.stderr, process.stderr);
+          child.once('exit', () => stream?.end());
           return {
             pid: child.pid,
             onExit: (listener) => child.once('exit', (code, signal) => listener(code, signal)),
@@ -410,9 +429,9 @@ async function main(): Promise<number> {
         port: realOpencodePort,
         cwd: drivePaths.workspacePath,
         opencodeEnv: injectKey
-          ? baseOpencodeEnv
+          ? opencodeEnv
           : {
-              ...baseOpencodeEnv,
+              ...opencodeEnv,
               HOME: realHome,
               XDG_DATA_HOME: process.env.XDG_DATA_HOME ?? join(realHome, '.local', 'share'),
               XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME ?? join(realHome, '.config'),
@@ -481,6 +500,13 @@ async function main(): Promise<number> {
     process.stdout.write(
       `runtime-agent ready (agent port ${agentPort}, opencode ${opencodeVersion})\n`,
     );
+    if (realOpencodePort !== null) {
+      // OpenCode loads its provider/model catalog asynchronously after serve
+      // starts; prompting too early yields "Model unavailable". Give it a
+      // moment in local real mode (the sandbox has its own readiness path).
+      process.stdout.write('waiting 5s for the OpenCode model catalog to settle...\n');
+      await new Promise((resolveWait) => setTimeout(resolveWait, 5_000));
+    }
 
     // --- scripted mock turn ------------------------------------------------
     if (mock !== null) {

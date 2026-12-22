@@ -92,8 +92,12 @@ function shortData(event: { type: string; data?: unknown }): string {
     return ` delta=${JSON.stringify(record.delta)}`;
   }
   const parts: string[] = [];
-  for (const key of ['sessionID', 'inboxID', 'assistantMessageID'] as const) {
+  for (const key of ['sessionID', 'inboxID', 'assistantMessageID', 'reason'] as const) {
     if (typeof record[key] === 'string') parts.push(`${key}=${record[key] as string}`);
+  }
+  if (record.error !== undefined) {
+    const error = typeof record.error === 'string' ? record.error : JSON.stringify(record.error);
+    parts.push(`error=${error.slice(0, 240)}`);
   }
   return parts.length === 0 ? '' : ` ${parts.join(' ')}`;
 }
