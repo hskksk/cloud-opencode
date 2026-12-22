@@ -119,7 +119,7 @@ pnpm dev:control-plane
 
 ## A.2 環境変数・secret 設定手順
 
-dev サーバーは起動時に `.env.local` / `.env` を自動で読み込みます（export 済みの値を上書きしません）。`.env.local` は `.gitignore` 済みです。
+dev サーバーは起動時に `.env.local` / `.env` を自動で読み込みます（export 済みの値を上書きしません）。`.env.local` はリポジトリ root に置けば、`pnpm dev:control-plane`（cwd は `apps/control-plane`）でも読み込まれます。dev サーバーは cwd から上へ `pnpm-workspace.yaml` を探し、見つかった workspace root の env ファイルも読みます（cwd に近いファイルが優先）。
 
 ```dotenv
 # .env.local（ローカル完結用の例）

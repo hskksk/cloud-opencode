@@ -1,4 +1,5 @@
-import { resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { serve } from '@hono/node-server';
 import { createDbFromEnv } from '@cloud-opencode/db';
@@ -53,16 +54,35 @@ function isNotFound(error: unknown): boolean {
   );
 }
 
-function loadEnvFiles(cwd: string): string[] {
+function workspaceRootOf(cwd: string): string {
+  let current = resolve(cwd);
+  for (;;) {
+    if (existsSync(join(current, 'pnpm-workspace.yaml'))) return current;
+    const parent = dirname(current);
+    if (parent === current) return resolve(cwd);
+    current = parent;
+  }
+}
+
+export function loadEnvFiles(cwd: string): string[] {
   const loaded: string[] = [];
-  // .env.local first so it takes precedence; process.loadEnvFile never
-  // overrides variables that are already set.
-  for (const name of ['.env.local', '.env']) {
-    try {
-      process.loadEnvFile(resolve(cwd, name));
-      loaded.push(name);
-    } catch (error) {
-      if (!isNotFound(error)) throw error;
+  // The dev server is normally started from apps/control-plane through pnpm,
+  // while operators keep .env.local at the repository root. Load cwd first,
+  // then the workspace root; process.loadEnvFile never overrides values that
+  // are already set, so the closest file wins. .env.local precedes .env.
+  const directories = [resolve(cwd), workspaceRootOf(cwd)];
+  const seen = new Set<string>();
+  for (const directory of directories) {
+    if (seen.has(directory)) continue;
+    seen.add(directory);
+    for (const name of ['.env.local', '.env']) {
+      const path = join(directory, name);
+      try {
+        process.loadEnvFile(path);
+        loaded.push(path);
+      } catch (error) {
+        if (!isNotFound(error)) throw error;
+      }
     }
   }
   return loaded;
