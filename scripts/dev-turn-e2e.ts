@@ -376,13 +376,20 @@ async function main(): Promise<number> {
       }
       const spawner: ProcessSpawner = {
         spawn: (command, args, spawnOptions) => {
-          const finalArgs = logLevel === null ? [...args] : [...args, '--log-level', logLevel];
-          const env = injectKey ? { ...spawnOptions.env, ...injectableKeys } : spawnOptions.env;
+          const env: Record<string, string> = {
+            ...(injectKey ? { ...spawnOptions.env, ...injectableKeys } : spawnOptions.env),
+            ...(logPath === null
+              ? {}
+              : {
+                  OPENCODE_PRINT_LOGS: '1',
+                  ...(logLevel === null ? {} : { OPENCODE_LOG_LEVEL: logLevel }),
+                }),
+          };
           if (logPath === null) {
-            return nodeProcessSpawner.spawn(command, finalArgs, { ...spawnOptions, env });
+            return nodeProcessSpawner.spawn(command, [...args], { ...spawnOptions, env });
           }
           const stream = createWriteStream(logPath, { flags: 'a' });
-          const child = spawn(command, finalArgs, {
+          const child = spawn(command, [...args], {
             cwd: spawnOptions.cwd,
             env,
             stdio: ['ignore', 'pipe', 'pipe'],
