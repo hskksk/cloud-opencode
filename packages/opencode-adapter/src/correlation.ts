@@ -11,7 +11,6 @@ export type TurnIgnoreReason =
   | 'before_start_cursor'
   | 'other_inbox'
   | 'not_correlated'
-  | 'execution_before_delivery'
   | 'after_terminal';
 
 export interface TurnCorrelationContext {
@@ -234,10 +233,9 @@ export class TurnEventCorrelator {
     }
 
     if (event.type === 'session.execution.started') {
-      if (!this.inputDelivered) {
-        return this.ignored('execution_before_delivery');
-      }
-      if (this.phase === 'awaiting-execution') {
+      // OpenCode 2.6.7+ can emit execution.started before inbox.delivered;
+      // accept the start regardless of delivery order and enter executing.
+      if (this.phase === 'awaiting-input' || this.phase === 'awaiting-execution') {
         this.phase = 'executing';
       }
       return this.accept(event, durableCursor);

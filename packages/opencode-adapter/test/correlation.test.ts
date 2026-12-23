@@ -73,9 +73,10 @@ describe('TurnEventCorrelator', () => {
     expect(correlator.getPhase()).toBe('awaiting-input');
   });
 
-  it('requires inboxID delivery and ignores metadata.managedTurnId for correlation', () => {
+  it('correlates by inboxID and accepts execution.started before inbox.delivered', () => {
     const correlator = makeCorrelator();
 
+    // OpenCode 2.6.7 emits execution.started before inbox.delivered.
     expect(
       correlator.ingest(
         makeEvent({
@@ -85,7 +86,7 @@ describe('TurnEventCorrelator', () => {
           durableSeq: 10,
         }),
       ),
-    ).toMatchObject({ accepted: false, reason: 'execution_before_delivery' });
+    ).toMatchObject({ accepted: true, phase: 'executing' });
 
     expect(
       correlator.ingest(
@@ -93,7 +94,7 @@ describe('TurnEventCorrelator', () => {
           id: 'evt_other_inbox_delivered',
           type: 'session.inbox.delivered',
           sessionId: fixture.sessionId,
-          durableSeq: 9,
+          durableSeq: 11,
           metadata: { managedTurnId: fixture.turnId },
           data: { inboxID: 'msg_some_other_user' },
         }),
@@ -104,23 +105,40 @@ describe('TurnEventCorrelator', () => {
       id: 'evt_matching_delivered',
       type: 'session.inbox.delivered',
       sessionId: fixture.sessionId,
-      durableSeq: 10,
+      durableSeq: 12,
       metadata: { managedTurnId: 'trn_diagnostic_only' },
       data: { inboxID: fixture.opencodeUserMessageId },
     });
-    expect(correlator.ingest(matchingDelivered)).toMatchObject({ accepted: true });
-    expect(correlator.getPhase()).toBe('awaiting-execution');
-
-    const started = correlator.ingest(
-      makeEvent({
-        id: 'evt_matching_started',
-        type: 'session.execution.started',
-        sessionId: fixture.sessionId,
-        durableSeq: 11,
-      }),
-    );
-    expect(started).toMatchObject({ accepted: true, phase: 'executing' });
+    expect(correlator.ingest(matchingDelivered)).toMatchObject({
+      accepted: true,
+      phase: 'executing',
+    });
+    expect(correlator.getPhase()).toBe('executing');
     expect(correlator.getInputCorrelation()).toEqual({ enqueued: false, delivered: true });
+
+    const correlatorDeliveredFirst = makeCorrelator();
+    expect(
+      correlatorDeliveredFirst.ingest(
+        makeEvent({
+          id: 'evt_delivered',
+          type: 'session.inbox.delivered',
+          sessionId: fixture.sessionId,
+          durableSeq: 10,
+          data: { inboxID: fixture.opencodeUserMessageId },
+        }),
+      ),
+    ).toMatchObject({ accepted: true });
+    expect(correlatorDeliveredFirst.getPhase()).toBe('awaiting-execution');
+    expect(
+      correlatorDeliveredFirst.ingest(
+        makeEvent({
+          id: 'evt_started_after_delivery',
+          type: 'session.execution.started',
+          sessionId: fixture.sessionId,
+          durableSeq: 11,
+        }),
+      ),
+    ).toMatchObject({ accepted: true, phase: 'executing' });
   });
 
   it('holds execution events that arrive before the prompt response is accepted', () => {

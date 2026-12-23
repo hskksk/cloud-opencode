@@ -82,6 +82,13 @@ OpenCode のソースを調査するときは、リポジトリ外の一時デ�
 は、provider/model カタログが非同期に構築される間は選択したモデルを
 `ModelUnavailableError`（`provider.no-route`）にできます。
 
+### イベント順序（2.6.7 で確認）
+
+OpenCode 2.6.7 は `session.execution.started` を `session.inbox.delivered` より先に
+emit することがあります（2.6.4 の fixture は delivered → started の順）。
+`TurnEventCorrelator` はどちらの順序も受け付け、`execution.started` で `executing` に
+遷移します（`packages/opencode-adapter/src/correlation.ts`）。
+
 ### カタログ準備のタイミング（調査メモ）
 
 - カタログは plugin supervisor の activation が provider 定義を登録して更新される
