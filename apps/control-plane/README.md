@@ -24,6 +24,9 @@ Hono + Vercel Functions の Control Plane。
 ## Vercel Functions
 
 - `api/[...route].ts`: 公開 API（`src/functions/public-api.ts`。認証 middleware は `/v1/*`）。
+  `vercel.json` の rewrite で公開ルート `/v1/*` と Runtime の callback
+  `/internal/v1/*` をこの Function に渡します。利用クライアントには Control Plane の
+  オリジンを指定し、そのオリジンに `/v1/health` や `/v1/environments` を続けます。
   `getDefaultPublicApiHandler()` は T09 route extensions を自動で登録します。
 - `api/queues/operations.ts`: `@vercel/queue` の `handleCallback` で受ける operation consumer。
   `vercel.json` の `experimentalTriggers` は topic `control-operations` を購読する。

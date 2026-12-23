@@ -6,6 +6,7 @@ import {
   SessionSchema,
   type Session,
 } from '@cloud-opencode/contracts';
+import { createPublicApiHandler, type VercelHandler } from '../src/functions/public-api.js';
 import { createApp, type AppEnv, type ControlPlaneRouteExtensions } from '../src/http/app.js';
 import { createT10RouteExtensions } from '../src/t10/routes.js';
 import { generateApiKey } from '../src/services/api-keys.js';
@@ -28,7 +29,7 @@ interface ApiResult<T = unknown> {
 }
 
 async function api<T = unknown>(
-  app: Hono<AppEnv>,
+  app: Hono<AppEnv> | VercelHandler,
   method: string,
   path: string,
   options: {
@@ -44,11 +45,12 @@ async function api<T = unknown>(
     headers['content-type'] = 'application/json';
     body = JSON.stringify(options.body);
   }
-  const response = await app.request(`https://api.test${path}`, {
+  const request = new Request(`https://api.test${path}`, {
     method,
     headers,
     ...(body === undefined ? {} : { body }),
   });
+  const response = await (typeof app === 'function' ? app(request) : app.request(request));
   const text = await response.text();
   let parsed: unknown = undefined;
   if (text.length > 0) {
@@ -75,6 +77,29 @@ async function withHarness<T>(
 }
 
 describeIntegration('control-plane public API integration', () => {
+  it('dispatches public presets and authenticated Runtime callbacks from the Vercel entry path', async () => {
+    await withHarness({}, async (harness) => {
+      const handler = createPublicApiHandler(harness.container);
+      const token = harness.tokens.own_a;
+      const id = 'e4ad2dd8-db42-4f65-a188-fa87fba78e9e';
+      const preset = { name: 'Vercel', network: { domains: [] }, variables: {}, sandbox: {} };
+      expect((await api(handler, 'GET', '/v1/health')).body).toEqual({ status: 'ok' });
+      expect((await api(handler, 'GET', '/api/v1/health')).body).toEqual({ status: 'ok' });
+      expect((await api(handler, 'GET', '/api/v1/repositories')).status).toBe(401);
+      expect(
+        (await api(handler, 'PUT', `/api/v1/environments/${id}`, { token, body: preset })).body,
+      ).toEqual({ id, ...preset });
+      expect((await api(handler, 'GET', '/v1/environments', { token })).body).toEqual({
+        items: [{ id, ...preset }],
+      });
+      const callback = await api(handler, 'POST', '/api/internal/v1/runtimes/rtm_TEST/ready', {
+        body: { sessionId: 'ses_TEST', runtimeGeneration: 1 },
+      });
+      expect(callback.status).toBe(401);
+      expect(callback.body).toMatchObject({ code: 'RUNTIME_UNAUTHORIZED' });
+    });
+  });
+
   it('returns the configured selection catalog and searches before paging in owner scope', async () => {
     await withHarness(
       {
