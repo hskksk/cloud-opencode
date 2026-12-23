@@ -6,6 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { TURN_TERMINAL_STATUSES } from '@cloud-opencode/contracts/public-api';
 import type { Message, MessageList, Session, Turn } from '@cloud-opencode/contracts/public-api';
 import { apiQuery, ConsoleApiError, errorText, sessionPath } from '../api';
+import type { StoredHistory } from '../proposed-api';
 import { Composer } from '../chat/composer';
 import { ResponseMarkdown } from '../chat/response-markdown';
 import { chronologicalMessages, chronologicalTurns, messageText } from '../chat/history';
@@ -25,6 +26,7 @@ import { useLifecycle } from './lifecycle';
 import { SessionActions } from './session-actions';
 import { useSessionData } from './session-data';
 import { Phase } from './session-list';
+import { TurnChanges } from './turn-changes';
 
 function Bubble({ text, user = false }: { text: string; user?: boolean }) {
   return user ? (
@@ -49,6 +51,7 @@ export function SessionView({
   id,
   turnId,
   csrf,
+  previewApi,
   onSession,
   refreshList,
   mobile,
@@ -59,6 +62,7 @@ export function SessionView({
   id: string;
   turnId?: string;
   csrf: string;
+  previewApi: boolean;
   onSession: (session: Session) => void;
   refreshList: () => void;
   mobile: boolean;
@@ -76,11 +80,20 @@ export function SessionView({
   const [historyLoaded, setHistoryLoaded] = useState(false);
   const [historyPending, setHistoryPending] = useState(false);
   const [historyError, setHistoryError] = useState<unknown>();
+  const [historyAvailability, setHistoryAvailability] = useState<StoredHistory['availability']>();
+  const [historyUsesStored, setHistoryUsesStored] = useState(previewApi);
   const historyRequest = useRef<AbortController | null>(null);
+  const [detailsView, setDetailsView] = useState<'runtime' | 'changes'>('runtime');
   const conversation = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const [atLatest, setAtLatest] = useState(true);
-  useEffect(() => () => historyRequest.current?.abort(), []);
+  useEffect(
+    () => () => {
+      historyRequest.current?.abort();
+      historyRequest.current = null;
+    },
+    [],
+  );
 
   const recentTurn = accepted && data.turns.find((turn) => turn.id === accepted.id);
   const unconfirmedActive =
@@ -141,40 +154,51 @@ export function SessionView({
     if (region && follow.current) region.scrollTop = region.scrollHeight;
   });
 
-  async function readHistory(cursor?: string) {
-    if (historyRequest.current) return;
-    const abort = new AbortController();
-    historyRequest.current = abort;
-    setHistoryPending(true);
-    setHistoryError(undefined);
-    try {
-      const page = await apiQuery<MessageList>(
-        `${sessionPath(id)}/messages`,
-        { order: 'desc', cursor, limit: '25' },
-        abort.signal,
-      );
-      if (abort.signal.aborted) return;
-      setMessages((before) => mergeById(before, page.items));
-      setHistoryCursor(page.nextCursor);
-      setHistoryLoaded(true);
-      void data.refresh();
-      void data.refreshTurns();
-    } catch (error) {
-      if (!abort.signal.aborted) {
-        if (error instanceof ConsoleApiError && error.code === 'SESSION_RECOVERY_REQUIRED') {
-          setRecovery(error);
-        } else {
-          setHistoryError(error);
+  const readHistory = useCallback(
+    async (cursor?: string, stored = previewApi) => {
+      if (historyRequest.current) return;
+      const abort = new AbortController();
+      historyRequest.current = abort;
+      setHistoryPending(true);
+      setHistoryError(undefined);
+      try {
+        const page = await apiQuery<MessageList | StoredHistory>(
+          `${sessionPath(id)}/messages`,
+          { order: 'desc', cursor, limit: '25', runtime: stored ? 'never' : undefined },
+          abort.signal,
+        );
+        if (abort.signal.aborted) return;
+        setMessages((before) => mergeById(before, page.items));
+        setHistoryUsesStored(stored);
+        setHistoryAvailability('availability' in page ? page.availability : undefined);
+        setHistoryCursor(page.nextCursor);
+        setHistoryLoaded(true);
+        if (!stored) {
+          void data.refresh();
+          void data.refreshTurns();
         }
-        void data.refresh();
+      } catch (error) {
+        if (abort.signal.aborted) return;
+        if (
+          !stored &&
+          error instanceof ConsoleApiError &&
+          error.code === 'SESSION_RECOVERY_REQUIRED'
+        )
+          setRecovery(error);
+        else setHistoryError(error);
+        if (!stored) void data.refresh();
+      } finally {
+        if (historyRequest.current === abort) historyRequest.current = null;
+        if (!abort.signal.aborted) setHistoryPending(false);
       }
-    } finally {
-      if (!abort.signal.aborted) {
-        historyRequest.current = null;
-        setHistoryPending(false);
-      }
-    }
-  }
+    },
+    [data.refresh, data.refreshTurns, id, previewApi],
+  );
+
+  const readStoredOnOpen = previewApi && Boolean(session?.opencodeSessionId) && !deleting;
+  useEffect(() => {
+    if (readStoredOnOpen) void readHistory();
+  }, [readHistory, readStoredOnOpen]);
 
   if (!session) {
     return (
@@ -197,6 +221,10 @@ export function SessionView({
 
   const historyStartsRuntime =
     session.runtime.state === 'stopped' && session.opencodeSessionId !== null;
+  const historyCanUseRuntime =
+    historyAvailability === 'partial' ||
+    historyAvailability === 'unavailable' ||
+    (previewApi && historyError !== undefined);
   const canonical = new Map(messages.map((message) => [message.id, message]));
   const assigned = new Set(
     turns.flatMap((turn) => [
@@ -218,7 +246,7 @@ export function SessionView({
   }));
   const entries = [...turnEntries, ...messageEntries].sort((a, b) => a.at - b.at);
 
-  const detail = (
+  const runtimeDetails = (
     <>
       <section>
         <h3>Runtime</h3>
@@ -294,6 +322,36 @@ export function SessionView({
     </>
   );
 
+  const detail = (
+    <>
+      {previewApi && (
+        <div className="detail-switch" role="group" aria-label="詳細パネルの表示">
+          <button
+            type="button"
+            className="button"
+            aria-pressed={detailsView === 'runtime'}
+            onClick={() => setDetailsView('runtime')}
+          >
+            実行情報
+          </button>
+          <button
+            type="button"
+            className="button"
+            aria-pressed={detailsView === 'changes'}
+            onClick={() => setDetailsView('changes')}
+          >
+            変更差分
+          </button>
+        </div>
+      )}
+      {previewApi && detailsView === 'changes' ? (
+        <TurnChanges key={selectedId} sessionId={id} turn={selected} />
+      ) : (
+        runtimeDetails
+      )}
+    </>
+  );
+
   return (
     <>
       <main className="chat">
@@ -318,9 +376,23 @@ export function SessionView({
             >
               {historyPending
                 ? '履歴を読み込み中…'
-                : historyStartsRuntime
-                  ? '起動して履歴を読む'
-                  : '会話履歴を取得'}
+                : previewApi
+                  ? '履歴を更新'
+                  : historyStartsRuntime
+                    ? '起動して履歴を読む'
+                    : '会話履歴を取得'}
+            </button>
+          )}
+          {previewApi && selected && (
+            <button
+              type="button"
+              className="button quiet"
+              onClick={() => {
+                setDetailsView('changes');
+                if (!detailsOpen) toggleDetails();
+              }}
+            >
+              差分を表示
             </button>
           )}
           <button
@@ -332,7 +404,7 @@ export function SessionView({
           >
             詳細
           </button>
-          {historyStartsRuntime && (
+          {!previewApi && historyStartsRuntime && (
             <p className="small history-note">会話履歴の取得には Runtime の起動が必要です。</p>
           )}
         </header>
@@ -376,6 +448,22 @@ export function SessionView({
                 {errorText(historyError)}
               </p>
             )}
+            {historyAvailability && historyAvailability !== 'complete' && (
+              <p className="small" role="status">
+                {historyAvailability === 'partial'
+                  ? '保存済みの履歴の一部を表示しています。'
+                  : '保存済みの履歴を取得できません。'}
+              </p>
+            )}
+            {previewApi && historyCanUseRuntime && (
+              <button
+                className="button"
+                disabled={historyPending || deleting}
+                onClick={() => void readHistory(undefined, false)}
+              >
+                {historyStartsRuntime ? 'Runtime を起動して履歴を読む' : 'Runtime から履歴を取得'}
+              </button>
+            )}
             {lifecycle.notice && (
               <p className="notice" role="status">
                 {lifecycle.notice}
@@ -391,18 +479,21 @@ export function SessionView({
                 {errorText(recovery)}
               </p>
             )}
-            {historyLoaded && !messages.length && (
-              <p className="small" role="status">
-                保存済みの会話はありません。
-              </p>
-            )}
+            {historyLoaded &&
+              !messages.length &&
+              !turns.length &&
+              historyAvailability !== 'unavailable' && (
+                <p className="small" role="status">
+                  保存済みの会話はありません。
+                </p>
+              )}
             {historyCursor && (
               <button
                 className="button"
                 disabled={historyPending || deleting}
                 onClick={() => {
                   follow.current = false;
-                  void readHistory(historyCursor);
+                  void readHistory(historyCursor, historyUsesStored);
                 }}
               >
                 以前の会話を取得
@@ -520,6 +611,7 @@ export function SessionView({
         <Composer
           session={session}
           csrf={csrf}
+          previewApi={previewApi}
           active={Boolean(activeId)}
           abortControl={
             activeId &&
