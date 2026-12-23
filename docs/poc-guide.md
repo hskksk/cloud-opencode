@@ -205,6 +205,12 @@ DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres' \
   - `opencode-go/*` モデル: `opencode-go` integration の credential として auth ストアに保存する（`opencode auth login opencode-go`）。`OPENCODE_GO_API_KEY` env は OpenCode には読まれません。
   - その他の provider: `opencode auth login` か各 provider の env キー。
 - 本番の Control Plane では `OPENCODE_GO_API_KEY` / `GITHUB_TOKEN` を egress brokering 元として使い、Sandbox の OpenCode には渡しません。
+- **ローカルで OpenCode Go を検証する手順（確定）**:
+  1. `opencode auth login opencode-go` で認証する
+  2. `--opencode-auth cli`（実 HOME の auth ストアを使う）で実行する
+
+  `--opencode-auth key` の env 注入は `opencode/*` provider 用で、`opencode-go` には効きません。
+- **Sandbox 側**: 実トークンは置かず、Vercel の egress firewall が対象 domain / path の `Authorization` header に注入します。provider の有効化に非空キーが必要な場合は非秘密の placeholder を使い、成立するかを PoC-1 で確認します（設計 §13.2）。
 
 # 4. PoC-4 の集計（実測値を用意できた場合）
 pnpm poc:verify --dry-run --stage poc4 --measurements ./poc4-measurements.json \
