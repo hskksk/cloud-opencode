@@ -43,6 +43,13 @@ test('authenticates, creates, retries, reconnects, reads, edits, aborts and dele
   await page.getByRole('button', { name: 'セッションを作成' }).click();
   await expect(page.getByRole('heading', { name: '検証セッション' })).toBeVisible();
   expect((await metrics()).history).toBe(0);
+  const details = page.getByRole('button', { name: '詳細', exact: true });
+  const detailsPanel = page.getByRole('complementary', { name: '実行の詳細' });
+  await expect(details).toHaveAttribute('aria-expanded', 'false');
+  await details.click();
+  await expect(detailsPanel).toBeVisible();
+  await details.click();
+  await expect(detailsPanel).toBeHidden();
 
   await page.getByLabel('状態で絞り込む').selectOption('busy');
   await expect(page.getByRole('link', { name: /検証セッション/ })).toHaveCount(0);
@@ -50,8 +57,25 @@ test('authenticates, creates, retries, reconnects, reads, edits, aborts and dele
   await expect(page.getByRole('link', { name: /検証セッション/ })).toBeVisible();
 
   const prompt = page.getByRole('textbox', { name: 'OpenCode への指示' });
+  const settings = page.locator('.composer-options summary');
+  await expect(settings).toContainText('モデル 既定');
+  await settings.click();
+  await page.getByRole('textbox', { name: 'モデル', exact: true }).fill('opencode-go/example');
+  await expect(settings).toContainText('opencode-go/example');
+  await page.getByRole('button', { name: 'セッションの既定値に戻す' }).click();
+  await expect(settings).toContainText('モデル 既定');
+  await settings.click();
   await prompt.fill('最初の指示');
-  await page.getByRole('button', { name: '送信 ↑', exact: true }).click();
+  await prompt.press('Shift+Enter');
+  await expect(prompt).toHaveValue('最初の指示\n');
+  await prompt.fill('最初の指示');
+  await prompt.evaluate((element) =>
+    element.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing: true }),
+    ),
+  );
+  expect((await metrics()).sends).toBe(0);
+  await prompt.press('Enter');
   await expect(prompt).toHaveValue('最初の指示');
   await page.getByRole('button', { name: '送信を再試行 ↑' }).click();
   await expect(page.getByText('日本語の応答です。', { exact: true })).toHaveCount(1);
@@ -60,10 +84,12 @@ test('authenticates, creates, retries, reconnects, reads, edits, aborts and dele
   expect((await metrics()).cursors).toContain('1');
   await expect(prompt).toHaveValue('');
 
+  await details.click();
   await page.getByRole('link', { name: /最初の指示/ }).click();
   await expect(page).toHaveURL(/\?turn=trn_BROWSER2$/);
   await page.reload();
   await expect(page.getByText('日本語の応答です。', { exact: true })).toHaveCount(1);
+  await details.click();
   await page.getByRole('button', { name: '停止', exact: true }).click();
   await expect(page.getByRole('button', { name: '起動して履歴を読む' })).toBeVisible();
   expect((await metrics()).history).toBe(0);
@@ -89,7 +115,10 @@ test('authenticates, creates, retries, reconnects, reads, edits, aborts and dele
   expect((await metrics()).aborts).toBe(0);
   await page.getByRole('link', { name: /更新後の名前/ }).click();
   await expect(page.locator('#trn_BROWSER3').getByText('日本語の', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Turn を中断', exact: true }).click();
+  await page
+    .locator('form.composer')
+    .getByRole('button', { name: 'Turn を中断', exact: true })
+    .click();
   await expect(
     page.getByText('中断リクエストを受け付けました。Turn の結果を確認しています。'),
   ).toBeVisible();
@@ -110,7 +139,7 @@ test('authenticates, creates, retries, reconnects, reads, edits, aborts and dele
   await expect(page.getByRole('button', { name: '送信 ↑', exact: true })).toBeDisabled();
 
   await page.setViewportSize({ width: 390, height: 844 });
-  const details = page.getByRole('button', { name: '詳細', exact: true });
+  await expect(details).toHaveAttribute('aria-haspopup', 'dialog');
   await details.focus();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('dialog', { name: '実行の詳細' })).toBeVisible();

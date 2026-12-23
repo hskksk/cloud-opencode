@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import type { FormEvent } from 'react';
+import type { FormEvent, KeyboardEvent, ReactNode } from 'react';
 import { SendMessageRequestSchema } from '@cloud-opencode/contracts/public-api';
 import type { Session, Turn } from '@cloud-opencode/contracts/public-api';
 import { ConsoleApiError, errorText, sessionPath, uncertain, writeApi } from '../api';
@@ -50,6 +50,7 @@ export function Composer({
   csrf,
   blocked,
   active,
+  abortControl,
   onAccepted,
   onRecovery,
   onSync,
@@ -58,6 +59,7 @@ export function Composer({
   csrf: string;
   blocked: boolean;
   active: boolean;
+  abortControl: ReactNode;
   onAccepted: (turn: Turn) => void;
   onRecovery: (error: ConsoleApiError) => void;
   onSync: () => void;
@@ -164,6 +166,26 @@ export function Composer({
     }
   }
 
+  const replay = canReplay(draft);
+  const canSend = !blocked && !pending && Boolean(draft.text.trim()) && (!active || replay);
+  const model = draft.model.trim();
+  const agent = draft.agent.trim();
+
+  function onPromptKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (
+      event.key !== 'Enter' ||
+      event.shiftKey ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.nativeEvent.isComposing ||
+      event.nativeEvent.keyCode === 229
+    )
+      return;
+    event.preventDefault();
+    if (canSend && !event.repeat) event.currentTarget.form?.requestSubmit();
+  }
+
   return (
     <form className="composer" onSubmit={send}>
       <div className="conversation">
@@ -172,7 +194,7 @@ export function Composer({
             {errorText(failure)}
           </p>
         )}
-        {active && !canReplay(draft) && (
+        {active && !replay && (
           <p className="small">次の指示を下書きできます。送信は Turn の終了後に行えます。</p>
         )}
         <label className="sr-only" htmlFor="prompt">
@@ -182,20 +204,32 @@ export function Composer({
           id="prompt"
           value={draft.text}
           onChange={(event) => update({ text: event.target.value })}
+          onKeyDown={onPromptKeyDown}
+          aria-describedby="prompt-keys"
           maxLength={32000}
           rows={3}
           placeholder="OpenCode への指示を入力…"
         />
+        <span id="prompt-keys" className="sr-only">
+          Enter で送信、Shift + Enter で改行
+        </span>
         <div className="composer-actions">
-          <details>
-            <summary>送信設定</summary>
+          <details className="composer-options">
+            <summary>
+              <span>
+                モデル <strong>{model || session.model || '既定'}</strong>
+              </span>
+              <span>
+                エージェント <strong>{agent || session.agent || '既定'}</strong>
+              </span>
+            </summary>
             <div className="composer-settings">
               <label>
                 モデル
                 <input
                   value={draft.model}
                   onChange={(event) => update({ model: event.target.value })}
-                  placeholder={session.model ?? 'provider/model'}
+                  placeholder={session.model || 'provider/model'}
                 />
               </label>
               <label>
@@ -203,17 +237,26 @@ export function Composer({
                 <input
                   value={draft.agent}
                   onChange={(event) => update({ agent: event.target.value })}
-                  placeholder={session.agent ?? '既定'}
+                  placeholder={session.agent || '既定'}
                 />
               </label>
             </div>
+            {(draft.model || draft.agent) && (
+              <button
+                type="button"
+                className="button quiet"
+                onClick={() => update({ model: '', agent: '' })}
+              >
+                セッションの既定値に戻す
+              </button>
+            )}
           </details>
-          <button
-            className="button primary"
-            disabled={blocked || pending || !draft.text.trim() || (active && !canReplay(draft))}
-          >
-            {pending ? '送信中…' : canReplay(draft) ? '送信を再試行 ↑' : '送信 ↑'}
-          </button>
+          <div className="composer-submit">
+            {abortControl}
+            <button className="button primary" disabled={!canSend}>
+              {pending ? '送信中…' : replay ? '送信を再試行 ↑' : '送信 ↑'}
+            </button>
+          </div>
         </div>
       </div>
     </form>

@@ -170,9 +170,14 @@ a {
   text-decoration: none;
 }
 .workspace {
+  --sidebar-width: 244px;
+  --details-width: 286px;
   display: grid;
-  grid-template-columns: 256px minmax(0, 1fr) 280px;
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
   min-height: 0;
+}
+.workspace.with-details {
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr) var(--details-width);
 }
 .sidebar,
 .details {
@@ -423,8 +428,33 @@ a {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
   margin-top: 8px;
+}
+.composer-options {
+  flex: 1 1 210px;
+  min-width: 0;
+}
+.composer-options summary {
+  padding: 8px 0;
+  color: var(--muted);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+.composer-options summary span {
+  display: inline-block;
+  margin-inline-end: 10px;
+}
+.composer-options summary strong {
+  color: var(--ink);
+}
+.composer-submit {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-inline-start: auto;
 }
 .composer-settings {
   display: flex;
@@ -504,13 +534,14 @@ dialog .notice {
 
 @media (max-width: 1050px) {
   .workspace {
-    grid-template-columns: 218px minmax(0, 1fr) 226px;
+    --sidebar-width: 218px;
+    --details-width: 226px;
   }
 }
 
 @media (max-width: 850px) {
-  .workspace {
-    display: grid;
+  .workspace,
+  .workspace.with-details {
     grid-template-columns: minmax(0, 1fr);
   }
   .sidebar,
