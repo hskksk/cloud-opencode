@@ -55,6 +55,7 @@ interface RunOptions {
   readonly opencodeLog: string | null;
   readonly opencodeLogLevel: string | null;
   readonly printOpencodeLogs: boolean;
+  readonly importAuth: string | null;
   readonly waitMs: number;
   readonly prompt: string;
 }
@@ -66,6 +67,7 @@ function parseArgs(argv: readonly string[]): RunOptions {
   let opencodeLog: string | null = null;
   let opencodeLogLevel: string | null = null;
   let printOpencodeLogs = false;
+  let importAuth: string | null = null;
   let waitMs = 120_000;
   let prompt = 'Reply with the single word OK.';
   for (let index = 0; index < argv.length; index += 1) {
@@ -94,6 +96,8 @@ function parseArgs(argv: readonly string[]): RunOptions {
       opencodeLogLevel = value();
     } else if (arg === '--opencode-print-logs') {
       printOpencodeLogs = true;
+    } else if (arg === '--opencode-import-auth') {
+      importAuth = value();
     } else if (arg === '--wait-ms') {
       waitMs = Number(value());
       if (!Number.isInteger(waitMs) || waitMs < 1_000) {
@@ -103,7 +107,7 @@ function parseArgs(argv: readonly string[]): RunOptions {
       prompt = value();
     } else if (arg === '--help' || arg === '-h') {
       process.stdout.write(
-        'Usage: dev-turn-e2e [--opencode mock|real] [--model provider/model] [--opencode-auth auto|cli|key] [--opencode-log <file>] [--opencode-log-level <level>] [--opencode-print-logs] [--wait-ms <ms>] [--prompt <text>]\n',
+        'Usage: dev-turn-e2e [--opencode mock|real] [--model provider/model] [--opencode-auth auto|cli|key] [--opencode-log <file>] [--opencode-log-level <level>] [--opencode-print-logs] [--opencode-import-auth <file>] [--wait-ms <ms>] [--prompt <text>]\n',
       );
       process.exit(0);
     } else {
@@ -117,6 +121,7 @@ function parseArgs(argv: readonly string[]): RunOptions {
     opencodeLog,
     opencodeLogLevel,
     printOpencodeLogs,
+    importAuth,
     waitMs,
     prompt,
   };
@@ -198,8 +203,41 @@ async function detectOpencodeVersion(): Promise<string> {
   });
 }
 
+async function importAuthCredentials(file: string, env: Record<string, string>): Promise<void> {
+  process.stdout.write(
+    `importing OpenCode credentials from ${file} into the temporary Drive DB (values are never printed)\n`,
+  );
+  await new Promise<void>((resolveImport, rejectImport) => {
+    // --standalone runs a private server that honors OPENCODE_DB from env, so
+    // the credentials land in the same temporary database the agent will use.
+    const child = spawn('opencode', ['auth', 'import', file, '--standalone'], {
+      env: { ...process.env, ...env },
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    let stderr = '';
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString('utf8');
+    });
+    child.once('error', rejectImport);
+    child.once('exit', (code) => {
+      if (code === 0) {
+        resolveImport();
+        return;
+      }
+      rejectImport(
+        new Error(
+          `opencode auth import failed (exit ${String(code)}): ${stderr.trim().slice(0, 200)}`,
+        ),
+      );
+    });
+  });
+}
+
 async function main(): Promise<number> {
   const options = parseArgs(process.argv.slice(2));
+  if (options.importAuth !== null && options.opencode !== 'real') {
+    throw new Error('--opencode-import-auth requires --opencode real');
+  }
   // Same env source as the dev server: .env.local/.env from cwd or workspace root.
   loadEnvFiles(process.cwd());
   const databaseUrl = process.env.DATABASE_URL;
@@ -423,23 +461,27 @@ async function main(): Promise<number> {
           };
         },
       };
+      const serveEnv = injectKey
+        ? opencodeEnv
+        : {
+            ...opencodeEnv,
+            HOME: realHome,
+            XDG_DATA_HOME: process.env.XDG_DATA_HOME ?? join(realHome, '.local', 'share'),
+            XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME ?? join(realHome, '.config'),
+            XDG_STATE_HOME: process.env.XDG_STATE_HOME ?? join(realHome, '.local', 'state'),
+            XDG_CACHE_HOME: process.env.XDG_CACHE_HOME ?? join(realHome, '.cache'),
+          };
       opencodeProcess = new OpenCodeProcessManager({
         password: opencodePassword,
         port: realOpencodePort,
         cwd: drivePaths.workspacePath,
-        opencodeEnv: injectKey
-          ? opencodeEnv
-          : {
-              ...opencodeEnv,
-              HOME: realHome,
-              XDG_DATA_HOME: process.env.XDG_DATA_HOME ?? join(realHome, '.local', 'share'),
-              XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME ?? join(realHome, '.config'),
-              XDG_STATE_HOME: process.env.XDG_STATE_HOME ?? join(realHome, '.local', 'state'),
-              XDG_CACHE_HOME: process.env.XDG_CACHE_HOME ?? join(realHome, '.cache'),
-            },
+        opencodeEnv: serveEnv,
         spawner,
         killTimeoutMs: 5_000,
       });
+      if (options.importAuth !== null) {
+        await importAuthCredentials(resolve(options.importAuth), serveEnv);
+      }
     }
     if (opencodeProcess === null) {
       fail('OpenCode process controller was not configured');

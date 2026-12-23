@@ -190,6 +190,13 @@ DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres' pnpm dev:
 DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres' \
   pnpm exec tsx scripts/dev-turn-e2e.ts --opencode real --model <provider>/<model> \
   --opencode-auth cli --opencode-print-logs
+
+# 3c. credential だけを一時 DB へ import する場合
+#     （export は secret。リポジトリに置かず、検証後に削除する）
+opencode auth export > /path/outside/repo/auth-export.json
+DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres' \
+  pnpm exec tsx scripts/dev-turn-e2e.ts --opencode real --model <provider>/<model> \
+  --opencode-auth cli --opencode-import-auth /path/outside/repo/auth-export.json
 ```
 
 実 OpenCode モードの前提:

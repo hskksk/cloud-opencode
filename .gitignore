@@ -31,3 +31,6 @@ next-env.d.ts
 # Playwright
 test-results/
 playwright-report/
+
+# Local OpenCode credential exports (secrets)
+auth-export*.json
