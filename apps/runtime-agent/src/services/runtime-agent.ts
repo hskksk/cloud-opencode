@@ -19,6 +19,7 @@ import {
 import {
   OpenCodeAdapterError,
   isOpenCodeAdapterError,
+  parseModelRef,
   type OpenCodeDurableLogResult,
   type OpenCodeModelInput,
   type OpenCodePermissionRule,
@@ -950,6 +951,7 @@ export class RuntimeAgentService {
     }
 
     // Prompt call. The intent/start cursor/state above is already durable on the Drive.
+    await this.waitForModelCatalog(request.model);
     let resolvePrompt!: () => void;
     ctx.promptSettled = new Promise<void>((resolve) => {
       resolvePrompt = resolve;
@@ -1142,6 +1144,37 @@ export class RuntimeAgentService {
       // Replay any spooled events is unnecessary here: intent spool is empty before prompt.
       await writeTurnState(this.deps.store, this.paths, ctx.state);
     });
+  }
+
+  /**
+   * OpenCode populates its provider/model catalog asynchronously after serve
+   * starts; selecting a model before it appears yields provider.no-route.
+   * Wait (bounded) for the requested or default model before prompting. A
+   * timeout proceeds, since the prompt result remains the source of truth.
+   */
+  private async waitForModelCatalog(target: OpenCodeModelInput | undefined): Promise<void> {
+    const raw = target ?? this.config.opencodeDefaultModel;
+    if (raw === undefined || this.config.modelCatalogWaitMs <= 0) return;
+    const model = parseModelRef(raw);
+    const deadline = Date.now() + this.config.modelCatalogWaitMs;
+    for (;;) {
+      try {
+        const models = await this.deps.adapter.listModels();
+        if (
+          models.some(
+            (item) =>
+              item.providerID === model.providerID &&
+              (item.id === model.id || item.modelID === model.id),
+          )
+        ) {
+          return;
+        }
+      } catch {
+        // The catalog endpoint may not be ready yet.
+      }
+      if (Date.now() >= deadline) return;
+      await delay(250);
+    }
   }
 
   private async callPromptAcceptedWithRetry(ctx: TurnContext): Promise<PromptAcceptedResponse> {

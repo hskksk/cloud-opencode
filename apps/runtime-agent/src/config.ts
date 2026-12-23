@@ -25,6 +25,7 @@ export const RuntimeAgentConfigSchema = z.object({
   opencodeAllowedModels: z.array(nonEmptyString).default([]),
   heartbeatIntervalMs: z.number().int().min(1).default(10_000),
   idleTimeoutMs: z.number().int().min(0).default(600_000),
+  modelCatalogWaitMs: z.number().int().min(0).default(10_000),
   callbackTimeoutMs: z.number().int().min(1).default(10_000),
   callbackMaxAttempts: z.number().int().min(1).default(8),
   callbackRetryDelayMs: z.number().int().min(0).default(50),
@@ -115,6 +116,7 @@ export function loadRuntimeAgentConfigFromEnv(env: NodeJS.ProcessEnv): RuntimeAg
   const defaultModelRaw = env.OPENCODE_DEFAULT_MODEL;
   const heartbeatIntervalMs = parseIntValue(env, 'HEARTBEAT_INTERVAL_MS') ?? 10_000;
   const idleTimeoutMs = parseIntValue(env, 'IDLE_TIMEOUT_MS') ?? 600_000;
+  const modelCatalogWaitMs = parseIntValue(env, 'OPENCODE_MODEL_CATALOG_WAIT_MS') ?? 10_000;
 
   return parseRuntimeAgentConfig({
     driveRoot: env.RUNTIME_DRIVE_ROOT ?? env.DRIVE_ROOT ?? '/vol',
@@ -137,5 +139,6 @@ export function loadRuntimeAgentConfigFromEnv(env: NodeJS.ProcessEnv): RuntimeAg
     opencodeAllowedModels: allowedModels,
     heartbeatIntervalMs,
     idleTimeoutMs,
+    modelCatalogWaitMs,
   });
 }
