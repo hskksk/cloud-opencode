@@ -25,7 +25,7 @@ export function makeTestConfig(overrides: Partial<ControlPlaneConfig> = {}): Con
     sandboxRegion: 'hnd1',
     sandboxTimeoutMs: 60_000,
     agentPort: 8080,
-    opencodeVersion: '2.6.4',
+    opencodeVersion: '2.6.7',
     defaultModel: null,
     allowedModels: [],
     githubAllowedRepositories: { own_a: ['example/repo'] },

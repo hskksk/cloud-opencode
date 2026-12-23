@@ -50,7 +50,7 @@ const ready: Runtime = {
   startedAt: at,
   lastActivityAt: at,
   idleDeadline: at,
-  opencodeVersion: '2.6.4',
+  opencodeVersion: '2.6.7',
 };
 const sessions = new Map<string, Session>();
 const turns = new Map<string, Turn>();

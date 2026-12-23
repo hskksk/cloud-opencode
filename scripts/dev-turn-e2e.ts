@@ -46,7 +46,7 @@ import { loadEnvFiles, startDevServer } from '../apps/control-plane/src/dev-serv
  * cost. The key is never printed.
  */
 
-const PINNED_OPENCODE_VERSION = '2.6.4';
+const PINNED_OPENCODE_VERSION = '2.6.7';
 
 interface RunOptions {
   readonly opencode: 'mock' | 'real';

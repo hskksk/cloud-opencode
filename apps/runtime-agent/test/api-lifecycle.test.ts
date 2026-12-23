@@ -102,7 +102,7 @@ describe('runtime token auth and status', () => {
       recoveryRequired: false,
       cloneState: 'ready',
     });
-    expect(status.opencode).toMatchObject({ ready: true, version: '2.6.4' });
+    expect(status.opencode).toMatchObject({ ready: true, version: '2.6.7' });
     const rawStatus = JSON.stringify(status);
     expect(rawStatus).not.toContain(TEST_RUNTIME_TOKEN);
     expect(rawStatus).not.toContain(harness.opencode.password);
@@ -117,7 +117,7 @@ describe('heartbeat and idle callback', () => {
     expect(harness.controlPlane.readyRequests[0]).toMatchObject({
       sessionId: TEST_SESSION_ID,
       runtimeGeneration: 1,
-      opencodeVersion: '2.6.4',
+      opencodeVersion: '2.6.7',
     });
 
     await harness.service.tickHeartbeat();

@@ -179,7 +179,7 @@ describe('OpenCode serve process manager', () => {
         pollIntervalMs: 5,
         isProcessRunning: () => true,
       });
-      expect(ready.version).toBe('2.6.4');
+      expect(ready.version).toBe('2.6.7');
 
       const wrongVersion = new OpenCodeV2Adapter({
         baseUrl: server.baseUrl,

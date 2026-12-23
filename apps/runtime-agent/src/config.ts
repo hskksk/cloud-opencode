@@ -20,7 +20,7 @@ export const RuntimeAgentConfigSchema = z.object({
   controlPlaneUrl: nonEmptyString,
   opencodePassword: nonEmptyString,
   opencodePort: z.number().int().min(1).max(65535).default(4096),
-  opencodeVersion: nonEmptyString.default('2.6.4'),
+  opencodeVersion: nonEmptyString.default('2.6.7'),
   opencodeDefaultModel: nonEmptyString.optional(),
   opencodeAllowedModels: z.array(nonEmptyString).default([]),
   heartbeatIntervalMs: z.number().int().min(1).default(10_000),
@@ -132,7 +132,7 @@ export function loadRuntimeAgentConfigFromEnv(env: NodeJS.ProcessEnv): RuntimeAg
     controlPlaneUrl: required(env, 'CONTROL_PLANE_URL'),
     opencodePassword: required(env, 'OPENCODE_PASSWORD'),
     opencodePort: parsePort(env.OPENCODE_PORT ?? '4096', 'OPENCODE_PORT'),
-    opencodeVersion: env.OPENCODE_VERSION ?? '2.6.4',
+    opencodeVersion: env.OPENCODE_VERSION ?? '2.6.7',
     ...(defaultModelRaw === undefined || defaultModelRaw.length === 0
       ? {}
       : { opencodeDefaultModel: defaultModelRaw }),

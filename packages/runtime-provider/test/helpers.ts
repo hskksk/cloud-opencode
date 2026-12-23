@@ -60,7 +60,7 @@ export function makeFixtures(clock: ManualClock = new ManualClock()) {
 
   function bootstrap(overrides: Partial<RuntimeBootstrapConfig> = {}): RuntimeBootstrapConfig {
     return {
-      opencodeVersion: '2.6.4',
+      opencodeVersion: '2.6.7',
       runtimeToken: 'runtime-secret-token-value',
       controlPlaneUrl: 'https://control-plane.example.test',
       model: 'opencode-go/test-model',

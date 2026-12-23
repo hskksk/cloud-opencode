@@ -115,7 +115,7 @@ pnpm dev:control-plane
   # => PASS local turn e2e
   ```
 
-- 実 OpenCode CLI まで動かすには CLI 2.6.4 とモデル provider の credential（Drive 内 HOME）が必要で、現状は未整備です。mock では推論は行いません。
+- 実 OpenCode CLI まで動かすには CLI 2.6.7 とモデル provider の credential（Drive 内 HOME）が必要で、現状は未整備です。mock では推論は行いません。
 
 ## A.2 環境変数・secret 設定手順
 
@@ -133,7 +133,7 @@ CURSOR_SIGNING_SECRET=local-dev-cursor-secret
 
 CONTROL_PLANE_URL=http://127.0.0.1:3000
 SANDBOX_REGION=hnd1
-OPENCODE_VERSION=2.6.4
+OPENCODE_VERSION=2.6.7
 LOG_LEVEL=info
 
 # 任意（Control Plane 側の設定。brokering を試す場合のみ）
@@ -194,12 +194,12 @@ DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres' \
 
 実 OpenCode モードの前提:
 
-- `opencode` CLI が PATH にあり、`--model`（または既定モデル）がそのアカウントで利用できること。リポジトリの固定 version は 2.6.4 で、異なる version では警告が出ます（互換性は best-effort）。
+- `opencode` CLI が PATH にあり、`--model`（または既定モデル）がそのアカウントで利用できること。リポジトリの固定 version は 2.6.7 で、異なる version では警告が出ます（互換性は best-effort）。
 - 実際に推論が走り、OpenCode Go / provider の利用上限と料金を消費します。
 - ローカル設定の MCP サーバー / plugin も読み込まれるため、起動が遅くなったり認証エラーが出たりします。検証用の最小設定を使うのがおすすめです。
 - 認証・設定は実 HOME から読み、OpenCode DB は一時 Drive 内に作られます（終了時に削除）。
 - `--opencode-print-logs` は `opencode serve` のログ（既定 debug）を画面へ流します。`--opencode-log <file>` と併用するとファイルにも保存します。ログには prompt や provider の詳細が含まれ得るため共有しないでください。
-- ローカル OpenCode が固定版と異なる場合（例: 2.6.7）、Turn が `Model unavailable`（`provider.no-route`）で失敗することがあります。これは OpenCode 側のモデル解決の問題で、リポジトリの対応版は 2.6.4 です。`pnpm opencode:demo` で同じモデルの切り分けができます。
+- ローカル OpenCode が固定版と異なる場合（例: 2.4.3）、Turn が `Model unavailable`（`provider.no-route`）で失敗することがあります。これは OpenCode 側のモデル解決の問題で、リポジトリの対応版は 2.6.7 です。`pnpm opencode:demo` で同じモデルの切り分けができます。
 - **`OPENCODE_GO_API_KEY`** は、本番では Control Plane 側の egress brokering 用設定です（Sandbox の OpenCode には渡りません）。ローカルの `dev-turn-e2e --opencode real` では、この値が環境にあれば Sandbox の firewall 注入を模して OpenCode プロセスへ渡します。無い場合は OpenCode CLI の認証ストアを使います。どちらもキーは表示されません。
 
 # 4. PoC-4 の集計（実測値を用意できた場合）
@@ -280,7 +280,7 @@ pnpm poc cleanup --session ses_... --purge-rows
 | `GITHUB_TOKEN` | read-only fine-grained token | private clone の brokering 元 |
 | `GITHUB_ALLOWED_REPOSITORIES` | `*:owner/repo` または `ownerId:owner/repo` | clone 許可リスト |
 | `SANDBOX_REGION` | `hnd1` | Sandbox region |
-| `OPENCODE_VERSION` | `2.6.4` | 固定 version |
+| `OPENCODE_VERSION` | `2.6.7` | 固定 version |
 | `OPENCODE_DEFAULT_MODEL` / `OPENCODE_ALLOWED_MODELS` | `opencode-go/<model-id>` | 許可モデル |
 | `IDLE_TIMEOUT_MS` / `TURN_TIMEOUT_MS` | `600000` / `3600000` | 初期タイムアウト |
 | `MAX_CONCURRENT_RUNTIMES_PER_OWNER` | `1` | owner quota |

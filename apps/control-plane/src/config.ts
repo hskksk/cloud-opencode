@@ -165,7 +165,7 @@ export function loadConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Control
     sandboxRegion: optionalString(env, 'SANDBOX_REGION') ?? 'hnd1',
     sandboxTimeoutMs: intFromEnv(env, 'SANDBOX_TIMEOUT_MS', 300_000, { min: 1 }),
     agentPort: intFromEnv(env, 'RUNTIME_AGENT_PORT', 8080, { min: 1, max: 65_535 }),
-    opencodeVersion: optionalString(env, 'OPENCODE_VERSION') ?? '2.6.4',
+    opencodeVersion: optionalString(env, 'OPENCODE_VERSION') ?? '2.6.7',
     defaultModel: optionalString(env, 'OPENCODE_DEFAULT_MODEL'),
     allowedModels: listFromEnv(env.OPENCODE_ALLOWED_MODELS),
     githubAllowedRepositories: parseGithubAllowedRepositories(env.GITHUB_ALLOWED_REPOSITORIES),
