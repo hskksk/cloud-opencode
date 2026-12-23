@@ -18,12 +18,16 @@ export function SessionList({
   selected,
   current,
   revision,
+  query,
+  onQueryChange,
   onCreate,
   onSelect,
 }: {
   selected?: string;
   current?: Session;
   revision: number;
+  query: string;
+  onQueryChange: (value: string) => void;
   onCreate: () => void;
   onSelect: () => void;
 }) {
@@ -87,11 +91,36 @@ export function SessionList({
     }
   }
 
+  const terms = query.normalize('NFKC').trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const visible = items
+    .map((entry) => (current?.id === entry.id ? current : entry))
+    .filter((entry) => {
+      if (phase && phase !== entry.phase) return false;
+      if (!terms.length) return true;
+      const fields = [titleOf(entry), entry.source?.url, entry.source?.ref]
+        .filter(Boolean)
+        .join(' ')
+        .normalize('NFKC')
+        .toLowerCase();
+      return terms.every((term) => fields.includes(term));
+    })
+    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+
   return (
     <>
       <button className="button primary full" onClick={onCreate}>
         ＋ 新しいセッション
       </button>
+      <div className="field session-search">
+        <label htmlFor="session-search">セッションを検索</label>
+        <input
+          id="session-search"
+          type="search"
+          value={query}
+          onChange={(event) => onQueryChange(event.currentTarget.value)}
+          placeholder="タイトル・リポジトリ"
+        />
+      </div>
       <div className="field filter">
         <label htmlFor="phase">状態で絞り込む</label>
         <select
@@ -124,33 +153,41 @@ export function SessionList({
           </button>
         </p>
       )}
-      {!loading && failure === undefined && items.length === 0 && (
-        <p className="small">セッションがありません。</p>
+      {!loading && failure === undefined && visible.length === 0 && (
+        <p className="small" role="status">
+          {!terms.length
+            ? 'セッションがありません。'
+            : cursor
+              ? '読み込み済みのセッションに一致するものがありません。'
+              : '検索に一致するセッションがありません。'}
+        </p>
       )}
       <ul className="records">
-        {items
-          .map((entry) => (current?.id === entry.id ? current : entry))
-          .filter((entry) => !phase || phase === entry.phase)
-          .map((session) => (
-            <li key={session.id}>
-              <Link
-                className="record"
-                href={sessionHref(session.id)}
-                aria-current={selected === session.id ? 'page' : undefined}
-                onClick={onSelect}
-              >
-                <strong>{titleOf(session)}</strong>
-                <span className="record-meta">
-                  <Phase phase={session.phase} />
-                  <time dateTime={session.updatedAt}>{dateTime(session.updatedAt)}</time>
+        {visible.map((session) => (
+          <li key={session.id}>
+            <Link
+              className="record"
+              href={sessionHref(session.id)}
+              aria-current={selected === session.id ? 'page' : undefined}
+              onClick={onSelect}
+            >
+              <strong>{titleOf(session)}</strong>
+              {session.source && (
+                <span className="record-repository small">
+                  {session.source.url.replace('https://github.com/', '').replace(/\.git$/, '')}
                 </span>
-              </Link>
-            </li>
-          ))}
+              )}
+              <span className="record-meta">
+                <Phase phase={session.phase} />
+                <time dateTime={session.updatedAt}>{dateTime(session.updatedAt)}</time>
+              </span>
+            </Link>
+          </li>
+        ))}
       </ul>
       {cursor && (
         <button className="button full" disabled={loading} onClick={() => void more()}>
-          {loading ? '読み込み中…' : '次のセッションを表示'}
+          {loading ? '読み込み中…' : terms.length ? '次のページも検索' : '次のセッションを表示'}
         </button>
       )}
     </>
