@@ -37,6 +37,7 @@ interface Options {
   readonly createWithModel: boolean;
   readonly agent: string | null;
   readonly permissions: boolean;
+  readonly permissionRules: ReadonlyArray<{ action: string; resource: string; effect: string }>;
   readonly modelEnv: boolean;
 }
 
@@ -47,6 +48,7 @@ function parseArgs(argv: readonly string[]): Options {
   let createWithModel = false;
   let agent: string | null = null;
   let permissions = false;
+  const permissionRules: Array<{ action: string; resource: string; effect: string }> = [];
   let modelEnv = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -56,7 +58,14 @@ function parseArgs(argv: readonly string[]): Options {
     else if (arg === '--create-with-model') createWithModel = true;
     else if (arg === '--agent') agent = argv[++index] ?? null;
     else if (arg === '--permissions') permissions = true;
-    else if (arg === '--model-env') modelEnv = true;
+    else if (arg === '--permission') {
+      const raw = argv[++index] ?? '';
+      const [action, resource, effect] = raw.split(':') as [string, string, string];
+      if (!action || !resource || !effect) {
+        throw new Error('--permission must be action:resource:effect');
+      }
+      permissionRules.push({ action, resource, effect });
+    } else if (arg === '--model-env') modelEnv = true;
     else if (arg === '--help' || arg === '-h') {
       process.stdout.write(
         'Usage: opencode-serve-demo [--no-prompt] [--model provider/model] [--prompt text]\n' +
@@ -64,12 +73,22 @@ function parseArgs(argv: readonly string[]): Options {
           '  --create-with-model   pass the model to session create instead of switchModel\n' +
           '  --agent <name>        create the session with an agent\n' +
           '  --permissions         create the session with the runtime-agent permission rules\n' +
+          '  --permission a:r:e    add one permission rule (action:resource:effect), repeatable\n' +
           '  --model-env           set OPENCODE_DEFAULT_MODEL / OPENCODE_ALLOWED_MODELS for serve\n',
       );
       process.exit(0);
     } else throw new Error(`Unknown option: ${arg}`);
   }
-  return { noPrompt, model, prompt, createWithModel, agent, permissions, modelEnv };
+  return {
+    noPrompt,
+    model,
+    prompt,
+    createWithModel,
+    agent,
+    permissions,
+    permissionRules,
+    modelEnv,
+  };
 }
 
 async function freePort(): Promise<number> {
@@ -167,20 +186,28 @@ async function main(): Promise<number> {
       directory: workspace,
       ...(options.agent === null ? {} : { agent: options.agent }),
       ...(options.createWithModel && modelRef !== null ? { model: modelRef } : {}),
-      ...(options.permissions
+      ...(options.permissionRules.length > 0
         ? {
-            permissions: [
-              { action: '*', resource: '*', effect: 'allow' as const },
-              { action: 'question', resource: '*', effect: 'deny' as const },
-            ],
+            permissions: options.permissionRules.map((rule) => ({
+              action: rule.action,
+              resource: rule.resource,
+              effect: rule.effect as 'allow' | 'deny' | 'ask',
+            })),
           }
-        : {}),
+        : options.permissions
+          ? {
+              permissions: [
+                { action: '*', resource: '*', effect: 'allow' as const },
+                { action: 'question', resource: '*', effect: 'deny' as const },
+              ],
+            }
+          : {}),
     });
     process.stdout.write(
       `session: ${session.id} (${session.location.directory})` +
         `${options.agent === null ? '' : ` agent=${options.agent}`}` +
         `${options.createWithModel && modelRef !== null ? ` model=${options.model}` : ''}` +
-        `${options.permissions ? ' permissions=runtime-agent-default' : ''}\n`,
+        `${options.permissions || options.permissionRules.length > 0 ? ' permissions=custom' : ''}\n`,
     );
     if (modelRef !== null && !options.createWithModel) {
       await adapter.switchModel({ sessionId, model: modelRef });
