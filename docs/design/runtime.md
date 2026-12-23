@@ -4,6 +4,8 @@
 
 ## 11. OpenCode V2 Adapter
 
+OpenCode V2 API の仕様の参照先と開発ルールは [opencode-api-reference.md](../opencode-api-reference.md) を参照する。
+
 ### 11.1 セッション作成
 
 初回 Turn の DB transaction で `opencodeSessionId` を払い出す。agent はその ID を指定して `POST /api/session` を呼ぶ。

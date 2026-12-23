@@ -358,12 +358,7 @@ async function main(): Promise<number> {
       const injectKey =
         options.auth === 'key' || (options.auth === 'auto' && injectedNames.length > 0);
       const baseOpencodeEnv = buildOpencodeServeEnv(agentConfig, drivePaths, process.env);
-      // The serve process fails model routing (provider.no-route) on the local
-      // OpenCode build when these model env vars are present. The adapter still
-      // enforces allowedModels and the session model is set via switchModel.
       const opencodeEnv: Record<string, string> = { ...baseOpencodeEnv };
-      delete opencodeEnv.OPENCODE_DEFAULT_MODEL;
-      delete opencodeEnv.OPENCODE_ALLOWED_MODELS;
       await mkdir(join(driveRoot, 'home', '.local', 'share', 'opencode'), { recursive: true });
       if (injectKey) {
         process.stdout.write(
@@ -500,13 +495,6 @@ async function main(): Promise<number> {
     process.stdout.write(
       `runtime-agent ready (agent port ${agentPort}, opencode ${opencodeVersion})\n`,
     );
-    if (realOpencodePort !== null) {
-      // OpenCode loads its provider/model catalog asynchronously after serve
-      // starts; prompting too early yields "Model unavailable". Give it a
-      // moment in local real mode (the sandbox has its own readiness path).
-      process.stdout.write('waiting 5s for the OpenCode model catalog to settle...\n');
-      await new Promise((resolveWait) => setTimeout(resolveWait, 5_000));
-    }
 
     // --- scripted mock turn ------------------------------------------------
     if (mock !== null) {
