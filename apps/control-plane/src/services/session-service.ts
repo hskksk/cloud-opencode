@@ -69,14 +69,8 @@ export class SessionService {
   ): Promise<CreateSessionServiceResult> {
     const body = CreateSessionRequestSchema.parse(input.body);
     assertAllowedSelection(this.config, body);
-    if (
-      body.source !== undefined &&
-      !isRepositoryAllowed(this.config.githubAllowedRepositories, ownerId, body.source.url)
-    ) {
-      throw new ApiProblemError('REPOSITORY_NOT_ALLOWED', {
-        detail: 'Repository is not in the owner allowlist',
-      });
-    }
+    const checkRepository = (url: string) => assertRepositoryAllowed(this.config, ownerId, url);
+    if (body.source) checkRepository(body.source.url);
     const idempotency = input.idempotencyKey
       ? {
           key: input.idempotencyKey,
@@ -95,6 +89,9 @@ export class SessionService {
       title: body.title ?? null,
       agent: body.agent ?? null,
       model: body.model ?? null,
+      ...(body.environmentId && { environmentId: body.environmentId }),
+      ...(body.repositoryId && { repositoryId: body.repositoryId }),
+      assertRepositoryAllowed: checkRepository,
       source: body.source ? { url: body.source.url, ref: body.source.ref ?? null } : null,
       network: body.network ? { domains: body.network.domains } : null,
       volume: body.volume ? { sizeGiB: body.volume.sizeGiB ?? null } : null,
@@ -237,4 +234,12 @@ export function parseSessionPhaseFilter(raw: string | undefined): SessionPhase |
     });
   }
   return parsed.data;
+}
+
+export function assertRepositoryAllowed(config: ControlPlaneConfig, ownerId: string, url: string) {
+  if (!isRepositoryAllowed(config.githubAllowedRepositories, ownerId, url)) {
+    throw new ApiProblemError('REPOSITORY_NOT_ALLOWED', {
+      detail: 'Repository is not in the owner allowlist',
+    });
+  }
 }

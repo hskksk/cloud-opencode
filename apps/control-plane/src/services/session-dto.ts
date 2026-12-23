@@ -81,6 +81,10 @@ export function toSessionDto(detail: SessionDetail): Session {
     agent: session.agent,
     model,
     source,
+    ...(session.environmentSnapshot && {
+      environment: { id: session.environmentSnapshot.id, name: session.environmentSnapshot.name },
+    }),
+    ...(session.repositoryPreset && { repository: session.repositoryPreset }),
     network: { domains: session.networkAllowedDomains },
     volume: toVolumeDto(volume),
     runtime: toRuntimeDto(runtime),

@@ -8,8 +8,15 @@ import {
   text,
   timestamp,
   uniqueIndex,
+  uuid,
 } from 'drizzle-orm/pg-core';
-import type { DurableCursor, TurnArchive } from '@cloud-opencode/contracts';
+import type {
+  DurableCursor,
+  Environment,
+  PresetReference,
+  SaveEnvironment,
+  TurnArchive,
+} from '@cloud-opencode/contracts';
 
 /**
  * Private Control Plane schema. It is never exposed through the Supabase Data
@@ -58,6 +65,33 @@ export const apiKeys = controlSchema.table(
   ],
 );
 
+export const environments = controlSchema.table(
+  'environments',
+  {
+    ownerId: text('owner_id')
+      .notNull()
+      .references(() => owners.id, { onDelete: 'cascade' }),
+    id: uuid('id').notNull(),
+    name: text('name').notNull(),
+    settings: jsonb('settings').$type<Omit<SaveEnvironment, 'name'>>().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.ownerId, table.id] })],
+);
+
+export const registeredRepositories = controlSchema.table(
+  'registered_repositories',
+  {
+    ownerId: text('owner_id')
+      .notNull()
+      .references(() => owners.id, { onDelete: 'cascade' }),
+    id: uuid('id').notNull(),
+    name: text('name').notNull(),
+    url: text('url').notNull(),
+    ref: text('ref'),
+  },
+  (table) => [primaryKey({ columns: [table.ownerId, table.id] })],
+);
+
 export const managedSessions = controlSchema.table(
   'managed_sessions',
   {
@@ -66,6 +100,8 @@ export const managedSessions = controlSchema.table(
     title: text('title'),
     repositoryUrl: text('repository_url'),
     repositoryRef: text('repository_ref'),
+    environmentSnapshot: jsonb('environment_snapshot').$type<Environment>(),
+    repositoryPreset: jsonb('repository_preset').$type<PresetReference>(),
     networkAllowedDomains: text('network_allowed_domains')
       .array()
       .notNull()
@@ -359,6 +395,8 @@ export const outboxEvents = controlSchema.table(
 export const schema = {
   owners,
   apiKeys,
+  environments,
+  registeredRepositories,
   managedSessions,
   volumes,
   runtimes,
@@ -374,6 +412,8 @@ export const schema = {
 export const schemaTables = [
   owners,
   apiKeys,
+  environments,
+  registeredRepositories,
   managedSessions,
   volumes,
   runtimes,

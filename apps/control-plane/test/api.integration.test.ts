@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Hono } from 'hono';
 import {
   ProblemSchema,
@@ -7,8 +7,16 @@ import {
   type Session,
 } from '@cloud-opencode/contracts';
 import { createApp, type AppEnv, type ControlPlaneRouteExtensions } from '../src/http/app.js';
+import { createT10RouteExtensions } from '../src/t10/routes.js';
 import { generateApiKey } from '../src/services/api-keys.js';
-import { createHarness, hasDatabase, seedApiKey, seedOwner, type TestHarness } from './helpers.js';
+import {
+  createHarness,
+  hasDatabase,
+  QueueDrainer,
+  seedApiKey,
+  seedOwner,
+  type TestHarness,
+} from './helpers.js';
 
 const describeIntegration = hasDatabase ? describe : describe.skip;
 
@@ -138,6 +146,119 @@ describeIntegration('control-plane public API integration', () => {
         ).toMatchObject({ code: 'INVALID_CURSOR' });
       },
     );
+  });
+
+  it('starts and resumes sessions using the saved settings after the registrations change', async () => {
+    await withHarness({}, async (harness, app) => {
+      const { own_a: token, own_b: otherToken } = harness.tokens;
+      const environmentId = 'e4ad2dd8-db42-4f65-a188-fa87fba78e9e';
+      const repositoryId = '9e56e9b5-c929-4113-b48b-d6aada39fb6f';
+      const environmentPath = `/v1/environments/${environmentId}`;
+      const repositoryPath = `/v1/repositories/${repositoryId}`;
+      const environment = {
+        name: 'Build',
+        network: { domains: ['registry.npmjs.org'] },
+        variables: { APP_ENV: 'test' },
+        sandbox: { vcpus: 2, timeoutMs: 240_000 },
+      };
+      const repository = { name: 'Example', url: 'https://github.com/example/repo', ref: 'main' };
+
+      expect((await api(app, 'PUT', environmentPath, { token, body: environment })).body).toEqual({
+        ...environment,
+        id: environmentId,
+      });
+      expect((await api(app, 'PUT', repositoryPath, { token, body: repository })).status).toBe(200);
+      expect(
+        (await api(app, 'PUT', repositoryPath, { token: otherToken, body: repository })).status,
+      ).toBe(403);
+      expect(
+        (
+          await api(app, 'PUT', environmentPath, {
+            token,
+            body: { ...environment, variables: { NODE_OPTIONS: '--inspect' } },
+          })
+        ).status,
+      ).toBe(400);
+      expect((await api(app, 'GET', '/v1/environments', { token: otherToken })).body).toEqual({
+        items: [],
+      });
+      expect((await api(app, 'GET', '/v1/repositories', { token: otherToken })).body).toEqual({
+        items: [],
+      });
+      expect((await api(app, 'DELETE', environmentPath, { token: otherToken })).status).toBe(200);
+      const body = { environmentId, repositoryId };
+      expect(
+        (await api(app, 'POST', '/v1/sessions', { token: otherToken, body })).body,
+      ).toMatchObject({ code: 'PRESET_NOT_FOUND' });
+      expect(
+        (
+          await api(app, 'POST', '/v1/sessions', {
+            token,
+            body: { ...body, network: { domains: [] } },
+          })
+        ).status,
+      ).toBe(400);
+
+      const headers = { 'idempotency-key': 'presets-create-session' };
+      const created = await api<Session>(app, 'POST', '/v1/sessions', { token, body, headers });
+      expect(created.status).toBe(201);
+      expect(created.body).toMatchObject({
+        environment: { id: environmentId, name: 'Build' },
+        repository: { id: repositoryId, name: 'Example' },
+        source: { type: 'git', url: repository.url, ref: 'main' },
+        network: environment.network,
+      });
+      expect(created.text).not.toContain('APP_ENV');
+      await api(app, 'PUT', environmentPath, {
+        token,
+        body: {
+          ...environment,
+          name: 'Changed',
+          variables: { APP_ENV: 'changed' },
+        },
+      });
+      expect((await api(app, 'DELETE', repositoryPath, { token })).status).toBe(200);
+      expect((await api(app, 'POST', '/v1/sessions', { token, body })).body).toMatchObject({
+        code: 'PRESET_NOT_FOUND',
+      });
+      expect(
+        (await api<Session>(app, 'POST', '/v1/sessions', { token, body, headers })).body.id,
+      ).toBe(created.body.id);
+
+      const drainer = new QueueDrainer(harness);
+      await drainer.drain();
+      const ensure = vi.spyOn(harness.providers.runtimes, 'ensureRunning');
+      vi.spyOn(harness.container.runtimeShutdown, 'prepareShutdown').mockResolvedValue({
+        ok: true,
+      });
+      vi.spyOn(harness.container.runtimeShutdown, 'finalizeShutdown').mockResolvedValue({
+        ok: true,
+      });
+      const runtimePath = `/v1/sessions/${created.body.id}/runtime`;
+      const runtimeApp = createApp(harness.container, createT10RouteExtensions(harness.container));
+      expect((await api(app, 'POST', `${runtimePath}/start`, { token })).status).toBe(202);
+      await drainer.drain();
+      expect((await api(app, 'GET', runtimePath, { token })).body).toMatchObject({
+        state: 'ready',
+      });
+      expect((await api(runtimeApp, 'POST', `${runtimePath}/stop`, { token })).status).toBe(202);
+      await drainer.drain();
+      expect((await api(app, 'GET', runtimePath, { token })).body).toMatchObject({
+        state: 'stopped',
+      });
+      expect((await api(app, 'POST', `${runtimePath}/start`, { token })).status).toBe(202);
+      await drainer.drain();
+      expect(ensure).toHaveBeenCalledTimes(2);
+      for (const [spec] of ensure.mock.calls) {
+        expect(spec).toMatchObject({
+          timeoutMs: 240_000,
+          vcpus: 2,
+          allowedDomains: ['control-plane.test', 'opencode.ai', 'github.com', 'registry.npmjs.org'],
+          source: { url: repository.url, ref: 'main' },
+          bootstrap: { workspaceVariables: { APP_ENV: 'test' } },
+        });
+      }
+    });
   });
 
   it('serves unauthenticated health and returns RFC 9457 problems for auth failures', async () => {

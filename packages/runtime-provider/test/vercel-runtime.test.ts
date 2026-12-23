@@ -225,7 +225,9 @@ describe('VercelSandboxBackend mapping', () => {
       region: 'hnd1',
       mounts: {},
       tags: {},
-      timeoutMs: 1,
+      timeoutMs: 120_000,
+      vcpus: 2,
+      allowedDomains: ['cp.example.test', 'registry.npmjs.org'],
       ports: [],
       persistent: true,
       snapshotExpirationMs: 1,
@@ -234,6 +236,9 @@ describe('VercelSandboxBackend mapping', () => {
     });
     expect(f.createParams[1]).toMatchObject({
       source: { type: 'snapshot', snapshotId: 'snap_runtime' },
+      timeout: 120_000,
+      resources: { vcpus: 2 },
+      networkPolicy: { allow: ['cp.example.test', 'registry.npmjs.org'] },
     });
   });
 
@@ -282,6 +287,7 @@ describe('VercelSandboxBackend mapping', () => {
         runtimeToken: 'secret-token',
         controlPlaneUrl: 'https://cp.example.test',
         model: 'opencode-go/model',
+        workspaceVariables: { APP_ENV: 'test' },
       },
       source: null,
       expectedOpencodeSessionId: 'ses_opencode_1',
@@ -304,6 +310,7 @@ describe('VercelSandboxBackend mapping', () => {
         RUNTIME_TOKEN: 'secret-token',
         CONTROL_PLANE_URL: 'https://cp.example.test',
         OPENCODE_VERSION: '2.6.7',
+        CLOUD_OPENCODE_WORKSPACE_VARIABLES: JSON.stringify({ APP_ENV: 'test' }),
       },
     });
   });

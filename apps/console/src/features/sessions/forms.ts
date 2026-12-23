@@ -29,6 +29,8 @@ function metadata(form: FormData): unknown {
 
 export function createInput(form: FormData): CreateSessionRequest {
   const title = text(form, 'title');
+  const environmentId = text(form, 'environmentId');
+  const repositoryId = text(form, 'repositoryId');
   const url = text(form, 'source');
   const ref = text(form, 'ref');
   if (ref && !url) throw formError('ref を指定する場合は GitHub URL を入力してください。');
@@ -38,6 +40,8 @@ export function createInput(form: FormData): CreateSessionRequest {
   const size = text(form, 'size');
   const result = CreateSessionRequestSchema.safeParse({
     ...(title && { title }),
+    ...(environmentId && { environmentId }),
+    ...(repositoryId && { repositoryId }),
     ...(url && { source: { type: 'git', url, ...(ref && { ref }) } }),
     ...(agent && { agent }),
     ...(model && { model }),

@@ -7,6 +7,8 @@ describe('db package pure helpers', () => {
     expect(Object.keys(schema).sort()).toEqual(
       [
         'apiKeys',
+        'environments',
+        'registeredRepositories',
         'idempotencyKeys',
         'managedSessions',
         'operations',
@@ -20,7 +22,7 @@ describe('db package pure helpers', () => {
         'volumes',
       ].sort(),
     );
-    expect(schemaTables).toHaveLength(12);
+    expect(schemaTables).toHaveLength(14);
   });
 
   it('camelizes database rows without touching JSON values', () => {

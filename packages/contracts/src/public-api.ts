@@ -2,6 +2,8 @@ import { z } from 'zod';
 import { MetadataSchema, ModelRefSchema, NetworkPolicySchema, Rfc3339Schema } from './common.js';
 import { SessionIdSchema, TurnIdSchema } from './id-schemas.js';
 import { OpencodeEventEnvelopeSchema } from './opencode.js';
+import { GitSourceSchema, PresetIdSchema, PresetReferenceSchema } from './session-presets.js';
+export * from './session-presets.js';
 
 // Keep these literals aligned with docs/openapi.yaml components.schemas.
 export const SESSION_PHASES = [
@@ -51,13 +53,6 @@ export const FAILURE_REASONS = [
 ] as const;
 export const FailureReasonSchema = z.enum(FAILURE_REASONS);
 export type FailureReason = z.infer<typeof FailureReasonSchema>;
-
-export const GitSourceSchema = z.strictObject({
-  type: z.literal('git'),
-  url: z.string().regex(/^https:\/\/github\.com\/[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+(?:\.git)?$/),
-  ref: z.string().min(1).max(255).optional(),
-});
-export type GitSource = z.infer<typeof GitSourceSchema>;
 
 export const VolumeSchema = z.strictObject({
   id: z.string(),
@@ -118,6 +113,8 @@ export const SessionSchema = z.strictObject({
   agent: z.string().nullable(),
   model: z.string().nullable(),
   source: GitSourceSchema.nullable(),
+  environment: PresetReferenceSchema.optional(),
+  repository: PresetReferenceSchema.optional(),
   network: NetworkPolicySchema,
   volume: VolumeSchema,
   runtime: RuntimeSchema,
@@ -128,19 +125,30 @@ export const SessionSchema = z.strictObject({
 });
 export type Session = z.infer<typeof SessionSchema>;
 
-export const CreateSessionRequestSchema = z.strictObject({
-  title: z.string().max(200).optional(),
-  agent: z.string().min(1).optional(),
-  model: ModelRefSchema.optional(),
-  source: GitSourceSchema.optional(),
-  network: NetworkPolicySchema.optional(),
-  volume: z
-    .strictObject({
-      sizeGiB: z.number().int().min(1).optional(),
-    })
-    .optional(),
-  metadata: MetadataSchema.optional(),
-});
+export const CreateSessionRequestSchema = z
+  .strictObject({
+    title: z.string().max(200).optional(),
+    agent: z.string().min(1).optional(),
+    model: ModelRefSchema.optional(),
+    source: GitSourceSchema.optional(),
+    environmentId: PresetIdSchema.optional(),
+    repositoryId: PresetIdSchema.optional(),
+    network: NetworkPolicySchema.optional(),
+    volume: z
+      .strictObject({
+        sizeGiB: z.number().int().min(1).optional(),
+      })
+      .optional(),
+    metadata: MetadataSchema.optional(),
+  })
+  .refine((value) => !(value.environmentId && value.network), {
+    path: ['environmentId'],
+    message: 'Choose an environment or direct network settings',
+  })
+  .refine((value) => !(value.repositoryId && value.source), {
+    path: ['repositoryId'],
+    message: 'Choose a registered repository or direct source',
+  });
 export type CreateSessionRequest = z.infer<typeof CreateSessionRequestSchema>;
 
 export const UpdateSessionRequestSchema = z

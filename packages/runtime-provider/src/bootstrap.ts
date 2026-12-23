@@ -335,6 +335,11 @@ export function buildRuntimeAgentEnv(options: {
   const opencodePort = bootstrap.opencodePort ?? 4096;
   const env: Record<string, string> = {
     ...(bootstrap.extraEnv ?? {}),
+    ...(bootstrap.workspaceVariables === undefined
+      ? {}
+      : {
+          CLOUD_OPENCODE_WORKSPACE_VARIABLES: JSON.stringify(bootstrap.workspaceVariables),
+        }),
     HOME: `${RUNTIME_DRIVE_MOUNT_PATH}/home`,
     XDG_DATA_HOME: `${RUNTIME_DRIVE_MOUNT_PATH}/home/.local/share`,
     XDG_CONFIG_HOME: `${RUNTIME_DRIVE_MOUNT_PATH}/home/.config`,

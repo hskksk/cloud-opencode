@@ -14,6 +14,7 @@
 | [OpenCode・Runtime・Git / secret 設計](design/runtime.md) | §11〜13 | OpenCode V2 Adapter、Provider、Git clone、credential brokering |
 | [ライフサイクル・公開 API・障害復旧](design/lifecycle.md) | §14〜17 | 主要フロー、公開 API、障害復旧、セキュリティ |
 | [運用・テスト・開発計画](design/operations.md) | §18〜24 | 設定、観測性、テスト、PoC → MVP、リスク、一次資料 |
+| [セッションの登録設定](design/session-presets.md) | - | Environment と GitHub リポジトリの登録・再利用 |
 | [OpenAPI 3.1](openapi.yaml) | - | 公開 API の機械可読な契約。分割せず単一ファイルで管理する |
 
 ## 1. 目的と設計方針

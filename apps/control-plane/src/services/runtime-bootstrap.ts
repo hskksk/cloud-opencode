@@ -59,6 +59,9 @@ export function buildBootstrapConfig(
       : {
           extraEnv: { RUNTIME_ARCHIVE_TIMEOUT_MS: String(config.runtimeArchiveTimeoutMs) },
         }),
+    ...(session.environmentSnapshot && {
+      workspaceVariables: session.environmentSnapshot.variables,
+    }),
     readinessTimeoutMs: 60_000,
     readinessPollIntervalMs: 200,
   };
@@ -81,10 +84,23 @@ export function buildEnsureRuntimeInput(input: {
 }): EnsureRuntimeInput {
   const { config, session, runtime, volume } = input;
   const source = buildGitSource(session);
+  const environment = session.environmentSnapshot;
+  const allowedDomains = environment
+    ? [
+        ...new Set([
+          new URL(config.controlPlaneUrl).hostname,
+          'opencode.ai',
+          ...(source ? ['github.com'] : []),
+          ...session.networkAllowedDomains.map((domain) => domain.toLowerCase()),
+        ]),
+      ]
+    : undefined;
   return {
     ref: buildRuntimeRef(session.id, runtime, volume, config),
     volume: buildVolumeRef(session.id, volume),
-    timeoutMs: config.sandboxTimeoutMs,
+    timeoutMs: environment?.sandbox.timeoutMs ?? config.sandboxTimeoutMs,
+    ...(environment?.sandbox.vcpus !== undefined && { vcpus: environment.sandbox.vcpus }),
+    ...(allowedDomains && { allowedDomains }),
     bootstrap: buildBootstrapConfig(session, session.id, runtime.generation, config),
     ...(source ? { source } : {}),
     ...(session.opencodeSessionId ? { expectedOpencodeSessionId: session.opencodeSessionId } : {}),

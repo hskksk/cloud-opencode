@@ -40,9 +40,8 @@ test('authenticates, creates, retries, reconnects, reads, edits, aborts and dele
   expect(await page.content()).not.toContain(fixtureBearer);
   await page.getByRole('button', { name: '＋ 新しいセッション', exact: true }).click();
   await page.getByLabel('タイトル', { exact: true }).fill('検証セッション');
-  await page
-    .getByLabel('GitHub リポジトリ', { exact: true })
-    .fill('https://github.com/example/console');
+  await page.getByLabel('GitHub リポジトリ', { exact: true }).selectOption('direct');
+  await page.getByLabel('GitHub URL', { exact: true }).fill('https://github.com/example/console');
   await page
     .getByRole('combobox', { name: 'モデル', exact: true })
     .selectOption('opencode-go/example');

@@ -277,6 +277,10 @@ export class VercelSandboxBackend implements RuntimeBackend {
       mounts: mapVercelMounts(params.mounts),
       tags: params.tags,
       timeout: params.timeoutMs,
+      ...(params.vcpus === undefined ? {} : { resources: { vcpus: params.vcpus } }),
+      ...(params.allowedDomains === undefined
+        ? {}
+        : { networkPolicy: { allow: [...params.allowedDomains] } }),
       ports: params.ports,
       persistent: params.persistent,
       snapshotExpiration: params.snapshotExpirationMs,

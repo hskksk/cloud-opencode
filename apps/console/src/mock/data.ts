@@ -1,6 +1,8 @@
 import { SessionIdSchema, TurnIdSchema } from '@cloud-opencode/contracts/id-schemas';
 import type {
   CreateSessionRequest,
+  Environment,
+  RegisteredRepository,
   Runtime,
   Session,
   Turn,
@@ -27,6 +29,8 @@ export type DemoTurn = {
 
 export type DemoData = {
   sessions: Session[];
+  environments: Environment[];
+  repositories: RegisteredRepository[];
   turns: DemoTurn[];
   creations: { key: string; sessionId: string }[];
 };
@@ -134,5 +138,7 @@ export function initialDemoData(): DemoData {
       { turn, reply, completeAt: 0 },
     ],
     creations: [],
+    environments: [],
+    repositories: [],
   };
 }

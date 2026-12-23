@@ -100,6 +100,34 @@ describe('Console access', () => {
     expect(new Headers(request?.headers).get('accept')).toBe('application/json');
   });
 
+  it('relays owner preset writes with CSRF and a client-generated ID', async () => {
+    const body = {
+      name: 'Build',
+      network: { domains: ['registry.npmjs.org'] },
+      variables: { APP_ENV: 'test' },
+      sandbox: { vcpus: 2 },
+    };
+    const id = 'e4ad2dd8-db42-4f65-a188-fa87fba78e9e';
+    const upstream = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ ...body, id }));
+    const relay = relayWith(upstream);
+    const request = (token: string) =>
+      new Request(origin, {
+        method: 'PUT',
+        headers: { origin, 'x-console-csrf': token, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    expect((await relay(request('wrong'), ['environments', id])).status).toBe(403);
+    expect((await relay(request(csrf), ['environments', '..'])).status).toBe(404);
+    const response = await relay(request(csrf), ['environments', id]);
+    expect(response.status).toBe(200);
+    const [target, options] = upstream.mock.calls[0]!;
+    expect(String(target)).toBe(`${baseUrl}/v1/environments/${id}`);
+    expect(options?.method).toBe('PUT');
+    expect(JSON.parse(String(options?.body))).toEqual(body);
+    expect(new Headers(options?.headers).has('idempotency-key')).toBe(false);
+    expect(await response.json()).toEqual({ ...body, id });
+  });
+
   it('distinguishes an upstream authentication error and blocks credential-bearing redirects', async () => {
     const upstream = vi
       .fn<typeof fetch>()

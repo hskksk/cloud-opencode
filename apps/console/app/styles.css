@@ -747,3 +747,36 @@ dialog .notice {
 .destructive:hover:not(:disabled) {
   background: #751611;
 }
+
+.preset-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.preset-actions [aria-pressed='true'] {
+  border-color: currentColor;
+  font-weight: 600;
+}
+
+.preset-list {
+  list-style: none;
+  padding: 0;
+}
+
+.preset-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: start;
+  gap: 0.75rem;
+  padding: 0.5rem 0;
+  overflow-wrap: anywhere;
+}
+
+.preset-list li .preset-actions {
+  flex-shrink: 0;
+}
+
+.preset-editor {
+  margin-top: 1rem;
+}

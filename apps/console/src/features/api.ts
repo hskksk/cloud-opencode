@@ -73,7 +73,7 @@ export function apiQuery<T>(
   return apiJson<T>(url.slice('/api/control/'.length), { signal });
 }
 
-export type WriteMethod = 'POST' | 'PATCH' | 'DELETE';
+export type WriteMethod = 'POST' | 'PATCH' | 'PUT' | 'DELETE';
 
 export function writeApi<T>(
   method: WriteMethod,
@@ -102,6 +102,7 @@ const errors: Record<string, string> = {
   CONTROL_PLANE_UNAUTHORIZED: 'Control Plane の API キーを運用者に確認してください。',
   CONTROL_PLANE_UNAVAILABLE: 'Control Plane に接続できません。時間をおいて再試行してください。',
   SESSION_NOT_FOUND: 'セッションが見つかりません。',
+  PRESET_NOT_FOUND: '登録設定が見つかりません。一覧から選び直してください。',
   TURN_NOT_FOUND: 'Turn が見つかりません。',
   SESSION_BUSY: 'Turn が実行中です。終端を待ってから再試行してください。',
   NO_ACTIVE_TURN: '対象の Turn はすでに終了しています。',

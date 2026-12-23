@@ -17,6 +17,7 @@ import {
 import { withAppOwnerScope, type Db, type DbTransaction } from './client.js';
 import { DbError } from './errors.js';
 import { beginIdempotency, completeIdempotency } from './idempotency.js';
+import { findEnvironment, findRegisteredRepository } from './session-presets.js';
 import { lockSessionForUpdate } from './locks.js';
 import { enqueueOperationInTransaction, type EnqueuedOperation } from './operations.js';
 import {
@@ -48,6 +49,9 @@ export interface CreateSessionInput {
   title?: string | null;
   agent?: string | null;
   model?: string | null;
+  environmentId?: string;
+  repositoryId?: string;
+  assertRepositoryAllowed?: (url: string) => void;
   source?: { url: string; ref?: string | null } | null;
   network?: { domains?: string[] | null } | null;
   volume?: {
@@ -180,11 +184,26 @@ export async function createSessionInTransaction(
     acquiredIdempotency = acquired.kind === 'acquired';
   }
 
+  const environment = input.environmentId
+    ? await findEnvironment(tx, input.ownerId, input.environmentId)
+    : undefined;
+  if (input.environmentId && !environment) {
+    throw new DbError('PRESET_NOT_FOUND', 'Environment not found');
+  }
+  const repository = input.repositoryId
+    ? await findRegisteredRepository(tx, input.ownerId, input.repositoryId)
+    : undefined;
+  if (input.repositoryId && !repository) {
+    throw new DbError('PRESET_NOT_FOUND', 'Registered repository not found');
+  }
+  if (repository) input.assertRepositoryAllowed?.(repository.url);
+  const source = repository ?? input.source;
+
   const now = new Date();
   const sessionId = generateSessionId(now);
   const volumeId = generateVolumeId(now);
   const model = parseModel(input.model);
-  const networkDomains = input.network?.domains ?? [];
+  const networkDomains = environment?.network.domains ?? input.network?.domains ?? [];
   const metadata = input.metadata ?? {};
   const volumeProvider = input.volume?.provider ?? 'vercel_drive';
   const region = input.volume?.region ?? 'hnd1';
@@ -195,8 +214,10 @@ export async function createSessionInTransaction(
       id: sessionId,
       ownerId: input.ownerId,
       title: input.title ?? null,
-      repositoryUrl: input.source?.url ?? null,
-      repositoryRef: input.source?.ref ?? null,
+      repositoryUrl: source?.url ?? null,
+      repositoryRef: source?.ref ?? null,
+      environmentSnapshot: environment ?? null,
+      repositoryPreset: repository ? { id: repository.id, name: repository.name } : null,
       networkAllowedDomains: [...networkDomains],
       agent: input.agent ?? null,
       modelProvider: model.provider,

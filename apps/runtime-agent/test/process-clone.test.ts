@@ -8,6 +8,8 @@ import {
   serializeDriveMeta,
   type DriveMeta,
 } from '@cloud-opencode/runtime-provider';
+import { parseRuntimeAgentConfig } from '../src/config.js';
+import { buildOpencodeServeEnv } from '../src/main.js';
 import { NodeDriveStore } from '../src/drive.js';
 import { CloneError } from '../src/errors.js';
 import {
@@ -24,6 +26,34 @@ import {
 } from '../src/opencode/process.js';
 import { createDrivePaths } from '../src/paths.js';
 import { MockOpenCodeServer } from '@cloud-opencode/opencode-adapter';
+
+it('passes registered workspace variables to OpenCode without inheriting runtime-only variables', () => {
+  const config = parseRuntimeAgentConfig({
+    agentPort: 8080,
+    sessionId: 'ses_EXAMPLE',
+    runtimeId: 'rtm_EXAMPLE',
+    runtimeGeneration: 1,
+    runtimeToken: 'runtime-only',
+    controlPlaneUrl: 'https://cp.example.test',
+    opencodePassword: 'loopback-only',
+  });
+  const paths = createDrivePaths('/vol');
+  const env = {
+    PATH: '/usr/bin',
+    RUNTIME_TOKEN: 'runtime-only',
+    CLOUD_OPENCODE_WORKSPACE_VARIABLES: JSON.stringify({ APP_ENV: 'development' }),
+  };
+  const child = buildOpencodeServeEnv(config, paths, env);
+  expect(child).toMatchObject({ APP_ENV: 'development', PATH: '/usr/bin', HOME: '/vol/home' });
+  expect(child).not.toHaveProperty('RUNTIME_TOKEN');
+  expect(child).not.toHaveProperty('CLOUD_OPENCODE_WORKSPACE_VARIABLES');
+  expect(() =>
+    buildOpencodeServeEnv(config, paths, {
+      ...env,
+      CLOUD_OPENCODE_WORKSPACE_VARIABLES: JSON.stringify({ OPENCODE_VERSION: 'override' }),
+    }),
+  ).toThrow();
+});
 
 const tempRoots: string[] = [];
 
