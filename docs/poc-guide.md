@@ -108,14 +108,14 @@ pnpm dev:control-plane
 
 - `supabase start` が既存プロジェクトとポート衝突する場合は、そのプロジェクトを停止するか `supabase/config.toml` のポートを変えてください。
 - dev サーバーは Vercel の代わりに fake provider を使うため、Sandbox / Drive / Queue の実 API は呼びません。
-- mock OpenCode 込みの Turn 1 周は次で確認できます（実 OpenCode CLI も Vercel も不要）。
+- mock OpenCode 込みの Turn 1 周は次で確認できます（実 OpenCode CLI も Vercel も不要）。ローカル API（dev サーバー）起動 → Session 作成 → 指示 → Turn 終端 → journal 確認 → `DELETE /v1/sessions/:id` でクローズまでを 1 コマンドで実行します。
 
   ```bash
   DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres' pnpm dev:turn-e2e
   # => PASS local turn e2e
   ```
 
-- 実 OpenCode CLI まで動かすには CLI 2.6.7 とモデル provider の credential（Drive 内 HOME）が必要で、現状は未整備です。mock では推論は行いません。
+- 実 OpenCode CLI まで動かすには CLI 2.6.7 と `opencode auth login` 済みの credential が必要です（下の 3b を参照）。mock では推論は行いません。
 
 ## A.2 環境変数・secret 設定手順
 
@@ -186,12 +186,14 @@ DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres' pnpm dev:
 
 # 3b. 実 OpenCode CLI での Turn 疎通（実推論・課金・利用上限あり）
 #    ローカルの opencode 設定 / 認証を HOME 経由で使い、DB だけ一時 Drive に隔離する
+#    Session 作成 → 指示 → Turn 終端 → journal 確認 → DELETE でクローズまで実行
 #    --opencode-auth cli ではローカル auth ストアを一時 DB へ自動 import する
 #    （export は一時ファイルに書き、import 後に即削除。値は表示しない）
 #    --opencode-print-logs で opencode serve のログを画面へ流す（--opencode-log <file> で保存も可）
+#    --opencode-print-events で runtime-agent が受けた OpenCode イベントを表示
 DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres' \
   pnpm exec tsx scripts/dev-turn-e2e.ts --opencode real --model <provider>/<model> \
-  --opencode-auth cli --opencode-print-logs
+  --opencode-auth cli --opencode-print-logs --opencode-print-events
 ```
 
 実 OpenCode モードの前提:

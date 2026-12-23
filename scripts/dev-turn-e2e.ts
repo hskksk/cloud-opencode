@@ -313,6 +313,7 @@ async function main(): Promise<number> {
   let agentServer: ReturnType<typeof serve> | null = null;
   let agent: RuntimeAgentService | null = null;
   let sessionId: string | null = null;
+  let closeSessionViaApi: (() => Promise<void>) | null = null;
 
   try {
     // --- control rows -------------------------------------------------------
@@ -323,6 +324,36 @@ async function main(): Promise<number> {
       values (${generatedKey.id}, ${ownerId}, ${generatedKey.keyPrefix}, ${generatedKey.keyHash})
     `;
     const auth = { authorization: `Bearer ${generatedKey.apiKey}` };
+
+    let sessionClosed = false;
+    closeSessionViaApi = async (): Promise<void> => {
+      if (sessionId === null || sessionClosed) return;
+      process.stdout.write(`closing session: DELETE /v1/sessions/${sessionId}\n`);
+      const deletion = await fetch(`${dev.url}/v1/sessions/${sessionId}`, {
+        method: 'DELETE',
+        headers: auth,
+      });
+      if (deletion.status !== 202 && deletion.status !== 404) {
+        throw new Error(`DELETE /v1/sessions/${sessionId} -> ${deletion.status}`);
+      }
+      if (deletion.status === 202) {
+        const phase = await waitFor(
+          'session close (phase=deleting)',
+          async () => {
+            const response = await fetch(`${dev.url}/v1/sessions/${sessionId!}`, { headers: auth });
+            if (response.status === 404) return 'gone';
+            if (response.status !== 200) return null;
+            const body = (await response.json()) as { phase?: string };
+            return body.phase === 'deleting' || body.phase === 'deleted' ? body.phase : null;
+          },
+          Math.min(options.waitMs, 30_000),
+        );
+        process.stdout.write(`session closed: phase=${phase}\n`);
+      } else {
+        process.stdout.write('session closed: already absent (404)\n');
+      }
+      sessionClosed = true;
+    };
 
     // --- Session through the public API -------------------------------------
     const createResponse = await fetch(`${dev.url}/v1/sessions`, {
@@ -738,6 +769,8 @@ async function main(): Promise<number> {
     }
     process.stdout.write(`journal events: ${seqs.length} contiguous (0..${finalTurn.lastSeq})\n`);
 
+    await closeSessionViaApi();
+
     process.stdout.write(
       options.opencode === 'mock'
         ? 'PASS local turn e2e (mock opencode)\n'
@@ -745,6 +778,13 @@ async function main(): Promise<number> {
     );
     return 0;
   } finally {
+    try {
+      if (closeSessionViaApi !== null) await closeSessionViaApi();
+    } catch (error) {
+      process.stderr.write(
+        `session close warning: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+    }
     try {
       if (agent !== null) await agent.finalizeShutdown();
     } catch {
