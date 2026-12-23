@@ -5,7 +5,13 @@ import type {
   TurnStatus,
 } from '@cloud-opencode/contracts/public-api';
 
-type ToolState = { name: string; status: '準備中' | '実行中' | '完了' | '失敗' };
+type ToolState = {
+  name: string;
+  status: '準備中' | '実行中' | '完了' | '失敗';
+  path?: string;
+  error?: string;
+  output?: string;
+};
 export type TurnProjection = {
   seq: number | null;
   status?: TurnStatus;
@@ -33,6 +39,22 @@ const toolStatus = new Map<string, ToolState['status']>([
   ['session.tool.success', '完了'],
   ['session.tool.failed', '失敗'],
 ]);
+
+function textOutput(content: unknown) {
+  if (!Array.isArray(content)) return undefined;
+  return (content as unknown[])
+    .flatMap((part) =>
+      part &&
+      typeof part === 'object' &&
+      'type' in part &&
+      part.type === 'text' &&
+      'text' in part &&
+      typeof part.text === 'string'
+        ? [part.text]
+        : [],
+    )
+    .join('\n');
+}
 
 export function project(
   previous: TurnProjection,
@@ -78,9 +100,31 @@ export function project(
       const status = toolStatus.get(type);
       if (!status || typeof data.id !== 'string') return next;
       const key = JSON.stringify([messageId, data.id]);
-      const name =
-        typeof data.name === 'string' ? data.name : (previous.tools.get(key)?.name ?? 'ツール');
-      return { ...next, tools: new Map(previous.tools).set(key, { name, status }) };
+      const prior = previous.tools.get(key);
+      const input = data.input;
+      const path =
+        input && typeof input === 'object' && 'filePath' in input
+          ? input.filePath
+          : input && typeof input === 'object' && 'path' in input
+            ? input.path
+            : undefined;
+      const error = data.error;
+      const tool: ToolState = {
+        ...prior,
+        name: typeof data.name === 'string' ? data.name : (prior?.name ?? 'ツール'),
+        status,
+      };
+      if (typeof path === 'string' && path) tool.path = path;
+      if (
+        error &&
+        typeof error === 'object' &&
+        'message' in error &&
+        typeof error.message === 'string'
+      )
+        tool.error = error.message;
+      const output = textOutput(data.content);
+      if (output && output !== tool.error) tool.output = output;
+      return { ...next, tools: new Map(previous.tools).set(key, tool) };
     }
     default:
       return next;

@@ -80,6 +80,16 @@ test('authenticates, creates, retries, reconnects, reads, edits, aborts and dele
   await page.getByRole('button', { name: '送信を再試行 ↑' }).click();
   await expect(page.getByText('日本語の応答です。', { exact: true })).toHaveCount(1);
   await expect(page.getByText('二件目の応答。', { exact: true })).toHaveCount(1);
+  await expect(page.locator('pre code')).toHaveText('const answer = 42;\n');
+  await expect(page.getByRole('img', { name: '画像の説明' })).toHaveCount(0);
+  await expect(page.locator('[data-fixture-html]')).toHaveCount(0);
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.getByRole('button', { name: 'コードをコピー' }).click();
+  await expect(page.getByText('コピーしました', { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('const answer = 42;\n');
+  await page.getByText('ツールの進捗（1）', { exact: true }).click();
+  await page.getByText('src/index.ts', { exact: true }).click();
+  await expect(page.getByText('ファイルが見つかりません。', { exact: true })).toBeVisible();
   expect(await metrics()).toMatchObject({ sends: 2, turnCount: 1, aborts: 0 });
   expect((await metrics()).cursors).toContain('1');
   await expect(prompt).toHaveValue('');

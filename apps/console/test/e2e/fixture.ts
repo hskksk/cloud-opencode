@@ -104,10 +104,62 @@ function eventList(turn: Turn): SseEvent[] {
           id: 'third',
           created: atMs,
           type: 'session.text.delta',
-          data: { assistantMessageID: `msg_${turn.id}_b`, ordinal: 0, delta: '二件目の応答。' },
+          data: {
+            assistantMessageID: `msg_${turn.id}_b`,
+            ordinal: 0,
+            delta: [
+              '二件目の応答。',
+              '',
+              '~~~ts',
+              'const answer = 42;',
+              '~~~',
+              '',
+              '![画像の説明](https://example.com/preview.png)',
+              '',
+              '<div data-fixture-html>raw-html</div>',
+            ].join('\n'),
+          },
         },
       },
-      { event: 'turn.completed', seq: 4, data: { status: 'completed', reason: null, lastSeq: 4 } },
+      {
+        event: 'opencode.event',
+        seq: 4,
+        data: {
+          id: 'tool-started',
+          created: atMs,
+          type: 'session.tool.input.started',
+          data: { assistantMessageID: `msg_${turn.id}_b`, id: 'tool-read', name: 'read' },
+        },
+      },
+      {
+        event: 'opencode.event',
+        seq: 5,
+        data: {
+          id: 'tool-called',
+          created: atMs,
+          type: 'session.tool.called',
+          data: {
+            assistantMessageID: `msg_${turn.id}_b`,
+            id: 'tool-read',
+            input: { filePath: 'src/index.ts' },
+          },
+        },
+      },
+      {
+        event: 'opencode.event',
+        seq: 6,
+        data: {
+          id: 'tool-failed',
+          created: atMs,
+          type: 'session.tool.failed',
+          data: {
+            assistantMessageID: `msg_${turn.id}_b`,
+            id: 'tool-read',
+            error: { type: 'ToolError', message: 'ファイルが見つかりません。' },
+          },
+        },
+      },
+      { event: 'turn.completed', seq: 7, data: { status: 'completed', reason: null, lastSeq: 7 } },
     );
   return output;
 }
@@ -119,7 +171,7 @@ function finish(sessionId: string, turnId: string) {
   turns.set(turnId, {
     ...turn,
     status: 'completed',
-    lastSeq: 4,
+    lastSeq: 7,
     endedAt: at,
     opencodeAssistantMessageIds: [`msg_${turnId}_a`, `msg_${turnId}_b`],
   });

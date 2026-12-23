@@ -7,6 +7,7 @@ import { TURN_TERMINAL_STATUSES } from '@cloud-opencode/contracts/public-api';
 import type { Message, MessageList, Session, Turn } from '@cloud-opencode/contracts/public-api';
 import { apiQuery, ConsoleApiError, errorText, sessionPath } from '../api';
 import { Composer } from '../chat/composer';
+import { ResponseMarkdown } from '../chat/response-markdown';
 import { chronologicalMessages, chronologicalTurns, messageText } from '../chat/history';
 import { assistantMessages } from '../chat/history';
 import { useTurnStream } from '../chat/use-turn-stream';
@@ -25,7 +26,7 @@ import { SessionActions } from './session-actions';
 import { useSessionData } from './session-data';
 import { Phase } from './session-list';
 
-export function Bubble({ text, user = false }: { text: string; user?: boolean }) {
+function Bubble({ text, user = false }: { text: string; user?: boolean }) {
   return user ? (
     <div className="user-message">
       <span className="sr-only">あなた</span>
@@ -37,8 +38,8 @@ export function Bubble({ text, user = false }: { text: string; user?: boolean })
         O
       </span>
       <div>
-        <h3>OpenCode</h3>
-        <p>{text}</p>
+        <p className="assistant-name">OpenCode</p>
+        <ResponseMarkdown text={text} />
       </div>
     </article>
   );
@@ -440,12 +441,28 @@ export function SessionView({
                     <details className="toolbox">
                       <summary>ツールの進捗（{projection.tools.size}）</summary>
                       <ul>
-                        {[...projection.tools].map(([key, tool]) => (
-                          <li key={key}>
-                            <span className="mono">{tool.name}</span>
-                            <span>{tool.status}</span>
-                          </li>
-                        ))}
+                        {[...projection.tools].map(([key, tool]) => {
+                          const label = (
+                            <>
+                              <span className="mono">{tool.name}</span>
+                              {tool.path && <code className="tool-path">{tool.path}</code>}
+                              <span className="tool-status">{tool.status}</span>
+                            </>
+                          );
+                          return (
+                            <li key={key}>
+                              {tool.error || tool.output ? (
+                                <details>
+                                  <summary>{label}</summary>
+                                  {tool.error && <p className="danger tool-error">{tool.error}</p>}
+                                  {tool.output && <pre className="tool-output">{tool.output}</pre>}
+                                </details>
+                              ) : (
+                                <div>{label}</div>
+                              )}
+                            </li>
+                          );
+                        })}
                       </ul>
                     </details>
                   )}
