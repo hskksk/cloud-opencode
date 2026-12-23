@@ -12,6 +12,7 @@ export interface ControlPlaneConfig {
   readonly opencodeVersion: string;
   readonly defaultModel: string | null;
   readonly allowedModels: readonly string[];
+  readonly allowedAgents?: readonly string[];
   readonly githubAllowedRepositories: Readonly<Record<string, readonly string[]>>;
   readonly maxConcurrentRuntimesPerOwner: number;
   readonly journalTtlHours: number;
@@ -168,6 +169,7 @@ export function loadConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Control
     opencodeVersion: optionalString(env, 'OPENCODE_VERSION') ?? '2.6.7',
     defaultModel: optionalString(env, 'OPENCODE_DEFAULT_MODEL'),
     allowedModels: listFromEnv(env.OPENCODE_ALLOWED_MODELS),
+    allowedAgents: listFromEnv(env.OPENCODE_ALLOWED_AGENTS),
     githubAllowedRepositories: parseGithubAllowedRepositories(env.GITHUB_ALLOWED_REPOSITORIES),
     maxConcurrentRuntimesPerOwner: intFromEnv(env, 'MAX_CONCURRENT_RUNTIMES_PER_OWNER', 1, {
       min: 0,

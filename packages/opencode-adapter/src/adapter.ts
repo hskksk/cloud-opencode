@@ -676,6 +676,17 @@ export class OpenCodeV2Adapter {
     }
   }
 
+  async diffTurn(sessionId: string, userMessageId: string, options?: OpenCodeRequestOptions) {
+    try {
+      return await this.client.session.diff(
+        { sessionID: sessionId, from: userMessageId },
+        requestOptions(options),
+      );
+    } catch (error) {
+      throw translateOpenCodeError(error, 'session.diff');
+    }
+  }
+
   async listModels(
     input: ListOpenCodeCatalogInput = {},
     options?: OpenCodeRequestOptions,

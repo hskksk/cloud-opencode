@@ -2,6 +2,7 @@ import {
   CreateSessionRequestSchema,
   decodeListCursor,
   encodeListCursor,
+  normalizeSessionQuery,
   SESSION_ID_PATTERN,
   SessionListSchema,
   SessionPhaseSchema,
@@ -22,6 +23,7 @@ import { ApiProblemError } from '../errors.js';
 import { isRepositoryAllowed, type ControlPlaneConfig } from '../config.js';
 import { computeRequestHash } from '../http/request.js';
 import { toSessionDto } from './session-dto.js';
+import { assertAllowedSelection } from './catalog.js';
 
 export interface CreateSessionServiceResult {
   readonly session: Session;
@@ -35,6 +37,7 @@ export interface ListSessionsServiceInput {
   readonly limit: number;
   readonly phase?: SessionPhase | null;
   readonly cursor?: string | null;
+  readonly q?: string;
 }
 
 export interface UpdateSessionServiceInput {
@@ -64,6 +67,7 @@ export class SessionService {
     },
   ): Promise<CreateSessionServiceResult> {
     const body = CreateSessionRequestSchema.parse(input.body);
+    assertAllowedSelection(this.config, body);
     if (
       body.source !== undefined &&
       !isRepositoryAllowed(this.config.githubAllowedRepositories, ownerId, body.source.url)
@@ -110,6 +114,9 @@ export class SessionService {
 
   async list(input: ListSessionsServiceInput): Promise<SessionList> {
     const phase = input.phase ?? null;
+    if ((input.q?.length ?? 0) > 120)
+      throw new ApiProblemError('INVALID_REQUEST', { detail: 'q must be at most 120 characters' });
+    const q = normalizeSessionQuery(input.q ?? '') || undefined;
     let cursorPayload: {
       createdAt: string;
       id: string;
@@ -118,6 +125,7 @@ export class SessionService {
       const decoded = decodeListCursor(input.cursor, this.config.cursorSecret, {
         resource: 'sessions',
         phase,
+        q,
       });
       if (!decoded.ok || decoded.payload.resource !== 'sessions') {
         throw new ApiProblemError('INVALID_CURSOR');
@@ -125,26 +133,27 @@ export class SessionService {
       cursorPayload = { createdAt: decoded.payload.createdAt, id: decoded.payload.id };
     }
 
-    let beforeCreatedAt: Date | null = cursorPayload ? new Date(cursorPayload.createdAt) : null;
+    let beforeCreatedAt: string | null = cursorPayload?.createdAt ?? null;
     let beforeId: string | null = cursorPayload?.id ?? null;
     const limit = input.limit;
-    const collected: { session: Session; createdAt: Date }[] = [];
+    const collected: { session: Session; createdAt: string }[] = [];
     let hasMore = false;
 
-    for (let iter = 0; iter < 10_000; iter += 1) {
+    while (!hasMore) {
       const remaining = limit + 1 - collected.length;
       const fetchLimit = Math.min(200, Math.max(remaining, 50));
       const rows = await this.repository.list(input.ownerId, {
         limit: fetchLimit,
         beforeCreatedAt,
         beforeId,
+        q,
       });
       if (rows.length === 0) break;
       for (const row of rows) {
         const detail = await this.repository.detail(input.ownerId, row.id);
         if (!detail) continue;
         if (phase !== null && detail.phase !== phase) continue;
-        collected.push({ session: toSessionDto(detail), createdAt: detail.session.createdAt });
+        collected.push({ session: toSessionDto(detail), createdAt: row.cursorCreatedAt });
         if (collected.length > limit) {
           hasMore = true;
           break;
@@ -154,7 +163,7 @@ export class SessionService {
       if (rows.length < fetchLimit) break;
       const lastRow = rows[rows.length - 1];
       if (!lastRow) break;
-      beforeCreatedAt = lastRow.createdAt;
+      beforeCreatedAt = lastRow.cursorCreatedAt;
       beforeId = lastRow.id;
     }
 
@@ -168,10 +177,11 @@ export class SessionService {
           {
             v: 1,
             resource: 'sessions',
-            createdAt: last.createdAt.toISOString(),
+            createdAt: last.createdAt,
             id: last.session.id,
             sort: 'created_at_desc',
             phase,
+            q,
           },
           this.config.cursorSecret,
         );

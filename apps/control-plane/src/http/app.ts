@@ -17,6 +17,7 @@ import { toRuntimeDto } from '../services/session-dto.js';
 import type { AuthenticatedApiKey } from '../services/api-keys.js';
 import type { HistoryOrder } from '../services/history-service.js';
 import { rateLimitHeaders } from '../services/rate-limit.js';
+import { selectionCatalog } from '../services/catalog.js';
 
 export interface AppEnv {
   Variables: {
@@ -204,16 +205,20 @@ export function createApp(
     });
   });
 
+  app.get('/v1/catalog', () => jsonResponse(selectionCatalog(container.config), { status: 200 }));
+
   app.get('/v1/sessions', async (c) => {
     const auth = c.get('auth');
     const limit = parseLimitQuery(c, 50, 200);
     const phase = parseSessionPhaseFilter(c.req.query('phase'));
     const cursor = c.req.query('cursor');
+    const q = c.req.query('q');
     const result = await container.sessions.list({
       ownerId: auth.ownerId,
       limit,
       ...(phase === undefined ? {} : { phase }),
       ...(cursor === undefined ? {} : { cursor }),
+      ...(q === undefined ? {} : { q }),
     });
     return jsonResponse(result, { status: 200 });
   });
@@ -279,12 +284,17 @@ export function createApp(
       order = rawOrder;
     }
     const cursor = c.req.query('cursor');
+    const runtime = c.req.query('runtime');
+    if (runtime !== undefined && runtime !== 'never') {
+      throw new ApiProblemError('INVALID_REQUEST', { detail: 'runtime must be never' });
+    }
     const result = await container.history.listMessages({
       ownerId: auth.ownerId,
       sessionId: c.req.param('sessionId'),
       limit,
       order,
       ...(cursor === undefined ? {} : { cursor }),
+      ...(runtime === undefined ? {} : { runtime }),
     });
     return jsonResponse(result, { status: 200 });
   });

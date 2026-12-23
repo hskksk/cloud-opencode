@@ -4,9 +4,12 @@ import {
   HealthSchema,
   MessageListSchema,
   RuntimeSchema,
+  SelectionCatalogSchema,
   SendMessageRequestSchema,
   SessionListSchema,
   SessionSchema,
+  StoredHistorySchema,
+  TurnDiffSchema,
   TurnListSchema,
   TurnSchema,
   UpdateSessionRequestSchema,
@@ -15,7 +18,12 @@ import { SessionIdSchema, TurnIdSchema } from '@cloud-opencode/contracts/id-sche
 
 const routes = {
   'GET health': { response: HealthSchema, status: 200 },
-  'GET sessions': { response: SessionListSchema, status: 200, query: ['limit', 'cursor', 'phase'] },
+  'GET catalog': { response: SelectionCatalogSchema, status: 200 },
+  'GET sessions': {
+    response: SessionListSchema,
+    status: 200,
+    query: ['limit', 'cursor', 'phase', 'q'],
+  },
   'POST sessions': { body: CreateSessionRequestSchema, response: SessionSchema, status: 201 },
   'GET sessions/:session': { response: SessionSchema, status: 200 },
   'PATCH sessions/:session': {
@@ -26,8 +34,9 @@ const routes = {
   'DELETE sessions/:session': { response: SessionSchema, status: 202 },
   'GET sessions/:session/messages': {
     response: MessageListSchema,
+    storedResponse: StoredHistorySchema,
     status: 200,
-    query: ['limit', 'cursor', 'order'],
+    query: ['limit', 'cursor', 'order', 'runtime'],
   },
   'POST sessions/:session/messages': {
     body: SendMessageRequestSchema,
@@ -40,6 +49,7 @@ const routes = {
     query: ['limit', 'cursor'],
   },
   'GET sessions/:session/turns/:turn': { response: TurnSchema, status: 200 },
+  'GET sessions/:session/turns/:turn/diff': { response: TurnDiffSchema, status: 200 },
   'GET sessions/:session/turns/:turn/events': { status: 200, query: ['after'], stream: true },
   'POST sessions/:session/abort': { body: AbortRequestSchema, response: TurnSchema, status: 202 },
   'GET sessions/:session/runtime': { response: RuntimeSchema, status: 200 },
@@ -54,6 +64,7 @@ type Route = {
   status: number;
   body?: Validator;
   response?: Validator;
+  storedResponse?: Validator;
   query?: string[];
   stream?: boolean;
 };

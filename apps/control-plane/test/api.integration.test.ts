@@ -67,6 +67,74 @@ async function withHarness<T>(
 }
 
 describeIntegration('control-plane public API integration', () => {
+  it('returns the configured selection catalog and searches before paging in owner scope', async () => {
+    await withHarness(
+      {
+        configOverrides: {
+          allowedModels: ['opencode-go/fast'],
+          defaultModel: 'opencode-go/fast',
+          allowedAgents: ['plan'],
+        },
+      },
+      async (harness, app) => {
+        const token = harness.tokens.own_a;
+        expect((await api(app, 'GET', '/v1/catalog')).status).toBe(401);
+        expect((await api(app, 'GET', '/v1/catalog', { token })).body).toMatchObject({
+          models: [{ id: 'opencode-go/fast' }],
+          agents: [{ id: 'plan' }],
+          defaults: { model: 'opencode-go/fast', agent: 'plan' },
+        });
+        expect(
+          (
+            await api(app, 'POST', '/v1/sessions', {
+              token,
+              body: { agent: 'build' },
+            })
+          ).status,
+        ).toBe(400);
+        const matching = [];
+        for (const [title, index] of [
+          ['Ａｒｃｈｉｖｅ notes', '001'],
+          ['archive notes 2', '002'],
+        ] as const) {
+          const response = await api<Session>(app, 'POST', '/v1/sessions', {
+            token,
+            body: { title },
+          });
+          expect(response.status).toBe(201);
+          matching.push(response.body.id);
+          await harness.adminSql`
+          update control.managed_sessions
+          set created_at = ${'2026-01-01T00:00:00.000' + index + 'Z'}::timestamptz
+          where id = ${response.body.id}
+        `;
+        }
+        await api(app, 'POST', '/v1/sessions', { token, body: { title: 'Other' } });
+        await api(app, 'POST', '/v1/sessions', {
+          token: harness.tokens.own_b,
+          body: { title: 'Archive notes' },
+        });
+        const first = await api(app, 'GET', '/v1/sessions?limit=1&q=archive%20notes', { token });
+        expect(first.status).toBe(200);
+        const page = SessionListSchema.parse(first.body);
+        expect(page.items.map((item) => item.id)).toEqual([matching[1]]);
+        const after = encodeURIComponent(page.nextCursor!);
+        const next = await api(
+          app,
+          'GET',
+          `/v1/sessions?limit=1&q=ARCHIVE%20notes&cursor=${after}`,
+          { token },
+        );
+        expect(SessionListSchema.parse(next.body).items.map((item) => item.id)).toEqual([
+          matching[0],
+        ]);
+        expect(
+          (await api(app, 'GET', `/v1/sessions?q=other&cursor=${after}`, { token })).body,
+        ).toMatchObject({ code: 'INVALID_CURSOR' });
+      },
+    );
+  });
+
   it('serves unauthenticated health and returns RFC 9457 problems for auth failures', async () => {
     await withHarness({}, async (harness, app) => {
       const health = await api(app, 'GET', '/v1/health');

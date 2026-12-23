@@ -263,6 +263,15 @@ export function createT09RouteExtensions(
         return jsonResponse(turn, { status: 200 });
       });
 
+      app.get('/v1/sessions/:sessionId/turns/:turnId/diff', async (c) => {
+        const diff = await turnApi.getTurnDiff(
+          c.get('auth').ownerId,
+          c.req.param('sessionId'),
+          c.req.param('turnId'),
+        );
+        return jsonResponse(diff, { status: 200 });
+      });
+
       app.get('/v1/sessions/:sessionId/turns/:turnId/events', async (c) => {
         const auth = c.get('auth');
         const accept = negotiateEventAccept(c.req.header('accept'));

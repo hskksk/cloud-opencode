@@ -9,6 +9,8 @@ export function useCatalog(enabled: boolean) {
   return usePreviewResource<Catalog>(enabled ? 'catalog' : undefined);
 }
 
+export type CatalogResource = ReturnType<typeof useCatalog>;
+
 type Selection = { model: string; agent: string };
 
 export function ModelAgentFields({
@@ -18,7 +20,7 @@ export function ModelAgentFields({
   disabled,
   update,
 }: {
-  catalog: ReturnType<typeof useCatalog>;
+  catalog: CatalogResource;
   selection: Selection;
   defaults?: Catalog['defaults'];
   disabled?: boolean;

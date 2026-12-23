@@ -5,7 +5,7 @@ import type { FormEvent, KeyboardEvent, ReactNode } from 'react';
 import { SendMessageRequestSchema } from '@cloud-opencode/contracts/public-api';
 import type { Session, Turn } from '@cloud-opencode/contracts/public-api';
 import { ConsoleApiError, errorText, sessionPath, uncertain, writeApi } from '../api';
-import { ModelAgentFields, useCatalog } from '../sessions/model-agent-fields';
+import { ModelAgentFields, type CatalogResource } from '../sessions/model-agent-fields';
 
 const storagePrefix = 'cloud-opencode.draft.';
 const idempotencyAge = 48 * 60 * 60 * 1000;
@@ -50,6 +50,7 @@ export function Composer({
   session,
   csrf,
   previewApi,
+  catalog,
   blocked,
   active,
   abortControl,
@@ -60,6 +61,7 @@ export function Composer({
   session: Session;
   csrf: string;
   previewApi: boolean;
+  catalog: CatalogResource;
   blocked: boolean;
   active: boolean;
   abortControl: ReactNode;
@@ -70,7 +72,6 @@ export function Composer({
   const [draft, setDraft] = useState(emptyDraft);
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<unknown>();
-  const catalog = useCatalog(previewApi);
   const current = useRef(draft);
   const sending = useRef(false);
   const mounted = useRef(false);

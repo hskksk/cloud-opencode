@@ -80,6 +80,7 @@ import {
   type ControlPlaneClient,
 } from '../cp/client.js';
 import { AsyncMutex, delay, delayAbortable, isRecord } from '../util/async.js';
+import { captureTurnArchive } from '../opencode/turn-archive.js';
 
 export const DEFAULT_OPENCODE_SESSION_PERMISSIONS: readonly OpenCodePermissionRule[] = [
   { action: '*', resource: '*', effect: 'allow' },
@@ -2264,7 +2265,19 @@ export class RuntimeAgentService {
         return;
       }
 
-      const sendResult = await this.sendBatchWithRetry(ctx, snapshot.request);
+      const archive = snapshot.includesTerminal
+        ? await captureTurnArchive(this.deps.adapter, {
+            sessionId: ctx.state.opencodeSessionId,
+            userId: ctx.state.opencodeUserMessageId,
+            assistantIds: ctx.state.assistantMessageIds,
+            workspace: this.paths.workspacePath,
+            signal: ctx.senderAbort.signal,
+          })
+        : undefined;
+      const sendResult = await this.sendBatchWithRetry(
+        ctx,
+        archive ? { ...snapshot.request, archive } : snapshot.request,
+      );
       if (sendResult.kind !== 'ok') {
         return;
       }

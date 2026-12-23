@@ -74,6 +74,8 @@ export interface AcceptTurnInput {
   text: string;
   agent?: string | null;
   model?: string | null;
+  defaultModel?: string | null;
+  defaultAgent?: string | null;
   modelProvider?: string | null;
   modelId?: string | null;
   modelVariant?: string | null;
@@ -314,10 +316,12 @@ export async function acceptTurnInTransaction(
   }
 
   const parsedModel = parseModelRef(input.model);
-  const modelProvider = input.modelProvider ?? parsedModel.provider ?? session.modelProvider;
-  const modelId = input.modelId ?? parsedModel.id ?? session.modelId;
+  const defaults = parseModelRef(input.defaultModel);
+  const modelProvider =
+    input.modelProvider ?? parsedModel.provider ?? session.modelProvider ?? defaults.provider;
+  const modelId = input.modelId ?? parsedModel.id ?? session.modelId ?? defaults.id;
   const modelVariant = input.modelVariant ?? session.modelVariant;
-  const agent = input.agent ?? session.agent;
+  const agent = input.agent ?? session.agent ?? input.defaultAgent ?? null;
 
   const turnRows = await tx
     .insert(turns)

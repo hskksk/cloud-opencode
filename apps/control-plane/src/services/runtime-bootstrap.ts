@@ -7,6 +7,7 @@ import type {
   VolumeRef,
 } from '@cloud-opencode/runtime-provider';
 import { deriveRuntimeToken, type ControlPlaneConfig } from '../config.js';
+import { selectionCatalog } from './catalog.js';
 import { driveNameForSession, sandboxNameForSession } from './runtime-service.js';
 
 export function volumeNameForVolume(sessionId: string, volume: VolumeRow): string {
@@ -46,7 +47,7 @@ export function buildBootstrapConfig(
   const model =
     session.modelProvider !== null && session.modelId !== null
       ? `${session.modelProvider}/${session.modelId}`
-      : (config.defaultModel ?? undefined);
+      : (selectionCatalog(config).defaults.model ?? undefined);
   return {
     opencodeVersion: config.opencodeVersion,
     runtimeToken: deriveRuntimeToken(config.runtimeTokenSecret, sessionId, generation),

@@ -27,6 +27,7 @@ import { SessionActions } from './session-actions';
 import { useSessionData } from './session-data';
 import { Phase } from './session-list';
 import { TurnChanges } from './turn-changes';
+import type { CatalogResource } from './model-agent-fields';
 
 function Bubble({ text, user = false }: { text: string; user?: boolean }) {
   return user ? (
@@ -52,6 +53,7 @@ export function SessionView({
   turnId,
   csrf,
   previewApi,
+  catalog,
   onSession,
   refreshList,
   mobile,
@@ -63,6 +65,7 @@ export function SessionView({
   turnId?: string;
   csrf: string;
   previewApi: boolean;
+  catalog: CatalogResource;
   onSession: (session: Session) => void;
   refreshList: () => void;
   mobile: boolean;
@@ -612,6 +615,7 @@ export function SessionView({
           session={session}
           csrf={csrf}
           previewApi={previewApi}
+          catalog={catalog}
           active={Boolean(activeId)}
           abortControl={
             activeId &&

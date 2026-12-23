@@ -6,23 +6,24 @@ import type { Session } from '@cloud-opencode/contracts/public-api';
 import { errorText, uncertain, writeApi } from '../api';
 import { Field, Modal } from './dialog';
 import { createInput } from './forms';
-import { ModelAgentFields, useCatalog } from './model-agent-fields';
+import { ModelAgentFields, type CatalogResource } from './model-agent-fields';
 
 export function CreateSession({
   csrf,
   previewApi,
+  catalog,
   onClose,
   onCreated,
 }: {
   csrf: string;
   previewApi: boolean;
+  catalog: CatalogResource;
   onClose: () => void;
   onCreated: (session: Session) => void;
 }) {
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<unknown>();
   const [selection, setSelection] = useState({ model: '', agent: '' });
-  const catalog = useCatalog(previewApi);
   const active = useRef(false);
   const attempt = useRef<{ key: string; body: string; at: number } | null>(null);
 
