@@ -11,6 +11,7 @@ import type { Runtime, Session, SseEvent, Turn } from '@cloud-opencode/contracts
 
 export const consoleUrl = 'http://127.0.0.1:3100';
 export const fixtureUrl = 'http://127.0.0.1:3101';
+export const mockConsoleUrl = 'http://127.0.0.1:3102';
 export const fixtureSecret = 'console-test-only-signing-key-for-local-browser';
 export const fixtureBearer = 'console-test-only-control-plane-token';
 
@@ -341,6 +342,7 @@ export function runFixture() {
         AUTH_GITHUB_ID: 'fixture',
         AUTH_GITHUB_SECRET: 'fixture',
         CONSOLE_GITHUB_USER_IDS: '42',
+        CONSOLE_E2E_USE_RELAY: '1',
         CONSOLE_CONTROL_PLANE_URL: fixtureUrl,
         CONSOLE_CONTROL_PLANE_API_KEY: fixtureBearer,
       },
@@ -354,6 +356,31 @@ export function runFixture() {
   child.once('exit', (code) => {
     server.closeAllConnections();
     server.close();
+    process.exitCode = code ?? 0;
+  });
+}
+
+export function runMockConsole() {
+  const child = spawn(
+    process.execPath,
+    ['node_modules/next/dist/bin/next', 'start', '-H', '127.0.0.1', '-p', '3102'],
+    {
+      stdio: 'inherit',
+      env: {
+        ...process.env,
+        AUTH_URL: undefined,
+        AUTH_SECRET: undefined,
+        AUTH_GITHUB_ID: undefined,
+        AUTH_GITHUB_SECRET: undefined,
+        CONSOLE_GITHUB_USER_IDS: undefined,
+        CONSOLE_E2E_USE_RELAY: undefined,
+        CONSOLE_CONTROL_PLANE_URL: undefined,
+        CONSOLE_CONTROL_PLANE_API_KEY: undefined,
+      },
+    },
+  );
+  process.once('SIGTERM', () => child.kill());
+  child.once('exit', (code) => {
     process.exitCode = code ?? 0;
   });
 }

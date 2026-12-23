@@ -30,10 +30,12 @@ function serverSnapshot() {
 export function Workspace({
   csrf,
   logout,
+  mock,
   children,
 }: {
   csrf: string;
-  logout: () => Promise<void>;
+  logout?: () => Promise<void>;
+  mock?: boolean;
   children: ReactNode;
 }) {
   const { sessionId } = useParams<{ sessionId?: string }>();
@@ -91,7 +93,7 @@ export function Workspace({
       <a className="skip" href="#chat-title">
         会話に移動
       </a>
-      <div className="shell">
+      <div className="shell" data-console-mock={mock ? '' : undefined}>
         <header className="topbar">
           {mobile && (
             <button
@@ -109,17 +111,20 @@ export function Workspace({
             </span>
             Cloud OpenCode
           </Link>
-          <form
-            action={logout}
-            onSubmit={() => {
-              window.dispatchEvent(new Event(signOutEvent));
-              clearDrafts();
-            }}
-          >
-            <button className="button quiet" type="submit">
-              ログアウト
-            </button>
-          </form>
+          {mock && <span className="badge">デモモード</span>}
+          {logout && (
+            <form
+              action={logout}
+              onSubmit={() => {
+                window.dispatchEvent(new Event(signOutEvent));
+                clearDrafts();
+              }}
+            >
+              <button className="button quiet" type="submit">
+                ログアウト
+              </button>
+            </form>
+          )}
         </header>
         <div className="workspace">
           <aside className="sidebar" aria-label="セッション">

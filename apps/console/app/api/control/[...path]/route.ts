@@ -1,3 +1,4 @@
+import { consoleUsesMock } from '../../../../src/mock/mode';
 import { consoleOrigin } from '../../../../src/server/access';
 import { consoleSession } from '../../../../src/server/auth';
 import { controlPlaneRelay } from '../../../../src/server/relay';
@@ -16,6 +17,12 @@ const relay = controlPlaneRelay({
 });
 
 async function handler(request: Request, context: { params: Promise<{ path: string[] }> }) {
+  if (consoleUsesMock()) {
+    return Response.json(
+      { status: 503, code: 'CONSOLE_DEMO_MODE' },
+      { status: 503, headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
   return relay(request, (await context.params).path);
 }
 

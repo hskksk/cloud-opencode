@@ -2,6 +2,17 @@
 
 Control Plane のセッションを単一オーナーで利用する Next.js アプリです。
 
+## デモモード
+
+一時的に [`FORCE_CONSOLE_MOCK`](src/mock/mode.ts) を有効にしています。Preview と
+Production のどちらでも、GitHub OAuth や Control Plane の設定なしで画面を開けます。
+画面には「デモモード」と表示され、サンプルの会話、セッション作成、送信、中断などを試せます。
+操作結果はブラウザーのタブ内に保存されます。同じタブのページ再読み込みで引き継がれます。
+デモ中の API リクエストは [`src/mock/`](src/mock/) が処理します。
+
+実データへ戻すときは、以下の GitHub OAuth と Control Plane を設定し、
+`FORCE_CONSOLE_MOCK` を `false` にして再デプロイします。
+
 ## ローカル起動
 
 Node.js 24 と pnpm 11 を使います。`apps/console/.env.local` にルートの
@@ -21,7 +32,8 @@ Node.js 24 と pnpm 11 を使います。`apps/console/.env.local` にルート�
 ## Console の CI と Preview
 
 CI は `pnpm check` に加えて Console の production build と Chromium の E2E を実行します。
-E2E は別プロセスの合成 Control Plane とテスト用に発行した認証 Cookie を使います。
+E2E は、別プロセスの合成 Control Plane とテスト用の認証 Cookie を使う通常経路と、
+OAuth と Control Plane を設定せずに開くデモ経路を検証します。
 ローカルでは次の手順で再現できます。
 
 ```sh
