@@ -951,7 +951,7 @@ export class RuntimeAgentService {
     }
 
     // Prompt call. The intent/start cursor/state above is already durable on the Drive.
-    await this.waitForModelCatalog(request.model);
+    await this.waitForModelCatalog(request.model, request.opencodeSessionId);
     let resolvePrompt!: () => void;
     ctx.promptSettled = new Promise<void>((resolve) => {
       resolvePrompt = resolve;
@@ -1147,12 +1147,19 @@ export class RuntimeAgentService {
   }
 
   /**
-   * OpenCode populates its provider/model catalog asynchronously after serve
-   * starts; selecting a model before it appears yields provider.no-route.
-   * Wait (bounded) for the requested or default model before prompting. A
-   * timeout proceeds, since the prompt result remains the source of truth.
+   * OpenCode populates its provider/model catalog asynchronously from plugin
+   * activation. `GET /api/model` only waits for activation through a latch that
+   * is open until the plugin supervisor takes its startup hold, so an early
+   * request can see an empty catalog (opencode v2: packages/core/src/plugin.ts,
+   * packages/server/src/location.ts awaitPlugins). Poll the catalog and nudge
+   * activation with a lightweight plugin-dependent session read in between.
+   * The wait is bounded; a timeout proceeds because the prompt result remains
+   * the source of truth.
    */
-  private async waitForModelCatalog(target: OpenCodeModelInput | undefined): Promise<void> {
+  private async waitForModelCatalog(
+    target: OpenCodeModelInput | undefined,
+    opencodeSessionId: string,
+  ): Promise<void> {
     const raw = target ?? this.config.opencodeDefaultModel;
     if (raw === undefined || this.config.modelCatalogWaitMs <= 0) return;
     const model = parseModelRef(raw);
@@ -1171,6 +1178,12 @@ export class RuntimeAgentService {
         }
       } catch {
         // The catalog endpoint may not be ready yet.
+      }
+      try {
+        // Lightest plugin-dependent request available; the result is unused.
+        await this.deps.adapter.getSession(opencodeSessionId);
+      } catch {
+        // A missing session is handled later by the prompt path.
       }
       if (Date.now() >= deadline) return;
       await delay(250);

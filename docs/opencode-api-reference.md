@@ -63,3 +63,15 @@ OpenCode のソースを調査するときは、リポジトリ外の一時デ�
 モデル解決の例: `packages/core/src/session/runner/model.ts` の `SessionRunnerModel.resolve`
 は、provider/model カタログが非同期に構築される間は選択したモデルを
 `ModelUnavailableError`（`provider.no-route`）にできます。
+
+### カタログ準備のタイミング（調査メモ）
+
+- カタログは plugin supervisor の activation が provider 定義を登録して更新される
+  （`packages/core/src/plugin/supervisor.ts`）。
+- `GET /api/model` などのハンドラは `awaitPlugins`（`Plugin.awaitActivation`）を待つが、
+  この latch は初期状態が open で、activation 開始後にだけ close される
+  （`packages/core/src/plugin.ts`、`packages/server/src/location.ts`）。そのため
+  activation 開始前のリクエストは空の一覧を即座に返し得る。
+- 特定の API 呼び出しが activation を「誘発」するのではなく、起動時の activation と
+  リクエストの race である。runtime-agent は catalog を poll しつつ、軽量な
+  session 取得で plugin 依存の処理を挟んで待つ（`OPENCODE_MODEL_CATALOG_WAIT_MS`）。
