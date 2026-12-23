@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer as createNetServer, type AddressInfo } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -55,7 +55,6 @@ interface RunOptions {
   readonly opencodeLog: string | null;
   readonly opencodeLogLevel: string | null;
   readonly printOpencodeLogs: boolean;
-  readonly importAuth: string | null;
   readonly waitMs: number;
   readonly prompt: string;
 }
@@ -67,7 +66,6 @@ function parseArgs(argv: readonly string[]): RunOptions {
   let opencodeLog: string | null = null;
   let opencodeLogLevel: string | null = null;
   let printOpencodeLogs = false;
-  let importAuth: string | null = null;
   let waitMs = 120_000;
   let prompt = 'Reply with the single word OK.';
   for (let index = 0; index < argv.length; index += 1) {
@@ -96,8 +94,6 @@ function parseArgs(argv: readonly string[]): RunOptions {
       opencodeLogLevel = value();
     } else if (arg === '--opencode-print-logs') {
       printOpencodeLogs = true;
-    } else if (arg === '--opencode-import-auth') {
-      importAuth = value();
     } else if (arg === '--wait-ms') {
       waitMs = Number(value());
       if (!Number.isInteger(waitMs) || waitMs < 1_000) {
@@ -107,7 +103,7 @@ function parseArgs(argv: readonly string[]): RunOptions {
       prompt = value();
     } else if (arg === '--help' || arg === '-h') {
       process.stdout.write(
-        'Usage: dev-turn-e2e [--opencode mock|real] [--model provider/model] [--opencode-auth auto|cli|key] [--opencode-log <file>] [--opencode-log-level <level>] [--opencode-print-logs] [--opencode-import-auth <file>] [--wait-ms <ms>] [--prompt <text>]\n',
+        'Usage: dev-turn-e2e [--opencode mock|real] [--model provider/model] [--opencode-auth auto|cli|key] [--opencode-log <file>] [--opencode-log-level <level>] [--opencode-print-logs] [--wait-ms <ms>] [--prompt <text>]\n',
       );
       process.exit(0);
     } else {
@@ -121,7 +117,6 @@ function parseArgs(argv: readonly string[]): RunOptions {
     opencodeLog,
     opencodeLogLevel,
     printOpencodeLogs,
-    importAuth,
     waitMs,
     prompt,
   };
@@ -203,41 +198,64 @@ async function detectOpencodeVersion(): Promise<string> {
   });
 }
 
-async function importAuthCredentials(file: string, env: Record<string, string>): Promise<void> {
-  process.stdout.write(
-    `importing OpenCode credentials from ${file} into the temporary Drive DB (values are never printed)\n`,
-  );
-  await new Promise<void>((resolveImport, rejectImport) => {
-    // --standalone runs a private server that honors OPENCODE_DB from env, so
-    // the credentials land in the same temporary database the agent will use.
-    const child = spawn('opencode', ['auth', 'import', file, '--standalone'], {
-      env: { ...process.env, ...env },
-      stdio: ['ignore', 'ignore', 'pipe'],
-    });
+interface OpencodeCliResult {
+  readonly code: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+function runOpencode(args: readonly string[], env: NodeJS.ProcessEnv): Promise<OpencodeCliResult> {
+  return new Promise((resolveRun, rejectRun) => {
+    const child = spawn('opencode', [...args], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
     let stderr = '';
+    child.stdout.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString('utf8');
+    });
     child.stderr.on('data', (chunk: Buffer) => {
       stderr += chunk.toString('utf8');
     });
-    child.once('error', rejectImport);
-    child.once('exit', (code) => {
-      if (code === 0) {
-        resolveImport();
-        return;
-      }
-      rejectImport(
-        new Error(
-          `opencode auth import failed (exit ${String(code)}): ${stderr.trim().slice(0, 200)}`,
-        ),
-      );
-    });
+    child.once('error', rejectRun);
+    child.once('exit', (code) => resolveRun({ code, stdout, stderr }));
   });
+}
+
+/**
+ * Copies the local auth store into the temporary Drive database:
+ * `auth export` -> private temp file -> `auth import --standalone` (honors
+ * OPENCODE_DB) -> delete the temp file. Credential values are never printed.
+ */
+async function importLocalAuthCredentials(env: Record<string, string>): Promise<void> {
+  const dir = await mkdtemp(join(tmpdir(), 'opencode-auth-'));
+  const file = join(dir, 'auth-export.json');
+  try {
+    const exported = await runOpencode(['auth', 'export'], process.env);
+    if (exported.code !== 0) {
+      throw new Error(
+        `opencode auth export failed (exit ${String(exported.code)}): ${exported.stderr.trim().slice(0, 200)}`,
+      );
+    }
+    // The export contains secrets: private temp file only, removed in finally.
+    await writeFile(file, exported.stdout, { mode: 0o600 });
+    process.stdout.write(
+      'importing local OpenCode credentials into the temporary Drive DB (values are never printed)\n',
+    );
+    const imported = await runOpencode(['auth', 'import', file, '--standalone'], {
+      ...process.env,
+      ...env,
+    });
+    if (imported.code !== 0) {
+      throw new Error(
+        `opencode auth import failed (exit ${String(imported.code)}): ${imported.stderr.trim().slice(0, 200)}`,
+      );
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 }
 
 async function main(): Promise<number> {
   const options = parseArgs(process.argv.slice(2));
-  if (options.importAuth !== null && options.opencode !== 'real') {
-    throw new Error('--opencode-import-auth requires --opencode real');
-  }
   // Same env source as the dev server: .env.local/.env from cwd or workspace root.
   loadEnvFiles(process.cwd());
   const databaseUrl = process.env.DATABASE_URL;
@@ -479,8 +497,11 @@ async function main(): Promise<number> {
         spawner,
         killTimeoutMs: 5_000,
       });
-      if (options.importAuth !== null) {
-        await importAuthCredentials(resolve(options.importAuth), serveEnv);
+      if (!injectKey) {
+        // cli auth: copy the local auth store into the temporary Drive DB so
+        // the serve process sees the same credentials without touching the
+        // real database.
+        await importLocalAuthCredentials(serveEnv);
       }
     }
     if (opencodeProcess === null) {

@@ -186,17 +186,12 @@ DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres' pnpm dev:
 
 # 3b. 実 OpenCode CLI での Turn 疎通（実推論・課金・利用上限あり）
 #    ローカルの opencode 設定 / 認証を HOME 経由で使い、DB だけ一時 Drive に隔離する
+#    --opencode-auth cli ではローカル auth ストアを一時 DB へ自動 import する
+#    （export は一時ファイルに書き、import 後に即削除。値は表示しない）
 #    --opencode-print-logs で opencode serve のログを画面へ流す（--opencode-log <file> で保存も可）
 DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres' \
   pnpm exec tsx scripts/dev-turn-e2e.ts --opencode real --model <provider>/<model> \
   --opencode-auth cli --opencode-print-logs
-
-# 3c. credential だけを一時 DB へ import する場合
-#     （export は secret。リポジトリに置かず、検証後に削除する）
-opencode auth export > /path/outside/repo/auth-export.json
-DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres' \
-  pnpm exec tsx scripts/dev-turn-e2e.ts --opencode real --model <provider>/<model> \
-  --opencode-auth cli --opencode-import-auth /path/outside/repo/auth-export.json
 ```
 
 実 OpenCode モードの前提:
