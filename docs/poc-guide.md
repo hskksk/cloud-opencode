@@ -201,6 +201,7 @@ DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres' \
 - ローカル設定の MCP サーバー / plugin も読み込まれるため、起動が遅くなったり認証エラーが出たりします。検証用の最小設定を使うのがおすすめです。
 - 認証・設定は実 HOME から読み、OpenCode DB は一時 Drive 内に作られます（終了時に削除）。
 - `--opencode-print-logs` は `opencode serve` のログ（既定 debug）を画面へ流します。`--opencode-log <file>` と併用するとファイルにも保存します。ログには prompt や provider の詳細が含まれ得るため共有しないでください。
+- `--opencode-print-events` は runtime-agent が `/api/event` から受信した OpenCode イベント（`session.inbox.*` / `session.execution.*` など）を画面へ流します。OpenCode のサーバーログには session イベントが出ないため、Turn のイベント列を確認するときはこちらを使います。
 - ローカル OpenCode が固定版と異なる場合（例: 2.4.3）、Turn が `Model unavailable`（`provider.no-route`）で失敗することがあります。これは OpenCode 側のモデル解決の問題で、リポジトリの対応版は 2.6.7 です。`pnpm opencode:demo` で同じモデルの切り分けができます。
 - **credential の入り口は provider ごとに違います**（OpenCode v2 のソースで確認）:
   - `opencode/*` モデル: `OPENCODE_API_KEY` env（または `opencode auth login opencode`）。キーがないと有料モデルが無効化され、無料モデルだけが残ります。

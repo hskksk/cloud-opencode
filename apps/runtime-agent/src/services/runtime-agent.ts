@@ -98,6 +98,8 @@ export interface RuntimeAgentDeps {
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly sessionPermissions?: readonly OpenCodePermissionRule[];
   readonly onFinalize?: () => void | Promise<void>;
+  /** Optional observer for raw OpenCode events (debugging / local tooling). */
+  readonly onOpencodeEvent?: (event: OpenCodeV2Event) => void;
 }
 
 export interface AgentStatus {
@@ -1753,6 +1755,13 @@ export class RuntimeAgentService {
     await this.bootstrapGate;
     if (rawEvent.type === 'server.connected') {
       return;
+    }
+    if (this.deps.onOpencodeEvent !== undefined) {
+      try {
+        this.deps.onOpencodeEvent(rawEvent);
+      } catch {
+        // Observer errors must never break event ingestion.
+      }
     }
     const normalized = normalizeOpencodeEvent(rawEvent);
     if (normalized === null) {

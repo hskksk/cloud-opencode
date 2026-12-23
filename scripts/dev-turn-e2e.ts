@@ -55,6 +55,7 @@ interface RunOptions {
   readonly opencodeLog: string | null;
   readonly opencodeLogLevel: string | null;
   readonly printOpencodeLogs: boolean;
+  readonly printOpencodeEvents: boolean;
   readonly waitMs: number;
   readonly prompt: string;
 }
@@ -66,6 +67,7 @@ function parseArgs(argv: readonly string[]): RunOptions {
   let opencodeLog: string | null = null;
   let opencodeLogLevel: string | null = null;
   let printOpencodeLogs = false;
+  let printOpencodeEvents = false;
   let waitMs = 120_000;
   let prompt = 'Reply with the single word OK.';
   for (let index = 0; index < argv.length; index += 1) {
@@ -94,6 +96,8 @@ function parseArgs(argv: readonly string[]): RunOptions {
       opencodeLogLevel = value();
     } else if (arg === '--opencode-print-logs') {
       printOpencodeLogs = true;
+    } else if (arg === '--opencode-print-events') {
+      printOpencodeEvents = true;
     } else if (arg === '--wait-ms') {
       waitMs = Number(value());
       if (!Number.isInteger(waitMs) || waitMs < 1_000) {
@@ -103,7 +107,7 @@ function parseArgs(argv: readonly string[]): RunOptions {
       prompt = value();
     } else if (arg === '--help' || arg === '-h') {
       process.stdout.write(
-        'Usage: dev-turn-e2e [--opencode mock|real] [--model provider/model] [--opencode-auth auto|cli|key] [--opencode-log <file>] [--opencode-log-level <level>] [--opencode-print-logs] [--wait-ms <ms>] [--prompt <text>]\n',
+        'Usage: dev-turn-e2e [--opencode mock|real] [--model provider/model] [--opencode-auth auto|cli|key] [--opencode-log <file>] [--opencode-log-level <level>] [--opencode-print-logs] [--opencode-print-events] [--wait-ms <ms>] [--prompt <text>]\n',
       );
       process.exit(0);
     } else {
@@ -117,9 +121,30 @@ function parseArgs(argv: readonly string[]): RunOptions {
     opencodeLog,
     opencodeLogLevel,
     printOpencodeLogs,
+    printOpencodeEvents,
     waitMs,
     prompt,
   };
+}
+
+function formatOpencodeEvent(event: { type: string; data?: unknown }): string {
+  const parts: string[] = [];
+  const record =
+    typeof event.data === 'object' && event.data !== null
+      ? (event.data as Record<string, unknown>)
+      : null;
+  if (record !== null) {
+    for (const key of ['sessionID', 'inboxID', 'assistantMessageID', 'reason'] as const) {
+      if (typeof record[key] === 'string') parts.push(`${key}=${String(record[key])}`);
+    }
+    if (typeof record.delta === 'string') {
+      parts.push(`delta=${JSON.stringify(record.delta.slice(0, 120))}`);
+    }
+    if (record.error !== undefined) {
+      parts.push(`error=${JSON.stringify(record.error).slice(0, 240)}`);
+    }
+  }
+  return `opencode event: ${event.type}${parts.length === 0 ? '' : ` ${parts.join(' ')}`}\n`;
 }
 
 function fail(message: string): never {
@@ -529,6 +554,13 @@ async function main(): Promise<number> {
       adapter,
       opencodeProcess,
       controlPlane,
+      ...(options.printOpencodeEvents
+        ? {
+            onOpencodeEvent: (event) => {
+              process.stdout.write(formatOpencodeEvent(event));
+            },
+          }
+        : {}),
     });
     const agentApp = createInternalApp(agent, runtimeToken);
     agentServer = serve({
