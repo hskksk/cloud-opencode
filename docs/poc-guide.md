@@ -200,7 +200,11 @@ DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres' \
 - 認証・設定は実 HOME から読み、OpenCode DB は一時 Drive 内に作られます（終了時に削除）。
 - `--opencode-print-logs` は `opencode serve` のログ（既定 debug）を画面へ流します。`--opencode-log <file>` と併用するとファイルにも保存します。ログには prompt や provider の詳細が含まれ得るため共有しないでください。
 - ローカル OpenCode が固定版と異なる場合（例: 2.4.3）、Turn が `Model unavailable`（`provider.no-route`）で失敗することがあります。これは OpenCode 側のモデル解決の問題で、リポジトリの対応版は 2.6.7 です。`pnpm opencode:demo` で同じモデルの切り分けができます。
-- **`OPENCODE_GO_API_KEY`** は、本番では Control Plane 側の egress brokering 用設定です（Sandbox の OpenCode には渡りません）。ローカルの `dev-turn-e2e --opencode real` では、この値が環境にあれば Sandbox の firewall 注入を模して OpenCode プロセスへ渡します。無い場合は OpenCode CLI の認証ストアを使います。どちらもキーは表示されません。
+- **credential の入り口は provider ごとに違います**（OpenCode v2 のソースで確認）:
+  - `opencode/*` モデル: `OPENCODE_API_KEY` env（または `opencode auth login opencode`）。キーがないと有料モデルが無効化され、無料モデルだけが残ります。
+  - `opencode-go/*` モデル: `opencode-go` integration の credential として auth ストアに保存する（`opencode auth login opencode-go`）。`OPENCODE_GO_API_KEY` env は OpenCode には読まれません。
+  - その他の provider: `opencode auth login` か各 provider の env キー。
+- 本番の Control Plane では `OPENCODE_GO_API_KEY` / `GITHUB_TOKEN` を egress brokering 元として使い、Sandbox の OpenCode には渡しません。
 
 # 4. PoC-4 の集計（実測値を用意できた場合）
 pnpm poc:verify --dry-run --stage poc4 --measurements ./poc4-measurements.json \

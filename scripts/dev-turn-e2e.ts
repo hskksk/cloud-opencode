@@ -347,7 +347,11 @@ async function main(): Promise<number> {
       // inside the temporary Drive. Without a key we fall back to the
       // operator's CLI auth (which differs from the sandbox design).
       const injectableKeys: Record<string, string> = {};
-      for (const name of ['OPENCODE_API_KEY', 'OPENCODE_GO_API_KEY']) {
+      // OpenCode reads OPENCODE_API_KEY for the `opencode` provider (v2 source:
+      // packages/core/src/plugin/provider/opencode.ts). OPENCODE_GO_API_KEY is
+      // not read by OpenCode; OpenCode Go is an integration credential stored
+      // through `opencode auth login opencode-go`, so it cannot be injected here.
+      for (const name of ['OPENCODE_API_KEY']) {
         const value = process.env[name]?.trim();
         if (value !== undefined && value.length > 0) injectableKeys[name] = value;
       }

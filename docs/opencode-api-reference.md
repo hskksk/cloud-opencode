@@ -60,6 +60,24 @@ OpenCode のソースを調査するときは、リポジトリ外の一時デ�
 （リポジトリに vendor しない）。例:
 `/private/var/folders/.../T/opencode/research/opencode-v2`。
 
+## 5. Credential の参照元（v2 ソースで確認）
+
+| 対象 | 正しい入り口 | 根拠 |
+| --- | --- | --- |
+| `opencode/*` provider | `OPENCODE_API_KEY` env、`opencode auth login opencode`、または provider 設定の `apiKey` | `packages/core/src/plugin/provider/opencode.ts` |
+| `opencode-go/*` provider | `opencode-go` integration の key を auth ストアへ（`opencode auth login opencode-go`） | `packages/cli/src/commands/handlers/auth/` |
+| その他の provider | `opencode auth login` か各 provider の env 名（例 `GOOGLE_VERTEX_API_KEY`） | `packages/core/src/plugin/provider/*.ts` |
+
+- `OPENCODE_GO_API_KEY` という env は OpenCode v2 には存在しません（grep で 0 件）。
+  このリポジトリの Control Plane 設定名とは別物です。
+- `opencode` provider はキーがない場合、`cost.input > 0` のモデルを無効化し、無料モデルだけを残します
+  （無料枠の上限エラーの原因）。
+- `opencode auth login` は integration 一覧の前に `model.default` を呼び、モデル endpoint を
+  plugin 初期化の readiness boundary として使っています
+  （`packages/cli/src/commands/handlers/auth/shared.ts`）。
+
+## 6. ローカル調査の結果
+
 モデル解決の例: `packages/core/src/session/runner/model.ts` の `SessionRunnerModel.resolve`
 は、provider/model カタログが非同期に構築される間は選択したモデルを
 `ModelUnavailableError`（`provider.no-route`）にできます。
