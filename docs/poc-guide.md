@@ -3,7 +3,7 @@
 本書は `scripts/verify-poc.ts` と `scripts/poc-cli.ts` を使って、`docs/design/operations.md` §21 の PoC-1〜PoC-4 と §23 の残リスクを再現可能に検証するための手順書です。
 
 - 検証 CLI: `pnpm poc:verify ...`（`scripts/verify-poc.ts`）
-- 運用 CLI: `pnpm poc ...`（`scripts/poc-cli.ts`。key 管理 / DB 調査 / cleanup）
+- 運用 CLI: `pnpm poc ...`（`scripts/poc-cli.ts`。health / preflight / key 管理 / DB 調査 / cleanup）
 - 既定モード: **dry-run / preflight**（ネットワーク接続なし）
 - 実接続: `--execute` を明示した場合のみ。**本番環境では絶対に実行しないでください。**
 - Node.js 24 系（リポジトリの `engines` は `>=24 <25`）
@@ -216,6 +216,7 @@ DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres' \
   2. `--opencode real` で実行する（ローカル auth ストアを一時 DB へ自動 import します）
 - **Sandbox 側**: 実トークンは置かず、Vercel の egress firewall が対象 domain / path の `Authorization` header に注入します。provider の有効化に非空キーが必要な場合は非秘密の placeholder を使い、成立するかを PoC-1 で確認します（設計 §13.2）。
 
+```bash
 # 4. PoC-4 の集計（実測値を用意できた場合）
 pnpm poc:verify --dry-run --stage poc4 --measurements ./poc4-measurements.json \
   --json --out poc4-report.json
@@ -242,26 +243,35 @@ pnpm poc cleanup --session ses_... --purge-rows
 
 検証専用の Vercel プロジェクト / Supabase プロジェクト / OpenCode Go / GitHub テスト repo を使います。**本番プロジェクト・本番データ・本番キーを共有しないでください。**
 
+> **Vercel に何をデプロイするか（結論）**
+> PoC（B.3 の `pnpm poc:verify` / `pnpm poc` による検証）で必要なのは **Control Plane（`apps/control-plane`）だけ**です。PoC CLI は Control Plane の公開 API に直接接続するため、Console は不要です。
+> Console（`apps/console`）はブラウザ UI で動作を確認したい場合にだけ、Control Plane とは別の Vercel プロジェクトとして追加します（任意。B.4.3）。詳細な設定は B.4 を参照してください。
+
 ## B.1 環境構築手順
 
 1. **Supabase（検証専用プロジェクト）**
-   - プロジェクトを作成し、`DIRECT_DATABASE_URL`（direct / session 接続）を取得する。
-   - migration を適用する。
+   - プロジェクトを作成し、`DIRECT_DATABASE_URL`（direct / session 接続）を取得して export する。
+   - migration を適用する。`supabase/migrations/` の migration は Supabase CLI で remote にも適用できる（適用履歴は `supabase_migrations.schema_migrations` に記録される）。
 
      ```bash
-     for file in $(ls supabase/migrations/*.sql | sort); do
-       psql "$DIRECT_DATABASE_URL" -v ON_ERROR_STOP=1 -f "$file"
-     done
+     export DIRECT_DATABASE_URL='postgresql://...'   # direct / session 接続（Pooler 不可）
+
+     # 先に適用対象を確認してから適用する
+     supabase db push --db-url "$DIRECT_DATABASE_URL" --dry-run
+     supabase db push --db-url "$DIRECT_DATABASE_URL"
      ```
 
-   - security advisor が 0 件であることを確認する（`supabase db advisors --linked --type security`）。
+     `supabase link --project-ref <ref>` 済みなら `supabase db push --linked` でもよい（Supabase CLI の version によっては `--linked` の代わりに `--remote`。リポジトリの固定版は 2.122.0）。`--db-url` を使う場合、パスワードの特殊文字は URL エンコードする。
+     既存プロジェクトへ `psql` で適用済みの場合は migration history が空なので、そのまま `db push` すると再適用を試みる。検証用の新規プロジェクトで実行するか、`supabase migration repair` で適用済み version を記録してから使う。
+   - security advisor が 0 件であることを確認する（`supabase db advisors --db-url "$DIRECT_DATABASE_URL" --type security`）。
    - `supabase/config.toml` の `[api].schemas` に `control` を追加しない。
 
-2. **Vercel（検証専用プロジェクト）**
-   - プロジェクトを作成し、リポジトリを link する（`vercel link`）。
-   - B.2 の環境変数を設定する。
+2. **Vercel（検証専用プロジェクト。PoC 必須なのは Control Plane のみ）**
+   - Control Plane 用の Vercel プロジェクトを作成し、リポジトリを link する（`vercel link`）。Root Directory は `apps/control-plane`、Framework Preset は Other（Node Functions）、Node.js Version は 24.x（B.4.2）。
+   - `apps/console` は PoC では不要。Console の UI も確認する場合だけ、別プロジェクトとして追加する（B.4.3）。
+   - B.2 の環境変数を設定する（`vercel env add <NAME> production`）。
    - デプロイする（`vercel deploy` / PR 経由の preview）。
-   - `vercel.json` の cron / queue 設定が反映されていることを確認する。
+   - `apps/control-plane/vercel.json` の cron / queue 設定が反映されていることを確認する。
 
 3. **OpenCode Go / GitHub**
    - OpenCode Go の検証用 API キーを用意する。
@@ -271,9 +281,12 @@ pnpm poc cleanup --session ses_... --purge-rows
 4. **Control Plane の疎通確認**
 
    ```bash
-   curl -sS https://<your-vercel-url>/v1/health
-   # {"status":"ok"}
+   export CONTROL_PLANE_URL='https://<your-vercel-url>'
+   pnpm poc health --allow-remote
+   # => ok: HTTP 200, status=ok
    ```
+
+   API キー発行前でも `health` は実行できます。API キー発行後の総合確認は B.2.4 の `pnpm poc preflight --allow-remote` を使います。
 
 ## B.2 環境変数・secret 設定手順
 
@@ -306,15 +319,17 @@ secret は Vercel の Environment Variables（必要なら Sensitive）に入れ
 ```bash
 export CONTROL_PLANE_URL='https://<your-vercel-url>'
 export POC_API_KEY='co_...'          # B.2.3 で発行
+export DIRECT_DATABASE_URL='postgresql://...'  # direct / session 接続（Pooler 不可）
+export API_KEY_PEPPER='...'          # Vercel に設定したのと同じ値（B.2.3 で使用）
 export OPENCODE_GO_API_KEY='...'     # 存在チェック用（CLI は値を使わない）
 export GITHUB_TOKEN='...'            # 存在チェック用
 ```
 
-`--api-key` より `POC_API_KEY`、`--base-url` より `CONTROL_PLANE_URL` を推奨します（プロセス一覧や履歴に残りにくい）。
+`--api-key` より `POC_API_KEY`、`--base-url` より `CONTROL_PLANE_URL` を推奨します（プロセス一覧や履歴に残りにくい）。`pnpm poc` は `.env.local` / `.env` も読み込みます（`pnpm poc:verify` は読みません）。
 
 ### B.2.3 API キーの発行
 
-検証用 Supabase の **direct 接続** と、Vercel に設定したのと同じ `API_KEY_PEPPER` を使います。
+検証用 Supabase の **direct 接続** と、Vercel に設定したのと同じ `API_KEY_PEPPER` を使います（B.2.2 で export 済みならそのまま実行できます）。
 
 ```bash
 export DIRECT_DATABASE_URL='postgresql://...'
@@ -325,6 +340,7 @@ pnpm poc key create --owner owner_poc_verify --name "PoC Verify Owner" --json
 
 - 出力の `apiKey` は secret manager に保存し、`POC_API_KEY` として export する。
 - 有効期限を短くする場合は `--expires-at 2027-01-01T00:00:00Z` を付ける。
+- `pnpm poc key list --owner owner_poc_verify` で `keyId` / prefix / 有効期限 / revoke 状態を確認できる。
 - 検証後は `pnpm poc key revoke --key-id <keyId>` で revoke する。
 
 ### B.2.4 環境確認
@@ -333,7 +349,7 @@ pnpm poc key create --owner owner_poc_verify --name "PoC Verify Owner" --json
 pnpm poc preflight --allow-remote
 ```
 
-必須 env、Control Plane health、`control` schema の存在を確認します（secret の値は表示されません）。
+必須 env、optional な Vercel / Supabase / OpenCode 設定 env の有無、Control Plane health、`control` schema の存在を確認します（secret の値は表示されません）。remote へは `--allow-remote` を付けた場合だけ接続します。スキーマ不足時は B.1 の `supabase db push` で migration を適用してから再実行してください。
 
 ## B.3 PoC 検証手順
 
@@ -355,31 +371,45 @@ pnpm poc:verify --execute --allow-remote --stage all \
   --json --out poc-live-turn.json
 
 # 4. 手動項目の証跡を集める（C.1 の表）
+pnpm poc db sessions --owner owner_poc_verify
 pnpm poc db check --session ses_...
 
 # 5. PoC-4 計測（C.2 の JSON を用意して集計）
 pnpm poc:verify --dry-run --stage poc4 --measurements ./poc4-measurements.json \
   --json --out poc4-report.json
 
-# 6. cleanup
-pnpm poc cleanup --session ses_... --key-id key_...
+# 6. cleanup（remote の Control Plane には --allow-remote を付ける）
+pnpm poc cleanup --allow-remote --session ses_... --key-id key_...
 # API の DELETE が 404 / 401 でも DB 行が残る場合は --purge-rows を付ける
 # （API キーの owner が異なる / Session が既に消えているケース）
-pnpm poc cleanup --session ses_... --purge-rows
+pnpm poc cleanup --allow-remote --session ses_... --purge-rows
 ```
 
 `--create-test-session` を付けない場合、Session 依存の自動チェックは skip になります。`--keep-resources` を付けると CLI は Session を削除しません（手動 cleanup 対象としてレポートに残ります）。
 
-## B.4 Vercel デプロイ設定（Control Plane + Console）
+## B.4 Vercel デプロイ設定（PoC は Control Plane のみ / Console は任意）
 
-Console と Control Plane は**別々の Vercel プロジェクト**にデプロイします。1 プロジェクトに同居させると、ビルド設定・cron / Queue・Function 構成が衝突します。
+PoC で必須なのは **Control Plane プロジェクト（`apps/control-plane`）1 つだけ**です。Console はブラウザ UI で確認したい場合に追加する任意のプロジェクトで、PoC の CLI 検証には不要です。
+
+Console もデプロイする場合は、Console と Control Plane を**別々の Vercel プロジェクト**にデプロイします。1 プロジェクトに同居させると、ビルド設定・cron / Queue・Function 構成が衝突します。
 
 ### B.4.1 プロジェクト構成
 
-| プロジェクト | Root Directory | Framework | 役割 |
-| --- | --- | --- | --- |
-| Control Plane | `apps/control-plane` | Other（Node Functions） | 公開 API、Queue consumer、outbox dispatch、Reaper cron |
-| Console | `apps/console` | Next.js | ブラウザ UI。Control Plane API をサーバー側で中継 |
+| プロジェクト | Root Directory | Framework | 役割 | PoC での要否 |
+| --- | --- | --- | --- | --- |
+| Control Plane | `apps/control-plane` | Other（Node Functions） | 公開 API、Queue consumer、outbox dispatch、Reaper cron | **必須** |
+| Console | `apps/console` | Next.js | ブラウザ UI。Control Plane API をサーバー側で中継 | 任意（UI 確認時のみ） |
+
+Vercel の **Build & Development Settings** は次の値にします（コマンドは Root Directory が `apps/...` の状態で実行される前提）。
+
+| 設定 | Control Plane | Console |
+| --- | --- | --- |
+| Framework Preset | `Other` | `Next.js` |
+| Root Directory | `apps/control-plane` | `apps/console` |
+| Install Command | 空欄（自動検出。明示するなら `pnpm install --filter @cloud-opencode/control-plane...`） | 空欄（自動検出。明示するなら `pnpm install --filter @cloud-opencode/console...`） |
+| Build Command | 空欄（ビルド手順なし。`api/` の Functions は Vercel がビルドする。`Override` して空にするか、未設定のままにする） | `pnpm build`（`next build --webpack` を実行。`--webpack` 付きの package script を使うため既定の `next build` に任せない） |
+| Output Directory | 空欄（既定。`public` はないので `.`。`dist` はローカルの `tsc` 出力なので指定しない） | 空欄（Next.js の既定 `.next`） |
+| Development Command | `pnpm dev`（`tsx src/dev-server.ts`） | `pnpm dev`（`next dev --webpack`） |
 
 両プロジェクト共通:
 
@@ -389,18 +419,19 @@ Console と Control Plane は**別々の Vercel プロジェクト**にデプロ
 - 環境変数を変更したら必ず Redeploy する。
 - `NEXT_PUBLIC_*` には secret を置かない（ブラウザに露出する）。
 
-### B.4.2 Control Plane プロジェクト
+### B.4.2 Control Plane プロジェクト（PoC 必須）
 
-- `apps/control-plane/vercel.json` の `functions.experimentalTriggers`（Queue `control-operations`）と `crons`（`/api/outbox/dispatch`・`/api/cron/reaper` を毎分）は、**このプロジェクトだけ**に適用される。Console プロジェクトには置かない。
-- 毎分 cron と Queue / Sandbox はプラン要件がある（Hobby の cron 制限、Sandbox は有料）。検証用プランで確認する。
+- Framework Preset は `Other`。Build Command は空欄（ビルド不要）、Output Directory は既定のまま、Install Command は空欄（自動検出）にする。`Development Command` は `pnpm dev`（`vercel dev` では使われるが、cron / Queue / Sandbox はエミュレートされない）。
+- `apps/control-plane/vercel.json` の `functions.experimentalTriggers`（Queue `control-operations`）と `crons`（`/api/outbox/dispatch`・`/api/cron/reaper` を日次 `0 0 * * *`）は、**このプロジェクトだけ**に適用される。Console プロジェクトには置かない。
+- Vercel Hobby は cron が 1 日 1 回までのため、PoC の検証環境では cron を日次にしている。その結果、outbox 再送と Reaper の自動回復は 1 日 1 回まで遅延する（依存する検証は C.1 で Pending 扱い）。Pro プランで検証する場合は `vercel.json` の schedule を `* * * * *` に戻す。Queue / Sandbox もプラン要件がある（Sandbox は有料）。検証用プランで確認する。
 - Function の region は Sandbox の region（既定 `hnd1`）と近づける。Console も同じ region が望ましい。
 - Vercel Sandbox / Drive / Snapshot / Queue を使うのは Control Plane だけ。OIDC token は Vercel 上で自動付与される。
 - `SUPABASE_SECRET_KEY`・`API_KEY_PEPPER`・`RUNTIME_TOKEN_SECRET`・`OPENCODE_GO_API_KEY`・`GITHUB_TOKEN` は**このプロジェクトだけ**に設定する。Console には渡さない。
 - `DATABASE_URL` は Supabase の Transaction Pooler、`DIRECT_DATABASE_URL` は migration / 運用 CLI 用の direct 接続（Function では通常不要）。Pooler 利用時も `packages/db` が `prepare: false` で接続する。
 
-### B.4.3 Console プロジェクト
+### B.4.3 Console プロジェクト（任意・UI 確認時のみ）
 
-- Framework Preset は Next.js。`apps/console/README.md` の Vercel 設定も参照する。
+- Framework Preset は Next.js。Root Directory は `apps/console`。Build Command は `pnpm build`（`next build --webpack`）、Output Directory は空欄（`.next`）、Install Command は空欄（自動検出）、Development Command は `pnpm dev`（`next dev --webpack`）にする。`apps/console/README.md` の Vercel 設定も参照する。
 - 環境変数:
 
   | 変数 | 内容 |
@@ -420,11 +451,12 @@ Console と Control Plane は**別々の Vercel プロジェクト**にデプロ
 ### B.4.4 デプロイ順
 
 1. Supabase プロジェクトへ migration を適用（B.1）。
-2. Control Plane プロジェクトの環境変数を設定してデプロイし、`GET /v1/health` を確認。
-3. 検証用 API キーを発行し、Console 用の owner / キーも用意する（`pnpm poc key create`）。
-4. Console プロジェクトに `CONSOLE_CONTROL_PLANE_URL` と `CONSOLE_CONTROL_PLANE_API_KEY` を設定してデプロイ。
-5. GitHub OAuth App の callback URL を確定 URL に設定し、Console にログインして health / sessions を確認。
-6. PoC 実行後は B.3 の検証、`pnpm poc cleanup`、Vercel 管理画面での Sandbox / Snapshot / Drive 残存確認を行う。
+2. Control Plane プロジェクトの環境変数を設定してデプロイし、`GET /v1/health` を確認（B.2.4 の `pnpm poc preflight --allow-remote` でも確認可）。
+3. 検証用 API キーを発行する（B.2.3）。**ここまでで PoC（B.3 の検証）を実行できます。** Console を使わない場合は 4〜6 を飛ばして 7 へ進んでください。
+4. （Console を出す場合のみ）Console 用の owner / キーも用意する（`pnpm poc key create`）。
+5. （Console を出す場合のみ）Console プロジェクトに `CONSOLE_CONTROL_PLANE_URL` と `CONSOLE_CONTROL_PLANE_API_KEY` を設定してデプロイ。
+6. （Console を出す場合のみ）GitHub OAuth App の callback URL を確定 URL に設定し、Console にログインして health / sessions を確認。
+7. PoC 実行後は B.3 の検証、`pnpm poc cleanup`、Vercel 管理画面での Sandbox / Snapshot / Drive 残存確認を行う。
 
 `vercel dev` は Functions をローカルでエミュレートするが、cron・Queue・Sandbox / Drive はエミュレートしない。それらを含む検証はデプロイした検証環境で行う。
 
@@ -435,6 +467,9 @@ Console と Control Plane は**別々の Vercel プロジェクト**にデプロ
 ## C.1 PoC 別の確認項目・合格基準
 
 表の「自動」は `--execute` で CLI が HTTP/SSE により自動判定するもの、「ファイル」は `--measurements` の内容で判定するもの、「手動」は CLI が判定せず `manual` として残すものです。手動項目は証跡（ログ・スクリーンショット・コマンド出力の要約）を結果記録へ添付し、CLI の pass と混同しないでください。
+
+> **Hobby 日次 cron での Pending 項目**
+> 検証環境の Vercel は Hobby のため、`apps/control-plane/vercel.json` の cron を日次（`0 0 * * *`）にしている。outbox 再送（`/api/outbox/dispatch`・Reaper の stale outbox 再投入）と Reaper の毎分自動回復に依存する PoC-2 / PoC-3 の項目は未実施（**Pending**）として記録する。Pro プランへ上げるか、エンドポイントを手動実行して検証した場合は Pending を解除する。
 
 ### C.1.1 共通（全 PoC の前提）
 
@@ -478,12 +513,14 @@ Console と Control Plane は**別々の Vercel プロジェクト**にデプロ
 | `poc2.stream-continue` | 自動（観測時のみ） | `stream.continue` が SSE id なし、有効な `afterSeq`、単調非減少、かつ `afterSeq` が最後に配信した journal seq と一致する。観測できない場合は skip（偽の pass にしない）。 |
 | `poc2.journal-ttl-410` | 手動 | `JOURNAL_TTL_HOURS` を短くした検証環境または TTL 経過後、期限切れ journal が 410 `JOURNAL_EXPIRED` になる。 |
 | `poc2.agent-restart-reconnect` | 手動 | Turn 中に runtime-agent を再起動（または spool 再接続を強制）し、`Last-Event-ID` で再接続後に公開 seq の重複・欠番がなく終端が 1 回だけになる。 |
-| `poc2.function-interruption` | 手動 | Function を中断させても、同じ Turn が Runtime 側で継続し、単一の終端に収束する。 |
+| `poc2.function-interruption` | 手動（**Pending**: Hobby 日次 cron のため未実施） | Function を中断させても、同じ Turn が Runtime 側で継続し、単一の終端に収束する。outbox 再送 / Reaper の lease 回復に依存する。 |
 | `poc2.event-overflow-resync` | 手動 | `/api/event` の overflow、spool 再送、durable log 再同期、検出時の `journal_sync_failed` を実証する（§23 #5）。 |
 | `poc2.journal-cost-index` | 手動 | 全 event 保存の DB 書き込み量・index サイズ・料金を計測し、batch / delta coalescing / partition の必要性を判断する（§23 #7）。 |
 | `poc2.realtime-fallback` | 手動 | Realtime 切断時に DB polling が 2 秒以内に補完し、event 欠落がない（§23 #8）。 |
 
 **PoC-2 合格基準（まとめ）**: accepted 直後・delta 途中・終端直前・agent 再起動後の切断で、保持範囲内に重複 seq / 欠番がない。Runtime 停止中も同じ journal を再購読でき、期限切れは必ず 410。Function 中断後も同じ Turn が継続する。CLI の live 再接続は公開 SSE と journal cursor を使う自動検証であり、実際のネットワーク断・agent 再起動・TTL 経過は手動または fault injection で補完してください。
+
+**PoC-2 Pending（Hobby 日次 cron）**: outbox 未 publish / stale outbox の再送（`/api/outbox/dispatch`・Reaper）と、Function 中断後の lease / Turn 回復（`poc2.function-interruption`）は毎分 cron 前提のため未実施（Pending）。Pro プランまたは手動実行で検証する。
 
 ### C.1.4 PoC-3: ライフサイクルと故障試験
 
@@ -493,16 +530,18 @@ Console と Control Plane は**別々の Vercel プロジェクト**にデプロ
 | `poc3.tombstone-cleanup` | 自動（`--create-test-session` 必要） | CLI 作成 Session の DELETE 後、GET が 200 かつ `phase=deleting`（既定。tombstone は `REAPER_TOMBSTONE_RETENTION_MS`（既定 30 日）保持後に Reaper が物理削除）または 404（保持期間経過済み）になる。`deleting` 以外の phase や想定外 status は fail。 |
 | `poc3.abort-complete-race` | 手動 | abort と完了を競合させ、単一終端・重複 event なし・正しい cleanup に収束する。 |
 | `poc3.send-stop-race` | 手動 | 送信と Runtime stop を競合させ、409 `SESSION_BUSY` / `RUNTIME_STOPPING` の挙動と orphan Turn 不在を確認。 |
-| `poc3.delete-start-reaper-race` | 手動 | delete / start / Reaper を競合させ、`deleting` 不変・状態収束・orphan resource 不在を確認。 |
+| `poc3.delete-start-reaper-race` | 手動（**Pending**: Hobby 日次 cron のため未実施） | delete / start / Reaper を競合させ、`deleting` 不変・状態収束・orphan resource 不在を確認。 |
 | `poc3.callback-faults` | 手動 | callback の欠落・重複・遅延を注入し、二重終端・状態巻き戻りがないことを確認。 |
 | `poc3.queue-duplication` | 手動 | Queue 再配信で operation の冪等性が保たれ、状態遷移が一度だけ起きることを確認。 |
-| `poc3.sandbox-crash` | 手動 | Turn 中に Sandbox を kill し、`runtime_crashed` / failed 終端・回復状態・二重 prompt なしを確認。 |
-| `poc3.prompt-result-unknown` | 手動 | prompt 結果不明時に、別 message ID の二重送信をせず、reconciliation が収束することを確認。 |
-| `poc3.operation-unknown-reconcile` | 手動 | provider 副作用後の operation 不明を注入し、reconcile が冪等に収束することを確認（§23 #9）。 |
-| `poc3.forced-delete-cleanup` | 手動 | 強制削除後に Vercel / Queue 側で Sandbox・Snapshot・Drive・operation が残っていないことを確認。 |
+| `poc3.sandbox-crash` | 手動（**Pending**: Hobby 日次 cron のため未実施） | Turn 中に Sandbox を kill し、`runtime_crashed` / failed 終端・回復状態・二重 prompt なしを確認。Reaper の heartbeat 監視に依存する。 |
+| `poc3.prompt-result-unknown` | 手動（**Pending**: Hobby 日次 cron のため未実施） | prompt 結果不明時に、別 message ID の二重送信をせず、reconciliation が収束することを確認。Reaper の reconcile deadline 処理に依存する。 |
+| `poc3.operation-unknown-reconcile` | 手動（**Pending**: Hobby 日次 cron のため未実施） | provider 副作用後の operation 不明を注入し、reconcile が冪等に収束することを確認（§23 #9）。Reaper の stale operation / lease 回復に依存する。 |
+| `poc3.forced-delete-cleanup` | 手動（**Pending**: Hobby 日次 cron のため未実施） | 強制削除後に Vercel / Queue 側で Sandbox・Snapshot・Drive・operation が残っていないことを確認。Reaper の停滞 delete 再登録に依存する。 |
 | `poc3.owner-isolation` | 手動 | 別 owner の API キーで read / update / delete / events が拒否され、データが混在しないことを確認。 |
 
 **PoC-3 合格基準（まとめ）**: Idempotency 再送で Turn が一意。abort/complete、send/stop、delete/start/Reaper の競合で状態が収束する。callback 欠落・重複・遅延、Queue 重複、Sandbox crash で二重終端や状態巻き戻りがない。prompt 結果不明時に盲目的な二重送信をしない。強制削除後に外部 resource と課金対象が残らない。CLI の自動チェックは冪等再送と API 上の deleting tombstone 確認のみで、外部 resource の完全な不在確認は手動です。
+
+**PoC-3 Pending（Hobby 日次 cron）**: Reaper の定期回復 / stale delete 再登録に依存する `poc3.delete-start-reaper-race`・`poc3.sandbox-crash`・`poc3.prompt-result-unknown`・`poc3.operation-unknown-reconcile`・`poc3.forced-delete-cleanup` は未実施（Pending）。Pro プランまたは手動実行で検証する。
 
 ### C.1.5 PoC-4: 性能・料金計測
 
