@@ -314,6 +314,8 @@ pnpm poc cleanup --session ses_... --purge-rows
 
 secret は Vercel の Environment Variables（必要なら Sensitive）に入れ、PR・ログ・チャットへ出さないでください。
 
+`CONTROL_PLANE_URL` は Control Plane の環境変数として設定しません。Runtime callback 用の URL は Vercel の system environment variable（Production は `VERCEL_PROJECT_PRODUCTION_URL`、Preview は `VERCEL_URL`）から自動導出されます。検証端末で `pnpm poc` が接続先として使う `CONTROL_PLANE_URL` とは別物です。
+
 ### B.2.2 検証端末の環境変数
 
 ```bash
