@@ -88,6 +88,7 @@ export function Workspace({
       current={current}
       revision={revision}
       query={sessionQuery}
+      previewApi={Boolean(mock)}
       onQueryChange={setSessionQuery}
       onCreate={() => {
         closePanel();
@@ -161,6 +162,7 @@ export function Workspace({
               id={sessionId}
               turnId={turnId}
               csrf={csrf}
+              previewApi={Boolean(mock)}
               onSession={onSession}
               refreshList={refreshList}
               mobile={mobile}
@@ -186,6 +188,7 @@ export function Workspace({
       {create && (
         <CreateSession
           csrf={csrf}
+          previewApi={Boolean(mock)}
           onClose={() => setCreate(false)}
           onCreated={(value) => {
             setCreate(false);

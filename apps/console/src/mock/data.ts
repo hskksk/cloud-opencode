@@ -21,6 +21,7 @@ export type DemoTurn = {
   turn: Turn;
   reply: string;
   completeAt: number;
+  archiveMissing?: boolean;
   key?: string;
 };
 
@@ -115,6 +116,7 @@ export function initialDemoData(): DemoData {
     'DEMOSAMPLE',
   );
   sample.opencodeSessionId = sample.id;
+  const intro = completeTurn(mockTurn(sample, 'セッションを作ると何ができますか？', 'DEMOINTRO'));
   const turn = completeTurn(mockTurn(sample, 'このリポジトリの概要を教えて。', 'DEMOSAMPLE'));
   const reply = [
     'Cloud OpenCode は、クラウドで OpenCode のセッションを管理するためのコンソールです。',
@@ -123,7 +125,14 @@ export function initialDemoData(): DemoData {
   ].join('\n');
   return {
     sessions: [sample, mockSession({ title: '空のデモセッション' }, 'DEMOEMPTY')],
-    turns: [{ turn, reply, completeAt: 0 }],
+    turns: [
+      {
+        turn: intro,
+        reply: 'セッションを追加すると、プロジェクトごとの会話を管理できます。',
+        completeAt: 0,
+      },
+      { turn, reply, completeAt: 0 },
+    ],
     creations: [],
   };
 }

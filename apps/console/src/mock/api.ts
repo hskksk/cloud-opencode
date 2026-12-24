@@ -6,6 +6,8 @@ import {
   UpdateSessionRequestSchema,
 } from '@cloud-opencode/contracts/public-api';
 import type { Message, Session, SseEvent } from '@cloud-opencode/contracts/public-api';
+import { matchesSessionQuery, normalizeSessionQuery } from '../features/proposed-api';
+import type { StoredHistory, TurnDiff } from '../features/proposed-api';
 import {
   completeTurn,
   initialDemoData,
@@ -16,6 +18,7 @@ import {
   storageKey,
 } from './data';
 import type { DemoData, DemoTurn } from './data';
+import { demoCatalog, demoFiles } from './proposed-api';
 
 let current: DemoData | undefined;
 
@@ -62,16 +65,32 @@ function problem(status: number, code: string) {
   return Response.json({ code }, { status });
 }
 
-function page<T>(items: T[], query: URLSearchParams) {
-  const cursor = Number(query.get('cursor') ?? '0');
+function page<T>(
+  items: T[],
+  query: URLSearchParams,
+  scope: string[],
+  availability?: StoredHistory['availability'],
+) {
+  const prefix = JSON.stringify(scope) + ':';
+  const token = query.get('cursor');
+  if (token !== null && !token.startsWith(prefix)) return problem(400, 'INVALID_CURSOR');
+  const cursor = token === null ? 0 : Number(token.slice(prefix.length));
   const limit = Number(query.get('limit') ?? '25');
   if (!Number.isSafeInteger(cursor) || cursor < 0) return problem(400, 'INVALID_CURSOR');
   if (!Number.isSafeInteger(limit) || limit < 1) return problem(400, 'INVALID_REQUEST');
   const end = cursor + limit;
   return Response.json({
     items: items.slice(cursor, end),
-    nextCursor: end < items.length ? String(end) : null,
+    nextCursor: end < items.length ? prefix + end : null,
+    ...(availability && { availability }),
   });
+}
+
+function allowedSelection({ model, agent }: { model?: string; agent?: string }) {
+  return (
+    (!model || demoCatalog.models.some((item) => item.id === model)) &&
+    (!agent || demoCatalog.agents.some((item) => item.id === agent))
+  );
 }
 
 function history(entries: DemoTurn[]) {
@@ -208,12 +227,19 @@ export function requestMock(path: string, init: RequestInit = {}) {
   const query = url.searchParams;
 
   if (method === 'GET' && url.pathname === '/health') return Response.json({ status: 'ok' });
+  if (method === 'GET' && url.pathname === '/catalog') return Response.json(demoCatalog);
   if (resource !== 'sessions') return problem(404, 'CONSOLE_ROUTE_NOT_FOUND');
   if (!id && method === 'GET') {
-    const phase = query.get('phase');
+    const phase = query.get('phase') ?? '';
+    const raw = query.get('q') ?? '';
+    if (raw.length > 120) return problem(400, 'INVALID_REQUEST');
+    const search = normalizeSessionQuery(raw);
     return page(
-      state.sessions.filter((session) => !phase || session.phase === phase),
+      state.sessions.filter(
+        (session) => (!phase || session.phase === phase) && matchesSessionQuery(session, search),
+      ),
       query,
+      ['sessions', phase, search],
     );
   }
   if (!id && method === 'POST') {
@@ -224,6 +250,7 @@ export function requestMock(path: string, init: RequestInit = {}) {
       const session = state.sessions.find((item) => item.id === prior.sessionId);
       return session ? Response.json(session, { status: 201 }) : problem(404, 'SESSION_NOT_FOUND');
     }
+    if (!allowedSelection(input.data)) return problem(400, 'INVALID_REQUEST');
     const session = mockSession(input.data);
     state.sessions.unshift(session);
     if (key) state.creations.push({ key, sessionId: session.id });
@@ -256,10 +283,19 @@ export function requestMock(path: string, init: RequestInit = {}) {
       return page(
         [...turns].reverse().map((entry) => entry.turn),
         query,
+        ['turns', session.id],
       );
     const entry = turns.find((item) => item.turn.id === subId);
     if (!entry) return problem(404, 'TURN_NOT_FOUND');
     if (!detail) return Response.json(entry.turn);
+    if (detail === 'diff') {
+      const terminal = TURN_TERMINAL_STATUSES.has(entry.turn.status);
+      return Response.json({
+        status: terminal ? 'ready' : 'pending',
+        files: entry.turn.id === 'trn_DEMOSAMPLE' ? demoFiles : [],
+        truncated: false,
+      } satisfies TurnDiff);
+    }
     if (detail === 'events') {
       const cursor = headers.get('Last-Event-ID') ?? query.get('after');
       const after = cursor === null ? -1 : Number(cursor);
@@ -270,19 +306,39 @@ export function requestMock(path: string, init: RequestInit = {}) {
   }
   if (operation === 'messages') {
     if (method === 'GET') {
-      if (session.opencodeSessionId && session.runtime.state === 'stopped') {
+      const stored = query.get('runtime') === 'never';
+      if (!stored && session.opencodeSessionId && session.runtime.state === 'stopped') {
         session.runtime = mockRuntime(session, 'ready');
         session.phase = 'idle';
         save();
       }
-      const messages = history(turns);
-      return page(query.get('order') === 'desc' ? messages.reverse() : messages, query);
+      const terminalTurns = turns.filter((entry) => TURN_TERMINAL_STATUSES.has(entry.turn.status));
+      const messages = history(
+        stored ? terminalTurns.filter((entry) => !entry.archiveMissing) : turns,
+      );
+      const availability = terminalTurns.some((entry) => entry.archiveMissing)
+        ? messages.length
+          ? 'partial'
+          : 'unavailable'
+        : 'complete';
+      const order = query.get('order') ?? 'asc';
+      const ordered =
+        order === 'desc'
+          ? messages.sort((a, b) => b.time.created - a.time.created || b.id.localeCompare(a.id))
+          : messages;
+      return page(
+        ordered,
+        query,
+        ['messages', session.id, order, stored ? 'never' : 'runtime'],
+        stored ? availability : undefined,
+      );
     }
     if (method === 'POST') {
       const input = SendMessageRequestSchema.safeParse(requestBody(init.body));
       if (!input.success) return problem(400, 'INVALID_REQUEST');
       const prior = key && turns.find((entry) => entry.key === key);
       if (prior) return Response.json(prior.turn, { status: 202 });
+      if (!allowedSelection(input.data)) return problem(400, 'INVALID_REQUEST');
       if (session.activeTurnId) return problem(409, 'SESSION_BUSY');
       const turn = mockTurn(session, input.data.text);
       state.turns.push({

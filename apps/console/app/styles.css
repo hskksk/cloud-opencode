@@ -179,6 +179,9 @@ a {
 .workspace.with-details {
   grid-template-columns: var(--sidebar-width) minmax(0, 1fr) var(--details-width);
 }
+.workspace.with-details:has(.details .turn-changes) {
+  --details-width: clamp(295px, 36vw, 560px);
+}
 .sidebar,
 .details {
   min-width: 0;
@@ -518,6 +521,62 @@ a {
 .composer-settings input {
   min-width: 0;
   width: 100%;
+}
+.catalog-fields {
+  min-inline-size: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+.catalog-selects {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
+  gap: 8px;
+}
+.catalog-selects select {
+  text-overflow: ellipsis;
+}
+.detail-switch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.detail-switch [aria-pressed='true'],
+.changes-file[aria-pressed='true'] {
+  border-color: var(--ink);
+  background: var(--surface);
+}
+.changes-turn {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  margin-bottom: 10px;
+}
+.changes-file {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.change-patch {
+  max-width: 100%;
+  overflow: auto;
+  padding: 9px;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background: var(--surface);
+  font: 0.83rem/1.55 var(--mono);
+}
+.change-added {
+  color: #176941;
+  background: #eaf7ef;
+}
+.change-removed {
+  color: #9b2929;
+  background: #fbebeb;
 }
 input,
 select,

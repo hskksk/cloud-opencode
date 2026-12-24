@@ -5,6 +5,7 @@ import type { FormEvent, KeyboardEvent, ReactNode } from 'react';
 import { SendMessageRequestSchema } from '@cloud-opencode/contracts/public-api';
 import type { Session, Turn } from '@cloud-opencode/contracts/public-api';
 import { ConsoleApiError, errorText, sessionPath, uncertain, writeApi } from '../api';
+import { ModelAgentFields, useCatalog } from '../sessions/model-agent-fields';
 
 const storagePrefix = 'cloud-opencode.draft.';
 const idempotencyAge = 48 * 60 * 60 * 1000;
@@ -48,6 +49,7 @@ function saveDraft(id: string, value: Draft) {
 export function Composer({
   session,
   csrf,
+  previewApi,
   blocked,
   active,
   abortControl,
@@ -57,6 +59,7 @@ export function Composer({
 }: {
   session: Session;
   csrf: string;
+  previewApi: boolean;
   blocked: boolean;
   active: boolean;
   abortControl: ReactNode;
@@ -67,6 +70,7 @@ export function Composer({
   const [draft, setDraft] = useState(emptyDraft);
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<unknown>();
+  const catalog = useCatalog(previewApi);
   const current = useRef(draft);
   const sending = useRef(false);
   const mounted = useRef(false);
@@ -168,8 +172,10 @@ export function Composer({
 
   const replay = canReplay(draft);
   const canSend = !blocked && !pending && Boolean(draft.text.trim()) && (!active || replay);
-  const model = draft.model.trim();
-  const agent = draft.agent.trim();
+  const model = draft.model.trim() || session.model || catalog.value?.defaults.model;
+  const agent = draft.agent.trim() || session.agent || catalog.value?.defaults.agent;
+  const modelLabel = catalog.value?.models.find((item) => item.id === model)?.label ?? model;
+  const agentLabel = catalog.value?.agents.find((item) => item.id === agent)?.label ?? agent;
 
   function onPromptKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (
@@ -217,30 +223,40 @@ export function Composer({
           <details className="composer-options">
             <summary>
               <span>
-                モデル <strong>{model || session.model || '既定'}</strong>
+                モデル <strong>{modelLabel || '既定'}</strong>
               </span>
               <span>
-                エージェント <strong>{agent || session.agent || '既定'}</strong>
+                エージェント <strong>{agentLabel || '既定'}</strong>
               </span>
             </summary>
-            <div className="composer-settings">
-              <label>
-                モデル
-                <input
-                  value={draft.model}
-                  onChange={(event) => update({ model: event.target.value })}
-                  placeholder={session.model || 'provider/model'}
-                />
-              </label>
-              <label>
-                エージェント
-                <input
-                  value={draft.agent}
-                  onChange={(event) => update({ agent: event.target.value })}
-                  placeholder={session.agent || '既定'}
-                />
-              </label>
-            </div>
+            {previewApi ? (
+              <ModelAgentFields
+                catalog={catalog}
+                selection={draft}
+                defaults={{ model: session.model, agent: session.agent }}
+                disabled={pending}
+                update={update}
+              />
+            ) : (
+              <div className="composer-settings">
+                <label>
+                  モデル
+                  <input
+                    value={draft.model}
+                    onChange={(event) => update({ model: event.target.value })}
+                    placeholder={session.model || 'provider/model'}
+                  />
+                </label>
+                <label>
+                  エージェント
+                  <input
+                    value={draft.agent}
+                    onChange={(event) => update({ agent: event.target.value })}
+                    placeholder={session.agent || '既定'}
+                  />
+                </label>
+              </div>
+            )}
             {(draft.model || draft.agent) && (
               <button
                 type="button"

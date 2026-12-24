@@ -8,6 +8,7 @@ import type {
   SessionPhase,
 } from '@cloud-opencode/contracts/public-api';
 import { apiQuery, errorText } from '../api';
+import { matchesSessionQuery, normalizeSessionQuery } from '../proposed-api';
 import { dateTime, mergeById, phases, sessionHref, titleOf } from './presentation';
 
 export function Phase({ phase }: { phase: SessionPhase }) {
@@ -19,6 +20,7 @@ export function SessionList({
   current,
   revision,
   query,
+  previewApi,
   onQueryChange,
   onCreate,
   onSelect,
@@ -27,6 +29,7 @@ export function SessionList({
   current?: Session;
   revision: number;
   query: string;
+  previewApi: boolean;
   onQueryChange: (value: string) => void;
   onCreate: () => void;
   onSelect: () => void;
@@ -37,37 +40,52 @@ export function SessionList({
   const [loading, setLoading] = useState(true);
   const [failure, setFailure] = useState<unknown>();
   const [retry, setRetry] = useState(0);
+  const [resultFilter, setResultFilter] = useState<string>();
   const active = useRef<AbortController | null>(null);
+  const search = previewApi ? query.trim() : '';
+  const filter = JSON.stringify([phase, search]);
+  const resultsCurrent = resultFilter === filter;
 
   useEffect(() => {
     const abort = new AbortController();
     active.current = abort;
     setLoading(true);
     setFailure(undefined);
-    void apiQuery<Page>('sessions', { phase: phase || undefined, limit: '25' }, abort.signal)
-      .then((page) => {
+    async function load() {
+      try {
+        const page = await apiQuery<Page>(
+          'sessions',
+          { phase: phase || undefined, q: search || undefined, limit: '25' },
+          abort.signal,
+        );
         if (abort.signal.aborted) return;
         setItems(page.items);
         setCursor(page.nextCursor);
-      })
-      .catch((error: unknown) => {
-        if (!abort.signal.aborted) setFailure(error);
-      })
-      .finally(() => {
+      } catch (error) {
+        if (abort.signal.aborted) return;
+        setItems([]);
+        setCursor(null);
+        setFailure(error);
+      } finally {
         if (!abort.signal.aborted) {
+          setResultFilter(filter);
           setLoading(false);
           active.current = null;
         }
-      });
+      }
+    }
+    const timer = search ? window.setTimeout(() => void load(), 200) : undefined;
+    if (timer === undefined) void load();
     return () => {
+      window.clearTimeout(timer);
       abort.abort();
       active.current?.abort();
       active.current = null;
     };
-  }, [phase, retry, revision]);
+  }, [filter, phase, retry, revision, search]);
 
   async function more() {
-    if (!cursor || active.current) return;
+    if (!resultsCurrent || !cursor || active.current) return;
     const abort = new AbortController();
     active.current = abort;
     setLoading(true);
@@ -75,7 +93,7 @@ export function SessionList({
     try {
       const page = await apiQuery<Page>(
         'sessions',
-        { phase: phase || undefined, cursor, limit: '25' },
+        { phase: phase || undefined, q: search || undefined, cursor, limit: '25' },
         abort.signal,
       );
       if (abort.signal.aborted) return;
@@ -91,18 +109,12 @@ export function SessionList({
     }
   }
 
-  const terms = query.normalize('NFKC').trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const visible = items
+  const terms = normalizeSessionQuery(query);
+  const visible = (resultsCurrent ? items : [])
     .map((entry) => (current?.id === entry.id ? current : entry))
     .filter((entry) => {
       if (phase && phase !== entry.phase) return false;
-      if (!terms.length) return true;
-      const fields = [titleOf(entry), entry.source?.url, entry.source?.ref]
-        .filter(Boolean)
-        .join(' ')
-        .normalize('NFKC')
-        .toLowerCase();
-      return terms.every((term) => fields.includes(term));
+      return previewApi || matchesSessionQuery(entry, terms);
     })
     .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
 
@@ -117,6 +129,7 @@ export function SessionList({
           id="session-search"
           type="search"
           value={query}
+          maxLength={previewApi ? 120 : undefined}
           onChange={(event) => onQueryChange(event.currentTarget.value)}
           placeholder="タイトル・リポジトリ"
         />
@@ -140,12 +153,12 @@ export function SessionList({
           ))}
         </select>
       </div>
-      {loading && items.length === 0 && (
+      {(!resultsCurrent || (loading && items.length === 0)) && (
         <p className="small" role="status">
           一覧を読み込み中…
         </p>
       )}
-      {failure !== undefined && (
+      {resultsCurrent && failure !== undefined && (
         <p className="notice danger" role="alert">
           {errorText(failure)}{' '}
           <button className="button" onClick={() => setRetry((value) => value + 1)}>
@@ -153,11 +166,11 @@ export function SessionList({
           </button>
         </p>
       )}
-      {!loading && failure === undefined && visible.length === 0 && (
+      {resultsCurrent && !loading && failure === undefined && visible.length === 0 && (
         <p className="small" role="status">
           {!terms.length
             ? 'セッションがありません。'
-            : cursor
+            : cursor && !previewApi
               ? '読み込み済みのセッションに一致するものがありません。'
               : '検索に一致するセッションがありません。'}
         </p>
@@ -185,9 +198,13 @@ export function SessionList({
           </li>
         ))}
       </ul>
-      {cursor && (
+      {resultsCurrent && cursor && (
         <button className="button full" disabled={loading} onClick={() => void more()}>
-          {loading ? '読み込み中…' : terms.length ? '次のページも検索' : '次のセッションを表示'}
+          {loading
+            ? '読み込み中…'
+            : terms && !previewApi
+              ? '次のページも検索'
+              : '次のセッションを表示'}
         </button>
       )}
     </>

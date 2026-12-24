@@ -6,18 +6,23 @@ import type { Session } from '@cloud-opencode/contracts/public-api';
 import { errorText, uncertain, writeApi } from '../api';
 import { Field, Modal } from './dialog';
 import { createInput } from './forms';
+import { ModelAgentFields, useCatalog } from './model-agent-fields';
 
 export function CreateSession({
   csrf,
+  previewApi,
   onClose,
   onCreated,
 }: {
   csrf: string;
+  previewApi: boolean;
   onClose: () => void;
   onCreated: (session: Session) => void;
 }) {
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<unknown>();
+  const [selection, setSelection] = useState({ model: '', agent: '' });
+  const catalog = useCatalog(previewApi);
   const active = useRef(false);
   const attempt = useRef<{ key: string; body: string; at: number } | null>(null);
 
@@ -63,14 +68,26 @@ export function CreateSession({
         <Field name="ref" label="ブランチ・タグ・コミット">
           <input id="ref" name="ref" maxLength={255} placeholder="既定ブランチ" />
         </Field>
+        {previewApi && (
+          <ModelAgentFields
+            catalog={catalog}
+            selection={selection}
+            disabled={pending}
+            update={(change) => setSelection((previous) => ({ ...previous, ...change }))}
+          />
+        )}
         <details className="advanced">
           <summary>詳細設定</summary>
-          <Field name="model" label="モデル">
-            <input id="model" name="model" placeholder="provider/model" />
-          </Field>
-          <Field name="agent" label="エージェント">
-            <input id="agent" name="agent" />
-          </Field>
+          {!previewApi && (
+            <>
+              <Field name="model" label="モデル">
+                <input id="model" name="model" placeholder="provider/model" />
+              </Field>
+              <Field name="agent" label="エージェント">
+                <input id="agent" name="agent" />
+              </Field>
+            </>
+          )}
           <Field name="domains" label="追加で許可するドメイン">
             <input id="domains" name="domains" placeholder="example.com" />
           </Field>
