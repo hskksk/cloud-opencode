@@ -15,6 +15,11 @@ Design: [data-model.md](../docs/design/data-model.md) §6, §7.
   fail-closed `control_plane_worker` SELECT policies for Reaper stalled-row
   scans (5 policies: `managed_sessions`, `volumes`, `runtimes`, `turns`,
   `operations`).
+- `migrations/20261224000000_revoke_rls_auto_enable_execute.sql` — revokes
+  `EXECUTE` on Supabase's `public.rls_auto_enable()` from `public`, `anon`,
+  `authenticated`, and `service_role` when the dashboard-created function
+  exists (keeps the `ensure_rls` event trigger working; fixes security
+  advisor findings 0028/0029).
 - `tests/*.test.sql` — pgTAP integration tests (100 assertions).
 - `seed.sql` — intentionally empty.
 
