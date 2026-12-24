@@ -202,7 +202,11 @@ export function controlPlaneRelay(deps: RelayDependencies) {
           },
         });
       }
-      const parsed = route.response?.safeParse(await response.json().catch(() => null));
+      const schema =
+        target.searchParams.get('runtime') === 'never' && route.storedResponse
+          ? route.storedResponse
+          : route.response;
+      const parsed = schema?.safeParse(await response.json().catch(() => null));
       if (!parsed?.success) return failure(502, 'CONTROL_PLANE_UNAVAILABLE');
       const json = JSON.stringify(parsed.data);
       if (json.includes(JSON.stringify(bearer).slice(1, -1))) {

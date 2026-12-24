@@ -80,6 +80,11 @@ import {
   type ControlPlaneClient,
 } from '../cp/client.js';
 import { AsyncMutex, delay, delayAbortable, isRecord } from '../util/async.js';
+import {
+  captureTurnArchive,
+  loadOrCaptureTurnArchive,
+  type ArchiveCaptureMetric,
+} from '../opencode/turn-archive.js';
 
 export const DEFAULT_OPENCODE_SESSION_PERMISSIONS: readonly OpenCodePermissionRule[] = [
   { action: '*', resource: '*', effect: 'allow' },
@@ -98,6 +103,7 @@ export interface RuntimeAgentDeps {
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly sessionPermissions?: readonly OpenCodePermissionRule[];
   readonly onFinalize?: () => void | Promise<void>;
+  readonly onArchiveCapture?: (metric: ArchiveCaptureMetric) => void;
   /** Optional observer for raw OpenCode events (debugging / local tooling). */
   readonly onOpencodeEvent?: (event: OpenCodeV2Event) => void;
 }
@@ -2264,7 +2270,32 @@ export class RuntimeAgentService {
         return;
       }
 
-      const sendResult = await this.sendBatchWithRetry(ctx, snapshot.request);
+      const terminalEvent = snapshot.includesTerminal ? snapshot.request.events.at(-1) : undefined;
+      const archivePath = `${this.paths.turnDir(ctx.state.turnId)}/terminal-archive.json`;
+      const archive = terminalEvent
+        ? await loadOrCaptureTurnArchive({
+            store: this.deps.store,
+            path: archivePath,
+            eventId: terminalEvent.eventId,
+            signal: ctx.senderAbort.signal,
+            capture: () =>
+              this.opencodeReady
+                ? captureTurnArchive(this.deps.adapter, {
+                    sessionId: ctx.state.opencodeSessionId,
+                    userId: ctx.state.opencodeUserMessageId,
+                    assistantIds: ctx.state.assistantMessageIds,
+                    workspace: this.paths.workspacePath,
+                    signal: ctx.senderAbort.signal,
+                    timeoutMs: this.config.archiveTimeoutMs,
+                  })
+                : Promise.resolve(undefined),
+            report: this.deps.onArchiveCapture,
+          })
+        : undefined;
+      const sendResult = await this.sendBatchWithRetry(
+        ctx,
+        archive ? { ...snapshot.request, archive } : snapshot.request,
+      );
       if (sendResult.kind !== 'ok') {
         return;
       }
@@ -2282,6 +2313,7 @@ export class RuntimeAgentService {
         }
         if (snapshot.includesTerminal && sendResult.response.ackAgentSeq >= snapshot.lastAgentSeq) {
           await this.applyTerminalAckLocked(ctx);
+          await this.deps.store.rm(archivePath, { force: true }).catch(() => undefined);
         }
         ctx.state.updatedAt = this.nowIso();
         await writeTurnState(this.deps.store, this.paths, ctx.state);

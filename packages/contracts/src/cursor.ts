@@ -15,6 +15,7 @@ export const SessionsCursorPayloadSchema = z.strictObject({
   id: SessionIdSchema,
   sort: z.literal('created_at_desc'),
   phase: SessionPhaseSchema.nullable(),
+  q: z.string().optional(),
 });
 
 export const TurnsCursorPayloadSchema = z.strictObject({
@@ -33,6 +34,7 @@ export const MessagesCursorPayloadSchema = z.strictObject({
   createdAt: z.number().finite(),
   id: z.string().min(1),
   sort: z.enum(['asc', 'desc']),
+  runtime: z.literal('never').optional(),
 });
 
 export const ListCursorPayloadSchema = z.discriminatedUnion('resource', [
@@ -49,6 +51,7 @@ export const ListCursorExpectationSchema = z.discriminatedUnion('resource', [
   z.strictObject({
     resource: z.literal('sessions'),
     phase: SessionPhaseSchema.nullable(),
+    q: z.string().optional(),
   }),
   z.strictObject({
     resource: z.literal('turns'),
@@ -58,6 +61,7 @@ export const ListCursorExpectationSchema = z.discriminatedUnion('resource', [
     resource: z.literal('messages'),
     sessionId: SessionIdSchema,
     sort: z.enum(['asc', 'desc']),
+    runtime: z.literal('never').optional(),
   }),
 ]);
 export type ListCursorExpectation = z.infer<typeof ListCursorExpectationSchema>;
@@ -92,13 +96,17 @@ export function matchesListCursorExpectation(
     return false;
   }
   if (payload.resource === 'sessions' && expectation.resource === 'sessions') {
-    return payload.phase === expectation.phase;
+    return payload.phase === expectation.phase && payload.q === expectation.q;
   }
   if (payload.resource === 'turns' && expectation.resource === 'turns') {
     return payload.sessionId === expectation.sessionId;
   }
   if (payload.resource === 'messages' && expectation.resource === 'messages') {
-    return payload.sessionId === expectation.sessionId && payload.sort === expectation.sort;
+    return (
+      payload.sessionId === expectation.sessionId &&
+      payload.sort === expectation.sort &&
+      payload.runtime === expectation.runtime
+    );
   }
   return false;
 }

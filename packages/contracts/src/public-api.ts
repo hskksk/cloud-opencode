@@ -271,6 +271,65 @@ export const MessageListSchema = z.strictObject({
 });
 export type MessageList = z.infer<typeof MessageListSchema>;
 
+export const SelectionCatalogSchema = z.strictObject({
+  models: z.array(
+    z.strictObject({
+      id: ModelRefSchema,
+      label: z.string().min(1),
+      providerId: z.string().min(1),
+    }),
+  ),
+  agents: z.array(
+    z.strictObject({
+      id: z.string().min(1),
+      label: z.string().min(1),
+      description: z.string().optional(),
+    }),
+  ),
+  defaults: z.strictObject({
+    model: ModelRefSchema.nullable(),
+    agent: z.string().min(1).nullable(),
+  }),
+});
+export type SelectionCatalog = z.infer<typeof SelectionCatalogSchema>;
+
+export const StoredHistorySchema = MessageListSchema.extend({
+  availability: z.enum(['complete', 'partial', 'unavailable']),
+});
+export type StoredHistory = z.infer<typeof StoredHistorySchema>;
+
+export const TurnDiffSchema = z.strictObject({
+  status: z.enum(['ready', 'pending', 'unavailable']),
+  files: z.array(
+    z.strictObject({
+      path: z.string().min(1),
+      status: z.enum(['added', 'modified', 'deleted']),
+      kind: z.enum(['text', 'binary', 'truncated']),
+      additions: z.number().int().nonnegative(),
+      deletions: z.number().int().nonnegative(),
+      patch: z.string().nullable(),
+    }),
+  ),
+  truncated: z.boolean(),
+});
+export type TurnDiff = z.infer<typeof TurnDiffSchema>;
+
+export const SessionQuerySchema = z
+  .string()
+  .max(120)
+  .refine(
+    (query) =>
+      !Array.from(query).some((character) => {
+        const code = character.charCodeAt(0);
+        return code < 32 || (code >= 127 && code <= 159);
+      }),
+    'Search query must not contain control characters',
+  );
+
+export function normalizeSessionQuery(value: string): string {
+  return value.normalize('NFKC').toLowerCase().trim().replace(/\s+/g, ' ');
+}
+
 export const HealthSchema = z.strictObject({
   status: z.literal('ok'),
 });

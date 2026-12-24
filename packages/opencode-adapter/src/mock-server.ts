@@ -59,6 +59,7 @@ export class MockOpenCodeServer {
   readonly requests: RecordedOpenCodeRequest[] = [];
   readonly sessions = new Map<string, SessionRecord>();
   readonly messagesBySession = new Map<string, unknown[]>();
+  readonly diffBySession = new Map<string, unknown[]>();
   readonly inboxBySession = new Map<string, unknown[]>();
   readonly promptItemsByKey = new Map<string, Record<string, unknown>>();
   private readonly durableLogBySession = new Map<string, DurableLogEntry>();
@@ -551,6 +552,11 @@ export class MockOpenCodeServer {
           ? await this.interruptHandler({ sessionId, server: this })
           : this.interruptResponse;
       this.writeJson(response, 200, result);
+      return;
+    }
+
+    if (rest === 'diff' && method === 'GET' && this.diffBySession.has(sessionId)) {
+      this.writeJson(response, 200, { data: this.diffBySession.get(sessionId) });
       return;
     }
 

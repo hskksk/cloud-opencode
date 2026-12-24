@@ -6,6 +6,7 @@ import {
   type AgentEvent,
   type DurableCursor,
   type FailureReason,
+  type TurnArchive,
   type TurnStatus,
 } from '@cloud-opencode/contracts';
 import {
@@ -20,6 +21,7 @@ import { enqueueOperationInTransaction, type EnqueueOperationInput } from './ope
 import {
   managedSessions,
   runtimes,
+  turnArchives,
   turnEvents,
   turns,
   type ManagedSessionRow,
@@ -85,6 +87,7 @@ export interface AgentBatchInput {
     opencodeEndCursor: DurableCursor;
     watermark?: string;
   } | null;
+  archive?: TurnArchive;
   failureReason?: FailureReason | null;
   failureDetail?: Record<string, unknown> | null;
   followUpOperations?: FollowUpOperation[];
@@ -225,6 +228,7 @@ async function finalizeTerminalInTransaction(
     lastAgentSeq: number;
     eventId: string;
     opencodeEndCursor: DurableCursor | null;
+    archive?: TurnArchive;
     followUpOperations: FollowUpOperation[];
     options: JournalWriterOptions;
   },
@@ -232,6 +236,10 @@ async function finalizeTerminalInTransaction(
   const { status, failureReason, failureDetail, endedAt, terminalSeq, lastAgentSeq } = input;
   const turnId = locks.turn.id;
   const sessionId = locks.turn.sessionId;
+  const archive = input.archive;
+  if (archive) {
+    await tx.insert(turnArchives).values({ ownerId, turnId, sessionId, data: archive });
+  }
 
   const insertedEvents = await tx
     .insert(turnEvents)
@@ -264,6 +272,17 @@ async function finalizeTerminalInTransaction(
       lastSeq: terminalSeq,
       lastAgentSeq,
       ...(input.opencodeEndCursor ? { opencodeEndCursor: input.opencodeEndCursor } : {}),
+      ...(archive?.history
+        ? {
+            opencodeAssistantMessageIds: [
+              ...new Set(
+                archive.history.items
+                  .filter((message) => message.type === 'assistant')
+                  .map((message) => message.id),
+              ),
+            ],
+          }
+        : {}),
       updatedAt: endedAt,
     })
     .where(
@@ -778,6 +797,7 @@ export async function appendAgentBatchInTransaction(
     lastAgentSeq: input.lastAgentSeq,
     eventId: terminalEventId,
     opencodeEndCursor: input.terminalCursor?.opencodeEndCursor ?? null,
+    ...(input.archive ? { archive: input.archive } : {}),
     followUpOperations: input.followUpOperations ?? [],
     options,
   });

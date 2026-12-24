@@ -10,6 +10,7 @@ import { signInRequiredEvent, signOutEvent } from '../api';
 import { clearDrafts } from '../chat/composer';
 import { CreateSession } from './create-session';
 import { Modal } from './dialog';
+import { useCatalog } from './model-agent-fields';
 import { sessionHref } from './presentation';
 import { SessionList } from './session-list';
 import { SessionView } from './session-view';
@@ -44,6 +45,8 @@ export function Workspace({
   const turnId = parsed.success ? parsed.data : undefined;
   const router = useRouter();
   const mobile = useSyncExternalStore(subscribe, mobileSnapshot, serverSnapshot);
+  const catalog = useCatalog(true);
+  const previewApi = Boolean(mock || catalog.value);
   const [panel, setPanel] = useState<'sessions' | 'details' | null>(null);
   const [desktopDetails, setDesktopDetails] = useState(false);
   const [create, setCreate] = useState(false);
@@ -88,7 +91,7 @@ export function Workspace({
       current={current}
       revision={revision}
       query={sessionQuery}
-      previewApi={Boolean(mock)}
+      previewApi={previewApi}
       onQueryChange={setSessionQuery}
       onCreate={() => {
         closePanel();
@@ -162,7 +165,8 @@ export function Workspace({
               id={sessionId}
               turnId={turnId}
               csrf={csrf}
-              previewApi={Boolean(mock)}
+              previewApi={previewApi}
+              catalog={catalog}
               onSession={onSession}
               refreshList={refreshList}
               mobile={mobile}
@@ -188,7 +192,8 @@ export function Workspace({
       {create && (
         <CreateSession
           csrf={csrf}
-          previewApi={Boolean(mock)}
+          previewApi={previewApi}
+          catalog={catalog}
           onClose={() => setCreate(false)}
           onCreated={(value) => {
             setCreate(false);

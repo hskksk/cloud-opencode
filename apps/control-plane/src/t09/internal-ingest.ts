@@ -480,6 +480,7 @@ export class InternalIngestServiceImpl implements InternalIngestService {
         lastAgentSeq: body.lastAgentSeq,
         events: body.events,
         terminalCursor: body.terminalCursor ?? null,
+        ...(body.archive ? { archive: body.archive } : {}),
       });
       const response: EventBatchResponse = {
         ackAgentSeq: result.ignored

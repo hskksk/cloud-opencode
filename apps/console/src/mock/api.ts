@@ -2,6 +2,7 @@ import {
   AbortRequestSchema,
   CreateSessionRequestSchema,
   SendMessageRequestSchema,
+  SessionQuerySchema,
   TURN_TERMINAL_STATUSES,
   UpdateSessionRequestSchema,
 } from '@cloud-opencode/contracts/public-api';
@@ -231,9 +232,9 @@ export function requestMock(path: string, init: RequestInit = {}) {
   if (resource !== 'sessions') return problem(404, 'CONSOLE_ROUTE_NOT_FOUND');
   if (!id && method === 'GET') {
     const phase = query.get('phase') ?? '';
-    const raw = query.get('q') ?? '';
-    if (raw.length > 120) return problem(400, 'INVALID_REQUEST');
-    const search = normalizeSessionQuery(raw);
+    const parsedQuery = SessionQuerySchema.safeParse(query.get('q') ?? '');
+    if (!parsedQuery.success) return problem(400, 'INVALID_REQUEST');
+    const search = normalizeSessionQuery(parsedQuery.data);
     return page(
       state.sessions.filter(
         (session) => (!phase || session.phase === phase) && matchesSessionQuery(session, search),

@@ -4,10 +4,12 @@ import {
   encodeListCursor,
   MessageListSchema,
   MessageSchema,
+  StoredHistorySchema,
   SESSION_ID_PATTERN,
   type Message,
   type MessageList,
   type SessionId,
+  type StoredHistory,
 } from '@cloud-opencode/contracts';
 import {
   createRuntimeInTransaction,
@@ -25,6 +27,7 @@ import type { RuntimeProvider } from '@cloud-opencode/runtime-provider';
 import { assertOwnerRuntimeQuotaInTransaction } from './quota.js';
 import { buildEnsureRuntimeInput } from './runtime-bootstrap.js';
 import type { SessionService } from './session-service.js';
+import { readStoredHistory } from './stored-history.js';
 
 export type HistoryOrder = 'asc' | 'desc';
 
@@ -53,10 +56,11 @@ export interface ListMessagesServiceInput {
   readonly limit: number;
   readonly order: HistoryOrder;
   readonly cursor?: string | null;
+  readonly runtime?: 'never';
 }
 
 export interface HistoryService {
-  listMessages(input: ListMessagesServiceInput): Promise<MessageList>;
+  listMessages(input: ListMessagesServiceInput): Promise<MessageList | StoredHistory>;
 }
 
 function compareMessages(left: Message, right: Message): number {
@@ -120,12 +124,15 @@ export class DefaultHistoryService implements HistoryService {
     this.reader = options.reader ?? new UnconfiguredConversationHistoryReader();
   }
 
-  async listMessages(input: ListMessagesServiceInput): Promise<MessageList> {
+  async listMessages(input: ListMessagesServiceInput): Promise<MessageList | StoredHistory> {
     if (!SESSION_ID_PATTERN.test(input.sessionId)) {
       throw new ApiProblemError('SESSION_NOT_FOUND');
     }
     const detail = await this.sessions.getDetail(input.ownerId, input.sessionId);
-    if (!detail.volume || detail.volume.state === 'error' || detail.volume.state === 'deleted') {
+    if (
+      input.runtime !== 'never' &&
+      (!detail.volume || detail.volume.state === 'error' || detail.volume.state === 'deleted')
+    ) {
       throw new ApiProblemError('VOLUME_EXPIRED');
     }
     const order = input.order;
@@ -138,11 +145,34 @@ export class DefaultHistoryService implements HistoryService {
         resource: 'messages',
         sessionId: input.sessionId as SessionId,
         sort: order,
+        runtime: input.runtime,
       });
       if (!decoded.ok || decoded.payload.resource !== 'messages') {
         throw new ApiProblemError('INVALID_CURSOR');
       }
       cursor = { createdAt: decoded.payload.createdAt, id: decoded.payload.id };
+    }
+    if (input.runtime === 'never') {
+      if (detail.session.deletingAt !== null) throw new ApiProblemError('SESSION_DELETING');
+      const { items, availability } = await readStoredHistory(this.db, { ...input, cursor });
+      const page = items.slice(0, input.limit);
+      const last = page.at(-1);
+      const nextCursor =
+        last && items.length > input.limit
+          ? encodeListCursor(
+              {
+                v: 1,
+                resource: 'messages',
+                sessionId: detail.session.id as SessionId,
+                createdAt: last.time.created,
+                id: last.id,
+                sort: order,
+                runtime: 'never',
+              },
+              this.config.cursorSecret,
+            )
+          : null;
+      return StoredHistorySchema.parse({ items: page, nextCursor, availability });
     }
     if (detail.session.opencodeSessionId === null) {
       return MessageListSchema.parse({ items: [], nextCursor: null });

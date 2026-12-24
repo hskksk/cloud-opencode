@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { Rfc3339Schema } from './common.js';
 import { EventIdSchema, OperationIdSchema, SessionIdSchema, TurnIdSchema } from './ids.js';
+import { MessageSchema, TurnDiffSchema } from './public-api.js';
 import {
   DurableCursorSchema,
   OpencodeEventEnvelopeSchema,
@@ -78,6 +79,19 @@ export const TerminalCursorSchema = z.strictObject({
 });
 export type TerminalCursor = z.infer<typeof TerminalCursorSchema>;
 
+export const TurnArchiveSchema = z
+  .strictObject({
+    history: z
+      .strictObject({
+        items: z.array(MessageSchema).max(100),
+        complete: z.boolean(),
+      })
+      .optional(),
+    diff: TurnDiffSchema.optional(),
+  })
+  .refine((archive) => archive.diff === undefined || archive.diff.status === 'ready');
+export type TurnArchive = z.infer<typeof TurnArchiveSchema>;
+
 export const EventBatchRequestSchema = z
   .strictObject({
     sessionId: SessionIdSchema,
@@ -88,8 +102,20 @@ export const EventBatchRequestSchema = z
     lastAgentSeq: AgentSeqSchema,
     events: z.array(AgentEventSchema).min(1),
     terminalCursor: TerminalCursorSchema.optional(),
+    archive: TurnArchiveSchema.optional(),
   })
   .superRefine((batch, ctx) => {
+    if (
+      batch.archive &&
+      (!batch.terminalCursor ||
+        !isOpencodeExecutionTerminalType(batch.events.at(-1)?.rawEvent.type ?? ''))
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['archive'],
+        message: 'Archive requires a terminal batch',
+      });
+    }
     if (batch.firstAgentSeq > batch.lastAgentSeq) {
       ctx.addIssue({
         code: 'custom',

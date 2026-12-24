@@ -4,11 +4,15 @@ import {
   SendMessageRequestSchema,
   TURN_ID_PATTERN,
   TurnsCursorPayloadSchema,
+  TurnDiffSchema,
+  TURN_TERMINAL_STATUSES,
   decodeListCursor,
   encodeListCursor,
   type SendMessageRequest,
   type SessionId,
   type Turn,
+  type TurnDiff,
+  type TurnStatus,
   type TurnId,
   type TurnList,
 } from '@cloud-opencode/contracts';
@@ -16,6 +20,7 @@ import {
   TurnRepository,
   getSessionById,
   withAppOwnerScope,
+  turnArchives,
   turns,
   type Db,
   type OutboxEventRow,
@@ -28,6 +33,7 @@ import { toTurnDto } from '../services/session-dto.js';
 import type { TurnApiService } from '../services/extensions.js';
 import type { TurnEventsRelayServiceImpl } from './sse-relay.js';
 import { silentLogger, type Logger } from '../util/errors.js';
+import { assertAllowedSelection, selectionCatalog } from '../services/catalog.js';
 
 export interface TurnApiServiceOptions {
   readonly db: Db;
@@ -64,6 +70,7 @@ export class TurnApiServiceImpl implements TurnApiService {
     accept?: 'application/json' | 'text/event-stream';
   }): Promise<{ status: 202; turn: Turn } | { status: 200; stream: ReadableStream<Uint8Array> }> {
     const body = SendMessageRequestSchema.parse(input.body);
+    assertAllowedSelection(this.config, body);
     if (!SESSION_ID_PATTERN.test(input.sessionId)) {
       throw new ApiProblemError('SESSION_NOT_FOUND');
     }
@@ -81,10 +88,13 @@ export class TurnApiServiceImpl implements TurnApiService {
           ttlMs: this.config.idempotencyTtlHours * 60 * 60 * 1000,
         }
       : null;
+    const defaults = selectionCatalog(this.config).defaults;
     const accepted = await this.repository.accept({
       ownerId: input.ownerId,
       sessionId: input.sessionId,
       text: body.text,
+      defaultAgent: defaults.agent,
+      defaultModel: defaults.model,
       ...(body.agent === undefined ? {} : { agent: body.agent }),
       ...(body.model === undefined ? {} : { model: body.model }),
       ...(idempotency ? { idempotency } : {}),
@@ -110,6 +120,36 @@ export class TurnApiServiceImpl implements TurnApiService {
   }
 
   async getTurn(ownerId: string, sessionId: string, turnId: string): Promise<Turn> {
+    return toTurnDto(await this.getTurnRow(ownerId, sessionId, turnId));
+  }
+
+  async getTurnDiff(ownerId: string, sessionId: string, turnId: string): Promise<TurnDiff> {
+    const turn = await this.getTurnRow(ownerId, sessionId, turnId, true);
+    if (!TURN_TERMINAL_STATUSES.has(turn.status as TurnStatus))
+      return { status: 'pending', files: [], truncated: false };
+    const [archive] = await withAppOwnerScope(this.db, ownerId, (tx) =>
+      tx
+        .select({ data: turnArchives.data })
+        .from(turnArchives)
+        .where(
+          and(
+            eq(turnArchives.ownerId, ownerId),
+            eq(turnArchives.sessionId, sessionId),
+            eq(turnArchives.turnId, turnId),
+          ),
+        ),
+    );
+    return archive?.data.diff
+      ? TurnDiffSchema.parse(archive.data.diff)
+      : { status: 'unavailable', files: [], truncated: false };
+  }
+
+  private async getTurnRow(
+    ownerId: string,
+    sessionId: string,
+    turnId: string,
+    readArchive = false,
+  ): Promise<TurnRow> {
     if (!SESSION_ID_PATTERN.test(sessionId)) {
       throw new ApiProblemError('SESSION_NOT_FOUND');
     }
@@ -120,11 +160,12 @@ export class TurnApiServiceImpl implements TurnApiService {
     if (!session) {
       throw new ApiProblemError('SESSION_NOT_FOUND');
     }
+    if (readArchive && session.deletingAt !== null) throw new ApiProblemError('SESSION_DELETING');
     const turn = await this.repository.get(ownerId, turnId);
     if (!turn || turn.sessionId !== sessionId) {
       throw new ApiProblemError('TURN_NOT_FOUND');
     }
-    return toTurnDto(turn);
+    return turn;
   }
 
   async listTurns(input: {

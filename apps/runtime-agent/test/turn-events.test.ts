@@ -47,6 +47,32 @@ describe('Turn event ingestion and prompt-accepted gating', () => {
     const harness = await makeHarness();
     const turnId = 'trn_pretest1';
     const userMessageId = 'msg_pretest_user_1';
+    harness.opencode.messagesBySession.set(TEST_OPENCODE_SESSION_ID, [
+      { id: 'msg_unrelated', type: 'user', text: 'Earlier turn', time: { created: 1 } },
+      { id: userMessageId, type: 'user', text: 'Fix the test', time: { created: 2 } },
+      {
+        id: 'msg_assistant_1',
+        type: 'assistant',
+        content: [{ type: 'text', text: 'Fixed' }],
+        time: { created: 3 },
+      },
+    ]);
+    harness.opencode.diffBySession.set(TEST_OPENCODE_SESSION_ID, [
+      {
+        file: 'test.ts',
+        status: 'modified',
+        additions: 1,
+        deletions: 1,
+        patch: '@@ -1 +1 @@\n-old\n+new',
+      },
+      {
+        file: 'asset.png',
+        status: 'added',
+        additions: 0,
+        deletions: 0,
+        patch: 'GIT binary patch\nlarge payload',
+      },
+    ]);
     const events = [
       makeOpencodeEvent({
         id: 'evt_pre_enqueued',
@@ -163,6 +189,22 @@ describe('Turn event ingestion and prompt-accepted gating', () => {
       'evt_pre_done',
     ]);
     expect(batch.events.at(-1)?.rawEvent.type).toBe('session.execution.succeeded');
+    expect(batch.archive?.history).toMatchObject({
+      complete: true,
+      items: [
+        { id: 'msg_assistant_1', type: 'assistant' },
+        { id: userMessageId, type: 'user' },
+      ],
+    });
+    expect(batch.archive?.diff).toMatchObject({
+      status: 'ready',
+      files: [
+        { path: 'test.ts', kind: 'text' },
+        { path: 'asset.png', kind: 'binary', patch: null },
+      ],
+    });
+    const diffRequest = harness.opencode.requests.find((request) => request.path.endsWith('/diff'));
+    expect(new URLSearchParams(diffRequest?.search).get('from')).toBe(userMessageId);
 
     // Prompt request uses CP-issued message ID and managedTurnId metadata.
     const promptCall = harness.opencode.requests.find(

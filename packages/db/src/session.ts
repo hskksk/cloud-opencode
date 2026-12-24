@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, desc, eq, getTableColumns, isNull, lt, or, sql } from 'drizzle-orm';
 import {
   generateSessionId,
   generateVolumeId,
@@ -371,30 +371,41 @@ export async function getSessionDetail(
 
 export interface ListSessionsOptions {
   limit?: number;
-  beforeCreatedAt?: Date | null;
+  beforeCreatedAt?: Date | string | null;
   beforeId?: string | null;
+  q?: string;
 }
 
-export async function listSessions(
-  db: Db,
-  ownerId: string,
-  options: ListSessionsOptions = {},
-): Promise<ManagedSessionRow[]> {
+export async function listSessions(db: Db, ownerId: string, options: ListSessionsOptions = {}) {
   const limit = Math.min(Math.max(1, options.limit ?? 50), 200);
   return withAppOwnerScope(db, ownerId, async (tx) => {
     const conditions = [eq(managedSessions.ownerId, ownerId)];
     if (options.beforeCreatedAt && options.beforeId) {
+      const before =
+        typeof options.beforeCreatedAt === 'string'
+          ? options.beforeCreatedAt
+          : options.beforeCreatedAt.toISOString();
       const cursorCondition = or(
-        lt(managedSessions.createdAt, options.beforeCreatedAt),
+        sql`${managedSessions.createdAt} < ${before}::timestamptz`,
         and(
-          eq(managedSessions.createdAt, options.beforeCreatedAt),
+          sql`${managedSessions.createdAt} = ${before}::timestamptz`,
           lt(managedSessions.id, options.beforeId),
         ),
       );
       if (cursorCondition) conditions.push(cursorCondition);
     }
+    if (options.q) {
+      const fields = sql`lower(normalize(concat_ws(' ',
+        coalesce(nullif(btrim(${managedSessions.title}), ''), left(${managedSessions.id}, 12)),
+        ${managedSessions.repositoryUrl}, ${managedSessions.repositoryRef}), NFKC))`;
+      for (const term of options.q.split(' ')) conditions.push(sql`strpos(${fields}, ${term}) > 0`);
+    }
     return tx
-      .select()
+      .select({
+        ...getTableColumns(managedSessions),
+        cursorCreatedAt: sql<string>`to_char(${managedSessions.createdAt} at time zone 'UTC',
+          'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+      })
       .from(managedSessions)
       .where(and(...conditions))
       .orderBy(desc(managedSessions.createdAt), desc(managedSessions.id))
@@ -494,7 +505,7 @@ export class SessionRepository {
     return getSessionDetail(this.db, ownerId, sessionId);
   }
 
-  list(ownerId: string, options: ListSessionsOptions = {}): Promise<ManagedSessionRow[]> {
+  list(ownerId: string, options: ListSessionsOptions = {}) {
     return listSessions(this.db, ownerId, options);
   }
 

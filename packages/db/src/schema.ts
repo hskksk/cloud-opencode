@@ -9,7 +9,7 @@ import {
   timestamp,
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
-import type { DurableCursor } from '@cloud-opencode/contracts';
+import type { DurableCursor, TurnArchive } from '@cloud-opencode/contracts';
 
 /**
  * Private Control Plane schema. It is never exposed through the Supabase Data
@@ -212,6 +212,17 @@ export const turns = controlSchema.table(
   ],
 );
 
+export const turnArchives = controlSchema.table(
+  'turn_archives',
+  {
+    turnId: text('turn_id').primaryKey(),
+    sessionId: text('session_id').notNull(),
+    ownerId: text('owner_id').notNull(),
+    data: jsonb('data').$type<TurnArchive>().notNull(),
+  },
+  (table) => [index('turn_archives_session_owner_idx').on(table.sessionId, table.ownerId)],
+);
+
 export const turnEvents = controlSchema.table(
   'turn_events',
   {
@@ -353,6 +364,7 @@ export const schema = {
   runtimes,
   turns,
   turnEvents,
+  turnArchives,
   turnReconciliations,
   idempotencyKeys,
   operations,
@@ -367,6 +379,7 @@ export const schemaTables = [
   runtimes,
   turns,
   turnEvents,
+  turnArchives,
   turnReconciliations,
   idempotencyKeys,
   operations,

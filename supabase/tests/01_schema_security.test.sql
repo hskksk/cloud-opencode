@@ -19,6 +19,7 @@ select extensions.is(
     'outbox_events',
     'owners',
     'runtimes',
+    'turn_archives',
     'turn_events',
     'turn_reconciliations',
     'turns',
@@ -38,8 +39,8 @@ select extensions.is(
       and c.relrowsecurity
       and c.relforcerowsecurity
   ),
-  11,
-  'RLS enabled and FORCED on all 11 control tables'
+  12,
+  'RLS enabled and FORCED on all control tables'
 );
 
 -- 3. Supabase Data API roles have no schema/table privileges on control.
@@ -149,6 +150,7 @@ select extensions.is(
         ('turns_active_lease_idx'),
         ('turns_reconcile_deadline_idx'),
         ('turn_events_expires_at_idx'),
+        ('turn_archives_session_owner_idx'),
         ('turn_reconciliations_state_updated_idx'),
         ('idempotency_keys_expires_at_idx'),
         ('operations_type_target_idx'),

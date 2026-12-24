@@ -10,11 +10,13 @@ import {
   SessionSchema,
   TurnListSchema,
   TurnSchema,
+  StoredHistorySchema,
   type EventBatchRequest,
   type EventBatchResponse,
   type OpencodeEventEnvelope,
   type RuntimeReadyRequest,
   type Turn,
+  type TurnArchive,
 } from '@cloud-opencode/contracts';
 import { JournalWriter, TurnRepository } from '@cloud-opencode/db';
 import { ProviderError } from '@cloud-opencode/runtime-provider';
@@ -270,6 +272,7 @@ function batchRequest(input: {
   firstAgentSeq: number;
   events: Array<{ agentSeq: number; eventId: string; rawEvent: OpencodeEventEnvelope }>;
   terminalCursor?: { opencodeEndCursor: { aggregateID: string; seq: number }; watermark?: string };
+  archive?: TurnArchive;
 }): EventBatchRequest {
   const last = input.events[input.events.length - 1]!;
   return EventBatchRequestSchema.parse({
@@ -283,6 +286,7 @@ function batchRequest(input: {
       receivedAt: new Date().toISOString(),
     })),
     ...(input.terminalCursor ? { terminalCursor: input.terminalCursor } : {}),
+    ...(input.archive ? { archive: input.archive } : {}),
   });
 }
 
@@ -1053,6 +1057,42 @@ describeIntegration('T09 Turn execution / Event Ingest / SSE Relay', () => {
       expect(untouched[0]?.count).toBe(2);
 
       // Proper terminal batch completes and saves durable cursor.
+      const diffPath = `/v1/sessions/${sessionId}/turns/${turn2.id}/diff`;
+      const pendingDiff = await api(ctx.app, 'GET', diffPath, { token: ctx.harness.tokens.own_a });
+      expect(pendingDiff.body).toEqual({ status: 'pending', files: [], truncated: false });
+      const archive: TurnArchive = {
+        history: {
+          complete: true,
+          items: [
+            {
+              id: turn2.opencodeUserMessageId,
+              type: 'user',
+              content: [{ type: 'text', text: 'placement' }],
+              time: { created: 1 },
+            },
+            {
+              id: 'msg_archive',
+              type: 'assistant',
+              content: [{ type: 'text', text: 'saved' }],
+              time: { created: 2 },
+            },
+          ],
+        },
+        diff: {
+          status: 'ready',
+          truncated: false,
+          files: [
+            {
+              path: 'README.md',
+              status: 'modified',
+              kind: 'text',
+              additions: 1,
+              deletions: 1,
+              patch: '@@ -1 +1 @@\n-old\n+new',
+            },
+          ],
+        },
+      };
       const terminalBatch = batchRequest({
         sessionId,
         runtimeGeneration: runtime.generation,
@@ -1069,6 +1109,7 @@ describeIntegration('T09 Turn execution / Event Ingest / SSE Relay', () => {
           opencodeEndCursor: { aggregateID: opencodeSessionId, seq: 3 },
           watermark: '3',
         },
+        archive,
       });
       const terminal = await postBatch(ctx, runtime.runtimeId, runtime.token, terminalBatch);
       expect(terminal.status).toBe(200);
@@ -1103,6 +1144,40 @@ describeIntegration('T09 Turn execution / Event Ingest / SSE Relay', () => {
       );
       expect(duplicateTerminal.status).toBe(200);
       expect(duplicateTerminal.body).toEqual({ ackAgentSeq: 0, lastSeq: 3 });
+      await ctx.harness.adminSql`delete from control.turn_events where turn_id = ${turn2.id}`;
+      await ctx.harness.adminSql`
+        update control.runtimes set state = 'stopped' where id = ${runtime.runtimeId}
+      `;
+      const diff = await api(ctx.app, 'GET', diffPath, { token: ctx.harness.tokens.own_a });
+      expect(diff.body).toEqual(archive.diff);
+      expect(
+        (await api(ctx.app, 'GET', diffPath, { token: ctx.harness.tokens.own_b })).status,
+      ).toBe(404);
+      const historyPath = `/v1/sessions/${sessionId}/messages`;
+      const history = await api(ctx.app, 'GET', historyPath + '?runtime=never&limit=1&order=desc', {
+        token: ctx.harness.tokens.own_a,
+      });
+      const saved = StoredHistorySchema.parse(history.body);
+      expect(saved.items).toEqual([archive.history!.items[1]]);
+      expect(saved.availability).toBe('partial');
+      const after = encodeURIComponent(saved.nextCursor!);
+      const older = await api(
+        ctx.app,
+        'GET',
+        historyPath + `?runtime=never&order=desc&cursor=${after}`,
+        {
+          token: ctx.harness.tokens.own_a,
+        },
+      );
+      expect(StoredHistorySchema.parse(older.body).items).toEqual([archive.history!.items[0]]);
+      const wrongMode = await api(ctx.app, 'GET', historyPath + `?order=desc&cursor=${after}`, {
+        token: ctx.harness.tokens.own_a,
+      });
+      expect(wrongMode.body).toMatchObject({ code: 'INVALID_CURSOR' });
+      const runtimesAfterRead = await ctx.harness.adminSql`
+        select id, state from control.runtimes where session_id = ${sessionId}
+      `;
+      expect(runtimesAfterRead).toEqual([{ id: runtime.runtimeId, state: 'stopped' }]);
 
       // Overflow signal with a successful agent reconcile fails the Turn with journal_sync_failed.
       await ctx.harness.adminSql`
