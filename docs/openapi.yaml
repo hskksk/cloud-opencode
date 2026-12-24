@@ -150,7 +150,7 @@ paths:
             $ref: '#/components/schemas/SessionPhase'
         - name: q
           in: query
-          description: NFKC 正規化した全検索語を、タイトル（無題なら短縮 ID）、リポジトリ URL、ref と大文字小文字を区別せず部分照合する。
+          description: NFKC 正規化した全検索語を、タイトル（無題なら短縮 ID）、リポジトリ URL、ref と大文字小文字を区別せず部分照合する。制御文字は 400 を返す。
           schema:
             type: string
             maxLength: 120
@@ -1360,8 +1360,7 @@ components:
             additionalProperties: false
             properties:
               path: { type: string, minLength: 1 }
-              previousPath: { type: string, minLength: 1 }
-              status: { type: string, enum: [added, modified, deleted, renamed] }
+              status: { type: string, enum: [added, modified, deleted], description: リネームは OpenCode の差分に従い削除と追加で表す。 }
               kind: { type: string, enum: [text, binary, truncated] }
               additions: { type: integer, minimum: 0 }
               deletions: { type: integer, minimum: 0 }

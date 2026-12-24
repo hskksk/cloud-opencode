@@ -1,16 +1,32 @@
 import {
   MessageSchema,
   TurnDiffSchema,
+  TurnArchiveSchema,
   type Message,
   type TurnArchive,
   type TurnDiff,
 } from '@cloud-opencode/contracts';
 import type { OpenCodeV2Adapter } from '@cloud-opencode/opencode-adapter';
+import { z } from 'zod';
+import type { DriveStore } from '../drive.js';
+
+type ArchiveAdapter = Pick<OpenCodeV2Adapter, 'listMessages' | 'diffTurn'>;
+const archivedTerminal = z.strictObject({
+  eventId: z.string(),
+  archive: TurnArchiveSchema.nullable(),
+});
+export interface ArchiveCaptureMetric {
+  durationMs: number;
+  history: boolean;
+  diff: boolean;
+  persisted: boolean;
+}
 
 const archiveBytes = 96 * 1024;
+const patchBytes = 24 * 1024;
 
 async function readHistory(
-  adapter: OpenCodeV2Adapter,
+  adapter: ArchiveAdapter,
   sessionId: string,
   userId: string,
   assistantIds: readonly string[],
@@ -48,7 +64,7 @@ async function readHistory(
 }
 
 async function readDiff(
-  adapter: OpenCodeV2Adapter,
+  adapter: ArchiveAdapter,
   sessionId: string,
   userId: string,
   workspace: string,
@@ -68,7 +84,8 @@ async function readDiff(
       continue;
     }
     const binary = /^(?:GIT binary patch|Binary files .+ differ)$/m.test(patch);
-    const partial = Boolean(more) || Buffer.byteLength(patch) > 24 * 1024;
+    const oversized = Buffer.byteLength(patch) > patchBytes;
+    const partial = Boolean(more) || oversized;
     const entry = {
       path,
       status,
@@ -78,9 +95,12 @@ async function readDiff(
       patch:
         binary || !patch
           ? null
-          : Buffer.from(patch)
-              .subarray(0, 24 * 1024)
-              .toString(),
+          : oversized
+            ? new TextDecoder('utf-8', { ignoreBOM: true }).decode(
+                Buffer.from(patch).subarray(0, patchBytes),
+                { stream: true },
+              )
+            : patch,
     } satisfies TurnDiff['files'][number];
     const size = Buffer.byteLength(JSON.stringify(entry)) + 1;
     if (bytes + size > archiveBytes || files.length >= 100) {
@@ -94,17 +114,18 @@ async function readDiff(
 }
 
 export async function captureTurnArchive(
-  adapter: OpenCodeV2Adapter,
+  adapter: ArchiveAdapter,
   input: {
     sessionId: string;
     userId: string;
     assistantIds: readonly string[];
     workspace: string;
     signal: AbortSignal;
+    timeoutMs: number;
   },
 ): Promise<TurnArchive | undefined> {
   const { sessionId, userId, assistantIds, workspace } = input;
-  const signal = AbortSignal.any([input.signal, AbortSignal.timeout(4_000)]);
+  const signal = AbortSignal.any([input.signal, AbortSignal.timeout(input.timeoutMs)]);
   const [history, diff] = await Promise.allSettled([
     readHistory(adapter, sessionId, userId, assistantIds, signal),
     readDiff(adapter, sessionId, userId, workspace, signal),
@@ -114,4 +135,41 @@ export async function captureTurnArchive(
     ...(history.status === 'fulfilled' ? { history: history.value } : {}),
     ...(diff.status === 'fulfilled' ? { diff: diff.value } : {}),
   };
+}
+
+export async function loadOrCaptureTurnArchive(input: {
+  store: DriveStore;
+  path: string;
+  eventId: string;
+  signal: AbortSignal;
+  capture: () => Promise<TurnArchive | undefined>;
+  report?: (metric: ArchiveCaptureMetric) => void;
+}): Promise<TurnArchive | undefined> {
+  const { store, path, eventId, signal, capture, report } = input;
+  try {
+    const content = await store.readFile(path);
+    const saved = content === null ? undefined : archivedTerminal.parse(JSON.parse(content));
+    if (saved?.eventId === eventId) return saved.archive ?? undefined;
+  } catch {
+    // A missing or unreadable archive must not block terminal delivery.
+  }
+
+  const started = performance.now();
+  const archive = await capture();
+  if (signal.aborted) return archive;
+
+  let persisted = false;
+  try {
+    await store.writeFileAtomic(path, JSON.stringify({ eventId, archive: archive ?? null }));
+    persisted = true;
+  } catch {
+    // The batch can still carry the archive when the sidecar cannot be saved.
+  }
+  report?.({
+    durationMs: Math.round(performance.now() - started),
+    history: archive?.history !== undefined,
+    diff: archive?.diff !== undefined,
+    persisted,
+  });
+  return archive;
 }

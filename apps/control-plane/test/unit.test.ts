@@ -156,6 +156,14 @@ describe('config helpers', () => {
     expect(config.queueTopic).toBe('control-operations');
     expect(config.maxConcurrentRuntimesPerOwner).toBe(2);
     expect(() => loadConfigFromEnv({ API_KEY_PEPPER: 'pepper' })).toThrow(/RUNTIME_TOKEN_SECRET/);
+    expect(() =>
+      loadConfigFromEnv({
+        API_KEY_PEPPER: 'pepper',
+        RUNTIME_TOKEN_SECRET: 'runtime',
+        CONTROL_PLANE_URL: 'https://cp.example/',
+        OPENCODE_ALLOWED_MODELS: 'opencode-go/model,invalid',
+      }),
+    ).toThrow(/OPENCODE_ALLOWED_MODELS/);
   });
 });
 

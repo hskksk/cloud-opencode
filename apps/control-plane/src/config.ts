@@ -1,4 +1,5 @@
 import { createHmac } from 'node:crypto';
+import { ModelRefSchema } from '@cloud-opencode/contracts';
 
 export interface ControlPlaneConfig {
   readonly apiKeyPepper: string;
@@ -8,6 +9,7 @@ export interface ControlPlaneConfig {
   readonly queueTopic: string;
   readonly sandboxRegion: string;
   readonly sandboxTimeoutMs: number;
+  readonly runtimeArchiveTimeoutMs?: number;
   readonly agentPort: number;
   readonly opencodeVersion: string;
   readonly defaultModel: string | null;
@@ -157,6 +159,10 @@ export function deriveRuntimeToken(
 
 export function loadConfigFromEnv(env: NodeJS.ProcessEnv = process.env): ControlPlaneConfig {
   const apiKeyPepper = required(env, 'API_KEY_PEPPER');
+  const allowedModels = listFromEnv(env.OPENCODE_ALLOWED_MODELS);
+  if (allowedModels.some((model) => !ModelRefSchema.safeParse(model).success)) {
+    throw new Error('OPENCODE_ALLOWED_MODELS must contain provider/model IDs');
+  }
   return {
     apiKeyPepper,
     cursorSecret: optionalString(env, 'CURSOR_SIGNING_SECRET') ?? apiKeyPepper,
@@ -165,10 +171,14 @@ export function loadConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Control
     queueTopic: optionalString(env, 'QUEUE_TOPIC') ?? 'control-operations',
     sandboxRegion: optionalString(env, 'SANDBOX_REGION') ?? 'hnd1',
     sandboxTimeoutMs: intFromEnv(env, 'SANDBOX_TIMEOUT_MS', 300_000, { min: 1 }),
+    runtimeArchiveTimeoutMs: intFromEnv(env, 'RUNTIME_ARCHIVE_TIMEOUT_MS', 1500, {
+      min: 1,
+      max: 10_000,
+    }),
     agentPort: intFromEnv(env, 'RUNTIME_AGENT_PORT', 8080, { min: 1, max: 65_535 }),
     opencodeVersion: optionalString(env, 'OPENCODE_VERSION') ?? '2.6.7',
     defaultModel: optionalString(env, 'OPENCODE_DEFAULT_MODEL'),
-    allowedModels: listFromEnv(env.OPENCODE_ALLOWED_MODELS),
+    allowedModels,
     allowedAgents: listFromEnv(env.OPENCODE_ALLOWED_AGENTS),
     githubAllowedRepositories: parseGithubAllowedRepositories(env.GITHUB_ALLOWED_REPOSITORIES),
     maxConcurrentRuntimesPerOwner: intFromEnv(env, 'MAX_CONCURRENT_RUNTIMES_PER_OWNER', 1, {

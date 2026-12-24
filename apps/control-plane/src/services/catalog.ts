@@ -39,7 +39,11 @@ export function assertAllowedSelection(
   config: ControlPlaneConfig,
   input: { model?: string; agent?: string },
 ) {
-  if (input.model && config.allowedModels.length && !config.allowedModels.includes(input.model)) {
+  if (
+    input.model &&
+    (!ModelRefSchema.safeParse(input.model).success ||
+      (config.allowedModels.length && !config.allowedModels.includes(input.model)))
+  ) {
     throw new ApiProblemError('INVALID_REQUEST', { detail: 'Model is not allowed' });
   }
   if (input.agent && config.allowedAgents?.length && !config.allowedAgents.includes(input.agent)) {

@@ -9,6 +9,8 @@ import {
 } from '@cloud-opencode/contracts';
 import type { Runtime, Session, SseEvent, Turn } from '@cloud-opencode/contracts';
 
+import { matchesSessionQuery, normalizeSessionQuery } from '../../src/features/proposed-api';
+
 export const consoleUrl = 'http://127.0.0.1:3100';
 export const fixtureUrl = 'http://127.0.0.1:3101';
 export const mockConsoleUrl = 'http://127.0.0.1:3102';
@@ -57,6 +59,9 @@ const turns = new Map<string, Turn>();
 const sends = new Map<string, string>();
 const metrics = {
   history: 0,
+  storedHistory: 0,
+  searches: 0,
+  diffs: 0,
   sends: 0,
   turnCount: 0,
   aborts: 0,
@@ -222,14 +227,30 @@ async function handle(request: IncomingMessage, response: ServerResponse) {
   if (request.headers.authorization !== `Bearer ${fixtureBearer}`)
     return problem(response, 401, 'UNAUTHORIZED');
   if (url.pathname === '/v1/health') return json(response, { status: 'ok' });
+  if (url.pathname === '/v1/catalog')
+    return json(response, {
+      models: [
+        { id: 'opencode-go/example', label: 'Example', providerId: 'opencode-go' },
+        { id: 'opencode-go/fast', label: 'Fast', providerId: 'opencode-go' },
+      ],
+      agents: [
+        { id: 'build', label: 'Build' },
+        { id: 'plan', label: 'Plan' },
+      ],
+      defaults: { model: 'opencode-go/example', agent: 'build' },
+    });
   const [, version, resource, id, operation, subId, detail] = url.pathname.split('/');
   if (version !== 'v1' || resource !== 'sessions')
     return problem(response, 404, 'SESSION_NOT_FOUND');
   const method = request.method;
   if (!id && method === 'GET') {
     const phase = url.searchParams.get('phase');
+    const query = normalizeSessionQuery(url.searchParams.get('q') ?? '');
+    if (query) metrics.searches++;
     return json(response, {
-      items: [...sessions.values()].filter((session) => !phase || session.phase === phase),
+      items: [...sessions.values()].filter(
+        (session) => (!phase || session.phase === phase) && matchesSessionQuery(session, query),
+      ),
       nextCursor: null,
     });
   }
@@ -291,6 +312,26 @@ async function handle(request: IncomingMessage, response: ServerResponse) {
     const turn = turns.get(subId);
     if (!turn || turn.sessionId !== session.id) return problem(response, 404, 'TURN_NOT_FOUND');
     if (detail === 'events') return serveEvents(request, response, turn);
+    if (detail === 'diff') {
+      metrics.diffs++;
+      return json(response, {
+        status: turn.status === 'completed' ? 'ready' : 'pending',
+        files:
+          turn.status === 'completed'
+            ? [
+                {
+                  path: 'src/index.ts',
+                  status: 'modified',
+                  kind: 'text',
+                  additions: 1,
+                  deletions: 1,
+                  patch: '@@ -1 +1 @@\n-old\n+relay fixture',
+                },
+              ]
+            : [],
+        truncated: false,
+      });
+    }
     return json(response, turn);
   }
   if (operation === 'messages' && method === 'POST') {
@@ -331,21 +372,29 @@ async function handle(request: IncomingMessage, response: ServerResponse) {
     return json(response, turn, 202);
   }
   if (operation === 'messages') {
-    metrics.history++;
-    if (!session.opencodeSessionId) return json(response, { items: [], nextCursor: null });
+    const stored = url.searchParams.get('runtime') === 'never';
+    if (stored) metrics.storedHistory++;
+    else metrics.history++;
+    if (!session.opencodeSessionId)
+      return json(response, {
+        items: [],
+        nextCursor: null,
+        ...(stored && { availability: 'complete' }),
+      });
     const first = [...turns.values()].find((turn) => turn.sessionId === session.id);
     const assistant = first?.opencodeAssistantMessageIds[0];
     const item = {
       id: assistant,
       type: 'assistant',
       time: { created: atMs },
-      content: [{ type: 'text', text: '保存済みの応答。' }],
+      content: [{ type: 'text', text: stored ? '日本語の応答です。' : '保存済みの応答。' }],
     };
-    if (session.runtime.state === 'stopped')
+    if (!stored && session.runtime.state === 'stopped')
       sessions.set(session.id, { ...session, runtime: ready, phase: 'idle' });
     return json(response, {
       items: assistant ? [item] : [],
-      nextCursor: assistant && !url.searchParams.has('cursor') ? 'next' : null,
+      nextCursor: !stored && assistant && !url.searchParams.has('cursor') ? 'next' : null,
+      ...(stored && { availability: assistant ? 'partial' : 'complete' }),
     });
   }
   if (operation === 'runtime') {

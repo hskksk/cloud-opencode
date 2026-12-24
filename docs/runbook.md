@@ -37,6 +37,7 @@
 | `RUNTIME_TOKEN_SECRET` | Vercel secret | Runtime token の HMAC 鍵 |
 | `CURSOR_SIGNING_SECRET` | Vercel secret | 一覧 cursor 署名（未指定時は `API_KEY_PEPPER`） |
 | `SUPABASE_URL` / `SUPABASE_SECRET_KEY` | Vercel secret | Realtime Broadcast（任意） |
+| `RUNTIME_ARCHIVE_TIMEOUT_MS` | Control Plane / Runtime Agent | 終端 Turn の履歴・差分取得の上限。既定値 1500 ms。ログの `turn_archive_capture` に所要時間と保存結果を記録する。 |
 | `OPENCODE_GO_API_KEY` / `GITHUB_TOKEN` | Vercel secret | egress brokering 元（Sandbox へ渡さない） |
 | `RATE_LIMIT_PER_MINUTE` / `RATE_LIMIT_WRITE_PER_MINUTE` | Vercel | owner 単位 rate limit（既定 600 / 120、0 で無効） |
 | `LOG_LEVEL` | Vercel | JSON logger の出力下限（既定 `info`） |

@@ -10,7 +10,6 @@ const statuses = {
   added: '追加',
   modified: '変更',
   deleted: '削除',
-  renamed: '名前変更',
 };
 
 function patchLines(patch: string) {
@@ -97,11 +96,6 @@ export function TurnChanges({ sessionId, turn }: { sessionId: string; turn?: Tur
                   </li>
                 ))}
               </ul>
-              {file.previousPath && (
-                <p className="small mono">
-                  {file.previousPath} → {file.path}
-                </p>
-              )}
               {file.kind === 'binary' && <p className="small">バイナリファイルです。</p>}
               {file.kind === 'truncated' && <p className="small">差分の一部を表示しています。</p>}
               {file.patch && (

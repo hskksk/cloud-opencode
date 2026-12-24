@@ -79,6 +79,11 @@ describeIntegration('control-plane public API integration', () => {
       async (harness, app) => {
         const token = harness.tokens.own_a;
         expect((await api(app, 'GET', '/v1/catalog')).status).toBe(401);
+        for (const invalid of ['%00', 'archive%7Fnotes']) {
+          expect(
+            (await api(app, 'GET', `/v1/sessions?q=${invalid}`, { token })).body,
+          ).toMatchObject({ status: 400, code: 'INVALID_REQUEST' });
+        }
         expect((await api(app, 'GET', '/v1/catalog', { token })).body).toMatchObject({
           models: [{ id: 'opencode-go/fast' }],
           agents: [{ id: 'plan' }],

@@ -5,6 +5,7 @@ import {
   normalizeSessionQuery,
   SESSION_ID_PATTERN,
   SessionListSchema,
+  SessionQuerySchema,
   SessionPhaseSchema,
   UpdateSessionRequestSchema,
   type CreateSessionRequest,
@@ -114,9 +115,13 @@ export class SessionService {
 
   async list(input: ListSessionsServiceInput): Promise<SessionList> {
     const phase = input.phase ?? null;
-    if ((input.q?.length ?? 0) > 120)
-      throw new ApiProblemError('INVALID_REQUEST', { detail: 'q must be at most 120 characters' });
-    const q = normalizeSessionQuery(input.q ?? '') || undefined;
+    const query = SessionQuerySchema.safeParse(input.q ?? '');
+    if (!query.success) {
+      throw new ApiProblemError('INVALID_REQUEST', {
+        detail: 'q must be at most 120 characters and contain no control characters',
+      });
+    }
+    const q = normalizeSessionQuery(query.data) || undefined;
     let cursorPayload: {
       createdAt: string;
       id: string;

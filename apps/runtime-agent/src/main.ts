@@ -64,6 +64,8 @@ export async function runRuntimeAgentMain(env: NodeJS.ProcessEnv = process.env):
     opencodeProcess: processManager,
     controlPlane,
     baseEnv: env,
+    onArchiveCapture: (metric) =>
+      console.info(JSON.stringify({ event: 'turn_archive_capture', ...metric })),
     onFinalize: async () => {
       closeAgentServer?.();
     },

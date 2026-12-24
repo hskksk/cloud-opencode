@@ -54,6 +54,11 @@ export function buildBootstrapConfig(
     controlPlaneUrl: config.controlPlaneUrl,
     ...(model ? { model } : {}),
     allowedModels: [...config.allowedModels],
+    ...(config.runtimeArchiveTimeoutMs === undefined
+      ? {}
+      : {
+          extraEnv: { RUNTIME_ARCHIVE_TIMEOUT_MS: String(config.runtimeArchiveTimeoutMs) },
+        }),
     readinessTimeoutMs: 60_000,
     readinessPollIntervalMs: 200,
   };

@@ -43,6 +43,10 @@ test('authenticates, creates, retries, reconnects, reads, edits, aborts and dele
   await page
     .getByLabel('GitHub リポジトリ', { exact: true })
     .fill('https://github.com/example/console');
+  await page
+    .getByRole('combobox', { name: 'モデル', exact: true })
+    .selectOption('opencode-go/example');
+  await page.getByRole('combobox', { name: 'エージェント', exact: true }).selectOption('plan');
   await page.getByRole('button', { name: 'セッションを作成' }).click();
   await expect(page.getByRole('heading', { name: '検証セッション' })).toBeVisible();
   expect((await metrics()).history).toBe(0);
@@ -64,16 +68,19 @@ test('authenticates, creates, retries, reconnects, reads, edits, aborts and dele
   await expect(page.getByRole('link', { name: /検証セッション/ })).toHaveCount(0);
   await search.fill('検証 EXAMPLE/CONSOLE');
   await expect(page.getByRole('link', { name: /検証セッション.*example\/console/ })).toBeVisible();
+  await expect.poll(async () => (await metrics()).searches).toBeGreaterThan(0);
   await search.clear();
 
   const prompt = page.getByRole('textbox', { name: 'OpenCode への指示' });
   const settings = page.locator('.composer-options summary');
-  await expect(settings).toContainText('モデル 既定');
+  await expect(settings).toContainText('モデル Example');
   await settings.click();
-  await page.getByRole('textbox', { name: 'モデル', exact: true }).fill('opencode-go/example');
-  await expect(settings).toContainText('opencode-go/example');
+  await page
+    .getByRole('combobox', { name: 'モデル', exact: true })
+    .selectOption('opencode-go/fast');
+  await expect(settings).toContainText('モデル Fast');
   await page.getByRole('button', { name: 'セッションの既定値に戻す' }).click();
-  await expect(settings).toContainText('モデル 既定');
+  await expect(settings).toContainText('モデル Example');
   await settings.click();
   await prompt.fill('最初の指示');
   await prompt.press('Shift+Enter');
@@ -111,10 +118,16 @@ test('authenticates, creates, retries, reconnects, reads, edits, aborts and dele
   await expect(page.getByText('日本語の応答です。', { exact: true })).toHaveCount(1);
   await details.click();
   await page.getByRole('button', { name: '停止', exact: true }).click();
-  await expect(page.getByRole('button', { name: '起動して履歴を読む' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Runtime を起動して履歴を読む' })).toBeVisible();
+  await expect.poll(async () => (await metrics()).storedHistory).toBeGreaterThan(0);
   expect((await metrics()).history).toBe(0);
   await expect(page.getByText('vol_BROWSER')).toBeVisible();
-  await page.getByRole('button', { name: '起動して履歴を読む' }).click();
+  await page.getByRole('button', { name: '差分を表示' }).click();
+  await expect(page.getByLabel('src/index.ts の差分')).toContainText('+relay fixture');
+  expect((await metrics()).diffs).toBeGreaterThan(0);
+  expect((await metrics()).history).toBe(0);
+  await page.getByRole('button', { name: 'Runtime を起動して履歴を読む' }).click();
+  await page.getByRole('button', { name: '実行情報', exact: true }).click();
   await expect(page.getByText('保存済みの応答。', { exact: true })).toHaveCount(1);
   await expect(page.getByText('日本語の応答です。', { exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: '以前の会話を取得' }).click();

@@ -33,6 +33,7 @@ export const RuntimeAgentConfigSchema = z.object({
   readyPollIntervalMs: z.number().int().min(1).default(250),
   eventReconnectDelayMs: z.number().int().min(0).default(250),
   eventBatchDelayMs: z.number().int().min(0).default(25),
+  archiveTimeoutMs: z.number().int().min(1).max(10_000).default(1_500),
   eventBatchMaxEvents: z.number().int().min(1).default(100),
   eventBatchMaxBytes: z
     .number()
@@ -137,6 +138,7 @@ export function loadRuntimeAgentConfigFromEnv(env: NodeJS.ProcessEnv): RuntimeAg
       ? {}
       : { opencodeDefaultModel: defaultModelRaw }),
     opencodeAllowedModels: allowedModels,
+    archiveTimeoutMs: parseIntValue(env, 'RUNTIME_ARCHIVE_TIMEOUT_MS'),
     heartbeatIntervalMs,
     idleTimeoutMs,
     modelCatalogWaitMs,
