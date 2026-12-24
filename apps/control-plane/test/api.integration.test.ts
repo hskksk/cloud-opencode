@@ -6,6 +6,7 @@ import {
   SessionSchema,
   type Session,
 } from '@cloud-opencode/contracts';
+import { createPublicApiHandler, type VercelHandler } from '../src/functions/public-api.js';
 import { createApp, type AppEnv, type ControlPlaneRouteExtensions } from '../src/http/app.js';
 import { generateApiKey } from '../src/services/api-keys.js';
 import { createHarness, hasDatabase, seedApiKey, seedOwner, type TestHarness } from './helpers.js';
@@ -20,7 +21,7 @@ interface ApiResult<T = unknown> {
 }
 
 async function api<T = unknown>(
-  app: Hono<AppEnv>,
+  app: Hono<AppEnv> | VercelHandler,
   method: string,
   path: string,
   options: {
@@ -36,11 +37,12 @@ async function api<T = unknown>(
     headers['content-type'] = 'application/json';
     body = JSON.stringify(options.body);
   }
-  const response = await app.request(`https://api.test${path}`, {
+  const request = new Request(`https://api.test${path}`, {
     method,
     headers,
     ...(body === undefined ? {} : { body }),
   });
+  const response = await (typeof app === 'function' ? app(request) : app.request(request));
   const text = await response.text();
   let parsed: unknown = undefined;
   if (text.length > 0) {
@@ -67,6 +69,23 @@ async function withHarness<T>(
 }
 
 describeIntegration('control-plane public API integration', () => {
+  it('serves the public API through the Vercel rewrite handler', async () => {
+    await withHarness({}, async (harness) => {
+      const handler = createPublicApiHandler(harness.container);
+      expect((await api(handler, 'GET', '/v1/health')).body).toEqual({ status: 'ok' });
+      expect((await api(handler, 'GET', '/api/v1/health')).body).toEqual({ status: 'ok' });
+      expect((await api(handler, 'GET', '/api/handler?__path=/v1/health')).body).toEqual({
+        status: 'ok',
+      });
+      expect((await api(handler, 'GET', '/api/handler?__path=/v1/sessions')).status).toBe(401);
+      const list = await api(handler, 'GET', '/api/handler?__path=/v1/sessions&limit=1', {
+        token: harness.tokens.own_a,
+      });
+      expect(list.status).toBe(200);
+      expect(SessionListSchema.parse(list.body).items).toEqual([]);
+    });
+  });
+
   it('serves unauthenticated health and returns RFC 9457 problems for auth failures', async () => {
     await withHarness({}, async (harness, app) => {
       const health = await api(app, 'GET', '/v1/health');

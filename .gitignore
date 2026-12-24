@@ -24,6 +24,9 @@ supabase/.branches/
 # Logs
 *.log
 
+# Vercel function bundles (generated during Vercel builds)
+vercel-bundles/
+
 # Next.js
 .next/
 next-env.d.ts
