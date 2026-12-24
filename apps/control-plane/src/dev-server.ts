@@ -23,9 +23,9 @@ import { createJsonLogger, parseLogLevel } from './util/logging.js';
  * - Vercel Realtime -> NoopRealtimeWakeService (default of createControlPlane)
  *
  * DATABASE_URL (local Supabase or any Postgres), API_KEY_PEPPER and
- * RUNTIME_TOKEN_SECRET are still required. CONTROL_PLANE_URL defaults to the
- * local listen address. `.env.local` and `.env` are loaded when present
- * without overriding already-exported variables.
+ * RUNTIME_TOKEN_SECRET are still required. The Control Plane callback URL is
+ * derived from the actual local listen address. `.env.local` and `.env` are
+ * loaded when present without overriding already-exported variables.
  */
 
 const DEFAULT_PORT = 3000;
@@ -108,6 +108,12 @@ function boundPortOf(server: ReturnType<typeof serve>, fallback: number): Promis
   });
 }
 
+function closeHttpServer(server: ReturnType<typeof serve>): Promise<void> {
+  return new Promise((resolveClose) => {
+    server.close(() => resolveClose());
+  });
+}
+
 export async function startDevServer(options: DevServerOptions = {}): Promise<DevServerHandle> {
   const stdout = options.stdout ?? ((text: string) => process.stdout.write(text));
   const cwd = options.cwd ?? process.cwd();
@@ -116,106 +122,129 @@ export async function startDevServer(options: DevServerOptions = {}): Promise<De
 
   const port = parsePort(env.PORT);
   const host = env.HOST?.trim() || DEFAULT_HOST;
-  const config = loadConfigFromEnv({
-    ...env,
-    CONTROL_PLANE_URL: env.CONTROL_PLANE_URL ?? `http://${host}:${port}`,
-  });
-  const logger = createJsonLogger({ level: parseLogLevel(env.LOG_LEVEL) ?? 'info' });
-  const dbHandle = createDbFromEnv(env);
-  const providers = createFakeProviders();
-  const queue = new FakeQueuePublisher({ dedupe: false });
-  const container = createControlPlane({
-    db: dbHandle.db,
-    config,
-    providers: { volumes: providers.volumes, runtimes: providers.runtimes },
-    queue,
-    logger,
-    afterCommit: (task) => {
-      task().catch((error: unknown) => {
-        logger.warn?.('dev_after_commit_failed', { code: errorCode(error) });
-      });
+  let app: ReturnType<typeof createApp> | null = null;
+  const server = serve({
+    fetch: (request) => {
+      if (app === null) return new Response('Service Unavailable', { status: 503 });
+      return app.fetch(request);
     },
+    port,
+    hostname: host,
   });
-  const app = createApp(container, createT09RouteExtensions(container));
-  const server = serve({ fetch: (request) => app.fetch(request), port, hostname: host });
-  // PORT=0 binds an ephemeral port; the URL must report the actual port.
-  const boundPort = await boundPortOf(server, port);
-
-  // Drain everything the outbox publisher put on the in-memory queue through
-  // the same OperationWorker the Vercel Queue consumer uses.
-  let cursor = 0;
-  let draining = false;
-  const drain = async (): Promise<void> => {
-    if (draining) return;
-    draining = true;
-    try {
-      while (cursor < queue.accepted.length) {
-        const message = queue.accepted[cursor];
-        cursor += 1;
-        if (message === undefined) continue;
-        const operationId =
-          typeof message.payload.operationId === 'string' ? message.payload.operationId : null;
-        try {
-          const outcome = await container.worker.handleMessage(message.payload, {
-            messageId: message.idempotencyKey,
-            deliveryCount: 1,
-          });
-          logger.info?.('dev_queue_message_processed', {
-            operationId,
-            outcome: outcome.outcome,
-          });
-        } catch (error) {
-          logger.error?.('dev_queue_message_failed', {
-            operationId,
-            code: errorCode(error),
-          });
-        }
-      }
-    } finally {
-      draining = false;
-    }
-  };
-  const drainTimer = setInterval(() => void drain(), QUEUE_DRAIN_INTERVAL_MS);
-
-  let reaperTimer: NodeJS.Timeout | null = null;
-  if (env.DEV_REAPER === '1') {
-    reaperTimer = setInterval(() => {
-      container.reaper
-        .runOnce()
-        .then((summary) => {
-          logger.info?.('dev_reaper_run', {
-            errors: summary.errors.length,
-            recoveredTurns: summary.recoveredTurns,
-            scheduledDeletes: summary.scheduledDeletes,
-            purgedTombstones: summary.purgedTombstones,
-          });
-        })
-        .catch((error: unknown) => {
-          logger.error?.('dev_reaper_failed', { code: errorCode(error) });
-        });
-    }, REAPER_INTERVAL_MS);
+  // PORT=0 binds an ephemeral port; the callback URL must use the actual port.
+  let boundPort: number;
+  try {
+    boundPort = await boundPortOf(server, port);
+  } catch (error) {
+    await closeHttpServer(server);
+    throw error;
   }
-
   const url = `http://${host}:${boundPort}`;
-  stdout('cloud-opencode control plane dev server\n');
-  stdout(`  url: ${url}\n`);
-  stdout(`  env files: ${loadedEnvFiles.length === 0 ? '(none)' : loadedEnvFiles.join(', ')}\n`);
-  stdout('  providers: fake (Vercel Sandbox / Drive / Queue are not used)\n');
-  stdout(`  reaper: ${reaperTimer === null ? 'off (set DEV_REAPER=1 to enable)' : 'every 60s'}\n`);
-  stdout('  api key: create one with scripts/manage-api-key.ts if needed\n');
+  let dbHandle: ReturnType<typeof createDbFromEnv> | null = null;
+  let drainTimer: NodeJS.Timeout | null = null;
+  let reaperTimer: NodeJS.Timeout | null = null;
 
-  let closed = false;
-  const close = async (): Promise<void> => {
-    if (closed) return;
-    closed = true;
-    clearInterval(drainTimer);
-    if (reaperTimer !== null) clearInterval(reaperTimer);
-    await new Promise<void>((resolveClose) => {
-      server.close(() => resolveClose());
+  try {
+    const config = loadConfigFromEnv(env, { controlPlaneUrl: url });
+    const logger = createJsonLogger({ level: parseLogLevel(env.LOG_LEVEL) ?? 'info' });
+    dbHandle = createDbFromEnv(env);
+    const providers = createFakeProviders();
+    const queue = new FakeQueuePublisher({ dedupe: false });
+    const container = createControlPlane({
+      db: dbHandle.db,
+      config,
+      providers: { volumes: providers.volumes, runtimes: providers.runtimes },
+      queue,
+      logger,
+      afterCommit: (task) => {
+        task().catch((error: unknown) => {
+          logger.warn?.('dev_after_commit_failed', { code: errorCode(error) });
+        });
+      },
     });
-    await dbHandle.close();
-  };
-  return { url, queue, close };
+    const localApp = createApp(container, createT09RouteExtensions(container));
+    app = localApp;
+
+    // Drain everything the outbox publisher put on the in-memory queue through
+    // the same OperationWorker the Vercel Queue consumer uses.
+    let cursor = 0;
+    let draining = false;
+    const drain = async (): Promise<void> => {
+      if (draining) return;
+      draining = true;
+      try {
+        while (cursor < queue.accepted.length) {
+          const message = queue.accepted[cursor];
+          cursor += 1;
+          if (message === undefined) continue;
+          const operationId =
+            typeof message.payload.operationId === 'string' ? message.payload.operationId : null;
+          try {
+            const outcome = await container.worker.handleMessage(message.payload, {
+              messageId: message.idempotencyKey,
+              deliveryCount: 1,
+            });
+            logger.info?.('dev_queue_message_processed', {
+              operationId,
+              outcome: outcome.outcome,
+            });
+          } catch (error) {
+            logger.error?.('dev_queue_message_failed', {
+              operationId,
+              code: errorCode(error),
+            });
+          }
+        }
+      } finally {
+        draining = false;
+      }
+    };
+    drainTimer = setInterval(() => void drain(), QUEUE_DRAIN_INTERVAL_MS);
+
+    if (env.DEV_REAPER === '1') {
+      reaperTimer = setInterval(() => {
+        container.reaper
+          .runOnce()
+          .then((summary) => {
+            logger.info?.('dev_reaper_run', {
+              errors: summary.errors.length,
+              recoveredTurns: summary.recoveredTurns,
+              scheduledDeletes: summary.scheduledDeletes,
+              purgedTombstones: summary.purgedTombstones,
+            });
+          })
+          .catch((error: unknown) => {
+            logger.error?.('dev_reaper_failed', { code: errorCode(error) });
+          });
+      }, REAPER_INTERVAL_MS);
+    }
+
+    stdout('cloud-opencode control plane dev server\n');
+    stdout(`  url: ${url}\n`);
+    stdout(`  env files: ${loadedEnvFiles.length === 0 ? '(none)' : loadedEnvFiles.join(', ')}\n`);
+    stdout('  providers: fake (Vercel Sandbox / Drive / Queue are not used)\n');
+    stdout(
+      `  reaper: ${reaperTimer === null ? 'off (set DEV_REAPER=1 to enable)' : 'every 60s'}\n`,
+    );
+    stdout('  api key: create one with scripts/manage-api-key.ts if needed\n');
+
+    let closed = false;
+    const close = async (): Promise<void> => {
+      if (closed) return;
+      closed = true;
+      if (drainTimer !== null) clearInterval(drainTimer);
+      if (reaperTimer !== null) clearInterval(reaperTimer);
+      await closeHttpServer(server);
+      await dbHandle?.close();
+    };
+    return { url, queue, close };
+  } catch (error) {
+    if (drainTimer !== null) clearInterval(drainTimer);
+    if (reaperTimer !== null) clearInterval(reaperTimer);
+    await closeHttpServer(server);
+    await dbHandle?.close().catch(() => undefined);
+    throw error;
+  }
 }
 
 async function main(): Promise<void> {

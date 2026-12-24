@@ -60,8 +60,8 @@ pnpm dev:control-plane
 - `PORT`（既定 3000、`0` で空きポート）、`HOST`（既定 `127.0.0.1`）、`LOG_LEVEL`、
   `DEV_REAPER=1`（60 秒ごとに Reaper 実行）を環境変数で指定できます。
 - `.env.local` / `.env` があれば起動時に読み込みます（export 済みの値を上書きしません）。
-- `CONTROL_PLANE_URL` 未設定時は `http://<HOST>:<PORT>` を使います（`PORT=0` の場合は
-  明示設定してください）。
+- Runtime callback 用の Control Plane URL は、実際に listen した `http://<HOST>:<PORT>` から
+  自動導出します（`CONTROL_PLANE_URL` 環境変数は読みません）。
 - API key は `scripts/manage-api-key.ts` で作成します（[runbook](../../docs/runbook.md) §2）。
 - 実際の Sandbox / Drive / Queue / cron は動かないため、実機 E2E は `vercel dev` または
   Vercel 上の検証環境で行います。

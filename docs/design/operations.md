@@ -11,7 +11,7 @@
 | `SUPABASE_URL` / `SUPABASE_SECRET_KEY` | Vercel secret | Realtime Broadcast / server-side subscription |
 | `API_KEY_PEPPER` | Vercel secret | 公開 API キーの HMAC |
 | `RUNTIME_TOKEN_SECRET` | Vercel secret | Runtime token の導出 |
-| `CONTROL_PLANE_URL` | Vercel / agent 起動設定 | agent callback 先 |
+| `CONTROL_PLANE_URL` | agent 起動設定（Control Plane が自動注入） | agent callback 先。Vercel では system environment variable から自動導出し、環境変数として手動設定しない |
 | `SANDBOX_REGION` | Vercel | 既定 `hnd1` |
 | `SANDBOX_TIMEOUT_MS` | Vercel | Runtime の timeout |
 | `OPENCODE_VERSION` | Vercel / image | 固定する CLI version |

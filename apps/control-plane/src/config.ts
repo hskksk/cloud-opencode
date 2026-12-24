@@ -154,13 +154,52 @@ export function deriveRuntimeToken(
     .digest('base64url');
 }
 
-export function loadConfigFromEnv(env: NodeJS.ProcessEnv = process.env): ControlPlaneConfig {
+export interface LoadConfigOptions {
+  // Internal override for non-Vercel servers (the local dev server supplies
+  // the address it actually bound). Not a user-facing environment variable.
+  readonly controlPlaneUrl?: string;
+}
+
+function withProtocol(rawHost: string): string {
+  const host = rawHost.trim();
+  if (/^https?:\/\//i.test(host)) return host;
+  const loopback = /^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(host);
+  return `${loopback ? 'http' : 'https'}://${host}`;
+}
+
+function controlPlaneUrlFromVercel(env: NodeJS.ProcessEnv): string | null {
+  const vercelEnv = optionalString(env, 'VERCEL_ENV');
+  if (vercelEnv === null) return null;
+  const productionHost = optionalString(env, 'VERCEL_PROJECT_PRODUCTION_URL');
+  const deploymentHost = optionalString(env, 'VERCEL_URL');
+  const host =
+    vercelEnv === 'production'
+      ? (productionHost ?? deploymentHost)
+      : (deploymentHost ?? productionHost);
+  if (host === null) return null;
+  return withProtocol(host).replace(/\/+$/, '');
+}
+
+export function loadConfigFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+  options: LoadConfigOptions = {},
+): ControlPlaneConfig {
   const apiKeyPepper = required(env, 'API_KEY_PEPPER');
+  const runtimeTokenSecret = required(env, 'RUNTIME_TOKEN_SECRET');
+  const controlPlaneUrl =
+    options.controlPlaneUrl !== undefined
+      ? withProtocol(options.controlPlaneUrl).replace(/\/+$/, '')
+      : controlPlaneUrlFromVercel(env);
+  if (controlPlaneUrl === null) {
+    throw new Error(
+      'Control Plane URL is only derived from Vercel system environment variables outside the local dev server',
+    );
+  }
   return {
     apiKeyPepper,
     cursorSecret: optionalString(env, 'CURSOR_SIGNING_SECRET') ?? apiKeyPepper,
-    runtimeTokenSecret: required(env, 'RUNTIME_TOKEN_SECRET'),
-    controlPlaneUrl: required(env, 'CONTROL_PLANE_URL').replace(/\/+$/, ''),
+    runtimeTokenSecret,
+    controlPlaneUrl,
     queueTopic: optionalString(env, 'QUEUE_TOPIC') ?? 'control-operations',
     sandboxRegion: optionalString(env, 'SANDBOX_REGION') ?? 'hnd1',
     sandboxTimeoutMs: intFromEnv(env, 'SANDBOX_TIMEOUT_MS', 300_000, { min: 1 }),

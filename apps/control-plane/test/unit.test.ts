@@ -148,7 +148,11 @@ describe('config helpers', () => {
     const config = loadConfigFromEnv({
       API_KEY_PEPPER: 'pepper',
       RUNTIME_TOKEN_SECRET: 'runtime',
-      CONTROL_PLANE_URL: 'https://cp.example/',
+      VERCEL_ENV: 'production',
+      VERCEL_PROJECT_PRODUCTION_URL: 'cp.example',
+      VERCEL_URL: 'deployment.example',
+      // Ignored: the Control Plane never reads a manually configured URL.
+      CONTROL_PLANE_URL: 'https://ignored.example/',
       MAX_CONCURRENT_RUNTIMES_PER_OWNER: '2',
     });
     expect(config.cursorSecret).toBe('pepper');
@@ -156,6 +160,24 @@ describe('config helpers', () => {
     expect(config.queueTopic).toBe('control-operations');
     expect(config.maxConcurrentRuntimesPerOwner).toBe(2);
     expect(() => loadConfigFromEnv({ API_KEY_PEPPER: 'pepper' })).toThrow(/RUNTIME_TOKEN_SECRET/);
+  });
+
+  it('derives the Control Plane URL from Vercel system environment variables', () => {
+    const preview = loadConfigFromEnv({
+      API_KEY_PEPPER: 'pepper',
+      RUNTIME_TOKEN_SECRET: 'runtime',
+      VERCEL_ENV: 'preview',
+      VERCEL_PROJECT_PRODUCTION_URL: 'cp.example',
+      VERCEL_URL: 'branch-deploy.vercel.app',
+    });
+    expect(preview.controlPlaneUrl).toBe('https://branch-deploy.vercel.app');
+    expect(() =>
+      loadConfigFromEnv({
+        API_KEY_PEPPER: 'pepper',
+        RUNTIME_TOKEN_SECRET: 'runtime',
+        CONTROL_PLANE_URL: 'https://ignored.example',
+      }),
+    ).toThrow(/Vercel system environment/);
   });
 });
 

@@ -220,7 +220,8 @@ describe('rate limit config', () => {
   const baseEnv: NodeJS.ProcessEnv = {
     API_KEY_PEPPER: 'pepper',
     RUNTIME_TOKEN_SECRET: 'runtime-secret',
-    CONTROL_PLANE_URL: 'http://localhost:3000',
+    VERCEL_ENV: 'production',
+    VERCEL_PROJECT_PRODUCTION_URL: 'control-plane.example.test',
   };
 
   it('enables production defaults in loadConfigFromEnv', () => {
