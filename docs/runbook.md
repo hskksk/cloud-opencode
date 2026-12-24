@@ -10,7 +10,7 @@
 
 ## 1. アーキテクチャと運用境界
 
-- **Vercel Functions（Control Plane）**: Hono API。`api/[...route].ts` が公開 API、
+- **Vercel Functions（Control Plane）**: Hono API。`api/handler.ts` が公開 API、
   `api/queues/operations.ts` が operation consumer、`api/outbox/dispatch.ts` が outbox
   dispatcher、cron `/api/cron/reaper` が Reaper を起動します。
 - **Supabase Postgres**: private `control` schema（Data API 非公開、RLS 有効）。

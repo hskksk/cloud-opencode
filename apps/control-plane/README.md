@@ -23,8 +23,14 @@ Hono + Vercel Functions の Control Plane。
 
 ## Vercel Functions
 
-- `api/[...route].ts`: 公開 API（`src/functions/public-api.ts`。認証 middleware は `/v1/*`）。
-  `getDefaultPublicApiHandler()` は T09 route extensions を自動で登録します。
+- `api/handler.ts`: 公開 API（`src/functions/public-api.ts`。認証 middleware は `/v1/*`）。
+  Vercel の非 Next.js Function は `[...route]` の catch-all を扱わないため、`vercel.json` の
+  rewrite で `/v1/*` と `/internal/v1/*` を `/api/handler?__path=...` に渡し、handler 側で
+  元のパスへ復元します。`getDefaultPublicApiHandler()` は T09 route extensions を自動で登録します。
+- `scripts/build-vercel.mjs`: Vercel の `vercel-build` で API エントリを workspace パッケージ
+  込みの自己完結な ESM バンドル（`vercel-bundles/*.mjs`）にし、`api/*.ts` をそれを再 export
+  する薄いラッパーへ置き換えます（Vercel は pnpm workspace のリンク先を Function に
+  同梱しないため）。バンドルは `.gitignore` 対象です。
 - `api/queues/operations.ts`: `@vercel/queue` の `handleCallback` で受ける operation consumer。
   `vercel.json` の `experimentalTriggers` は topic `control-operations` を購読する。
 - `api/outbox/dispatch.ts`: 即時 publish が中断された outbox を再送する dispatcher。
