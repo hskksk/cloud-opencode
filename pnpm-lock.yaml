@@ -173,8 +173,8 @@ importers:
   packages/opencode-adapter:
     dependencies:
       '@opencode/client':
-        specifier: 2.6.4
-        version: 2.6.4(effect@4.1.0)
+        specifier: 2.6.7
+        version: 2.6.7(effect@4.1.0)
 
   packages/runtime-provider:
     dependencies:
@@ -746,8 +746,8 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@opencode/client@2.6.4':
-    resolution: {integrity: sha512-egvDiccmpt426b8Z0+b+yS2a8TOIZbDhCu/sW7BjuvvP+VJQBMUlAABFLkcSZjBd2XHLcpnexJ7QhHIppTNmXw==}
+  '@opencode/client@2.6.7':
+    resolution: {integrity: sha512-fNna0WhAGtfW6PTRwFM469bhlXDzK5JbXWQTCTVa5lJBYIEWr/fbSdeS9a2AVfXbUdD0KeD5e+0TQY5iVNhjmA==}
     peerDependencies:
       effect: 4.1.0
       solid-js: '>=1.9.0'
@@ -757,11 +757,11 @@ packages:
       solid-js:
         optional: true
 
-  '@opencode/protocol@2.6.4':
-    resolution: {integrity: sha512-5GwiYD7cUbywN2RDA7d1MOy4MjkWod2vBRjJsKtIjZt52c42SgObhAacHp1N0Wla9oEwnuxxz2XU9H6JywhCuA==}
+  '@opencode/protocol@2.6.7':
+    resolution: {integrity: sha512-RG/QTyeAax5sHiHyJpkhboiSHOxcrFGbMgHUGAWpLwkfcFZkBLIm2d0/sefzDb1BMyEnkltj7AOXeE4oOUBc8Q==}
 
-  '@opencode/schema@2.6.4':
-    resolution: {integrity: sha512-CErHpzGX+l9RPKaCktQJADAu+Y8mgqW1vDb4uMFubTYIH6jURuq1flMrugaI6DfeG89dkuAYtHljZFXfk3ffvA==}
+  '@opencode/schema@2.6.7':
+    resolution: {integrity: sha512-kxcds3f+0CW9Xq1muuxgroPVezREYdsEpi8mixQTXaoebEwO/1/6zDIkRq3O7DPokyYGkVkFyTz1FMbtbrDXUQ==}
 
   '@oxc-project/types@0.163.0':
     resolution: {integrity: sha512-qhrnX/CaAe5hmDfzReWpZifJ7hJ7hfR4ChsDF355GjyoQAJjB2wXy5aFvJqpNCu1sEevUO45REl7JgtF1X+y8w==}
@@ -2658,19 +2658,19 @@ snapshots:
   '@next/swc-win32-x64-msvc@16.5.3':
     optional: true
 
-  '@opencode/client@2.6.4(effect@4.1.0)':
+  '@opencode/client@2.6.7(effect@4.1.0)':
     dependencies:
-      '@opencode/protocol': 2.6.4
-      '@opencode/schema': 2.6.4
+      '@opencode/protocol': 2.6.7
+      '@opencode/schema': 2.6.7
     optionalDependencies:
       effect: 4.1.0
 
-  '@opencode/protocol@2.6.4':
+  '@opencode/protocol@2.6.7':
     dependencies:
-      '@opencode/schema': 2.6.4
+      '@opencode/schema': 2.6.7
       effect: 4.1.0
 
-  '@opencode/schema@2.6.4':
+  '@opencode/schema@2.6.7':
     dependencies:
       '@standard-schema/spec': 1.1.0
       effect: 4.1.0

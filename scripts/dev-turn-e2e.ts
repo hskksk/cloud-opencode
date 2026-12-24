@@ -1,8 +1,10 @@
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
-import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createWriteStream } from 'node:fs';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer as createNetServer, type AddressInfo } from 'node:net';
+import { homedir, tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { serve } from '@hono/node-server';
 import { createDb, type DbHandle } from '../packages/db/src/client.js';
 import { generateRuntimeId } from '../packages/contracts/src/ids.js';
@@ -11,25 +13,129 @@ import { MockOpenCodeServer } from '../packages/opencode-adapter/src/mock-server
 import { loadRuntimeAgentConfigFromEnv } from '../apps/runtime-agent/src/config.js';
 import { ControlPlaneHttpClient } from '../apps/runtime-agent/src/cp/client.js';
 import { NodeDriveStore } from '../apps/runtime-agent/src/drive.js';
+import { buildOpencodeServeEnv } from '../apps/runtime-agent/src/main.js';
 import { writeDriveMeta } from '../apps/runtime-agent/src/meta.js';
-import type { OpenCodeProcessController } from '../apps/runtime-agent/src/opencode/process.js';
+import {
+  OpenCodeProcessManager,
+  nodeProcessSpawner,
+  type OpenCodeProcessController,
+  type ProcessSpawner,
+} from '../apps/runtime-agent/src/opencode/process.js';
 import { createDrivePaths } from '../apps/runtime-agent/src/paths.js';
 import { createInternalApp } from '../apps/runtime-agent/src/routes/internal.js';
 import { RuntimeAgentService } from '../apps/runtime-agent/src/services/runtime-agent.js';
 import { deriveRuntimeToken } from '../apps/control-plane/src/config.js';
 import { generateApiKey } from '../apps/control-plane/src/services/api-keys.js';
-import { startDevServer } from '../apps/control-plane/src/dev-server.js';
+import { loadEnvFiles, startDevServer } from '../apps/control-plane/src/dev-server.js';
 
 /**
- * Local Turn smoke test without Vercel or a real OpenCode CLI:
+ * Local Turn smoke test without Vercel:
  *   Control Plane dev server (fake Sandbox/Drive/Queue, real Postgres)
  *     -> real runtime-agent service and HTTP routes
- *     -> MockOpenCodeServer (HTTP mock of `opencode serve`).
+ *     -> MockOpenCodeServer (default) or the real local `opencode serve` CLI.
  *
- * Usage: DATABASE_URL=... pnpm exec tsx scripts/dev-turn-e2e.ts
+ * Usage:
+ *   DATABASE_URL=... pnpm exec tsx scripts/dev-turn-e2e.ts
+ *   DATABASE_URL=... pnpm exec tsx scripts/dev-turn-e2e.ts --opencode real --model opencode-go/glm-5
+ *
+ * Real mode starts the local `opencode` CLI using the operator's auth store
+ * (`opencode auth login ...`). The auth store is exported and imported into the
+ * temporary Drive database automatically, so the Drive stays isolated while
+ * HOME/XDG config is reused. Real mode performs actual inference and therefore
+ * consumes provider usage and may incur cost. Key values are never printed.
  */
 
-const TIMEOUT_MS = 60_000;
+const PINNED_OPENCODE_VERSION = '2.6.7';
+
+interface RunOptions {
+  readonly opencode: 'mock' | 'real';
+  readonly model: string | null;
+  readonly opencodeLog: string | null;
+  readonly opencodeLogLevel: string | null;
+  readonly printOpencodeLogs: boolean;
+  readonly printOpencodeEvents: boolean;
+  readonly waitMs: number;
+  readonly prompt: string;
+}
+
+function parseArgs(argv: readonly string[]): RunOptions {
+  let opencode: 'mock' | 'real' = 'mock';
+  let model: string | null = null;
+  let opencodeLog: string | null = null;
+  let opencodeLogLevel: string | null = null;
+  let printOpencodeLogs = false;
+  let printOpencodeEvents = false;
+  let waitMs = 120_000;
+  let prompt = 'Reply with the single word OK.';
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    const value = (): string => {
+      const next = argv[++index];
+      if (next === undefined) throw new Error(`${arg} requires a value`);
+      return next;
+    };
+    if (arg === '--opencode') {
+      const mode = value();
+      if (mode !== 'mock' && mode !== 'real') throw new Error('--opencode must be mock or real');
+      opencode = mode;
+    } else if (arg === '--model') {
+      model = value();
+      if (!/^[^/\s]+\/[^/\s]+$/.test(model)) throw new Error('--model must be provider/model');
+    } else if (arg === '--opencode-log') {
+      opencodeLog = value();
+    } else if (arg === '--opencode-log-level') {
+      opencodeLogLevel = value();
+    } else if (arg === '--opencode-print-logs') {
+      printOpencodeLogs = true;
+    } else if (arg === '--opencode-print-events') {
+      printOpencodeEvents = true;
+    } else if (arg === '--wait-ms') {
+      waitMs = Number(value());
+      if (!Number.isInteger(waitMs) || waitMs < 1_000) {
+        throw new Error('--wait-ms must be an integer >= 1000');
+      }
+    } else if (arg === '--prompt') {
+      prompt = value();
+    } else if (arg === '--help' || arg === '-h') {
+      process.stdout.write(
+        'Usage: dev-turn-e2e [--opencode mock|real] [--model provider/model] [--opencode-log <file>] [--opencode-log-level <level>] [--opencode-print-logs] [--opencode-print-events] [--wait-ms <ms>] [--prompt <text>]\n',
+      );
+      process.exit(0);
+    } else {
+      throw new Error(`Unknown option: ${arg}`);
+    }
+  }
+  return {
+    opencode,
+    model,
+    opencodeLog,
+    opencodeLogLevel,
+    printOpencodeLogs,
+    printOpencodeEvents,
+    waitMs,
+    prompt,
+  };
+}
+
+function formatOpencodeEvent(event: { type: string; data?: unknown }): string {
+  const parts: string[] = [];
+  const record =
+    typeof event.data === 'object' && event.data !== null
+      ? (event.data as Record<string, unknown>)
+      : null;
+  if (record !== null) {
+    for (const key of ['sessionID', 'inboxID', 'assistantMessageID', 'reason'] as const) {
+      if (typeof record[key] === 'string') parts.push(`${key}=${String(record[key])}`);
+    }
+    if (typeof record.delta === 'string') {
+      parts.push(`delta=${JSON.stringify(record.delta.slice(0, 120))}`);
+    }
+    if (record.error !== undefined) {
+      parts.push(`error=${JSON.stringify(record.error).slice(0, 240)}`);
+    }
+  }
+  return `opencode event: ${event.type}${parts.length === 0 ? '' : ` ${parts.join(' ')}`}\n`;
+}
 
 function fail(message: string): never {
   throw new Error(message);
@@ -38,7 +144,7 @@ function fail(message: string): never {
 async function waitFor<T>(
   what: string,
   fn: () => Promise<T | null>,
-  timeoutMs = TIMEOUT_MS,
+  timeoutMs: number,
   intervalMs = 250,
 ): Promise<T> {
   const startedAt = Date.now();
@@ -77,7 +183,96 @@ function mockEvent(input: {
   };
 }
 
+async function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createNetServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address() as AddressInfo;
+      server.close(() => resolve(address.port));
+    });
+  });
+}
+
+async function detectOpencodeVersion(): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('opencode', ['--version'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    let output = '';
+    child.stdout.on('data', (chunk) => {
+      output += String(chunk);
+    });
+    child.once('error', () => reject(new Error('opencode CLI not found on PATH')));
+    child.once('exit', (code) => {
+      const version = output.trim().replace(/^opencode\s+v?/, '');
+      if (code !== 0 || version.length === 0) {
+        reject(new Error(`opencode --version failed (exit ${String(code)})`));
+        return;
+      }
+      resolve(version);
+    });
+  });
+}
+
+interface OpencodeCliResult {
+  readonly code: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+function runOpencode(args: readonly string[], env: NodeJS.ProcessEnv): Promise<OpencodeCliResult> {
+  return new Promise((resolveRun, rejectRun) => {
+    const child = spawn('opencode', [...args], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString('utf8');
+    });
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString('utf8');
+    });
+    child.once('error', rejectRun);
+    child.once('exit', (code) => resolveRun({ code, stdout, stderr }));
+  });
+}
+
+/**
+ * Copies the local auth store into the temporary Drive database:
+ * `auth export` -> private temp file -> `auth import --standalone` (honors
+ * OPENCODE_DB) -> delete the temp file. Credential values are never printed.
+ */
+async function importLocalAuthCredentials(env: Record<string, string>): Promise<void> {
+  const dir = await mkdtemp(join(tmpdir(), 'opencode-auth-'));
+  const file = join(dir, 'auth-export.json');
+  try {
+    const exported = await runOpencode(['auth', 'export'], process.env);
+    if (exported.code !== 0) {
+      throw new Error(
+        `opencode auth export failed (exit ${String(exported.code)}): ${exported.stderr.trim().slice(0, 200)}`,
+      );
+    }
+    // The export contains secrets: private temp file only, removed in finally.
+    await writeFile(file, exported.stdout, { mode: 0o600 });
+    process.stdout.write(
+      'importing local OpenCode credentials into the temporary Drive DB (values are never printed)\n',
+    );
+    const imported = await runOpencode(['auth', 'import', file, '--standalone'], {
+      ...process.env,
+      ...env,
+    });
+    if (imported.code !== 0) {
+      throw new Error(
+        `opencode auth import failed (exit ${String(imported.code)}): ${imported.stderr.trim().slice(0, 200)}`,
+      );
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 async function main(): Promise<number> {
+  const options = parseArgs(process.argv.slice(2));
+  // Same env source as the dev server: .env.local/.env from cwd or workspace root.
+  loadEnvFiles(process.cwd());
   const databaseUrl = process.env.DATABASE_URL;
   if (!databaseUrl) {
     process.stderr.write('DATABASE_URL is required\n');
@@ -87,6 +282,7 @@ async function main(): Promise<number> {
   const runtimeTokenSecret = `e2e-runtime-secret-${randomUUID()}`;
   const ownerId = `own_e2e_${randomUUID().slice(0, 8)}`;
   const driveRoot = await mkdtemp(join(tmpdir(), 'cloud-opencode-e2e-'));
+  const opencodePassword = 'e2e-opencode-password';
 
   const dev = await startDevServer({
     env: {
@@ -101,10 +297,14 @@ async function main(): Promise<number> {
     stdout: () => undefined,
   });
   const db: DbHandle = createDb({ url: databaseUrl, max: 4, applicationName: 'dev-turn-e2e' });
-  const mock = new MockOpenCodeServer({ password: 'e2e-opencode-password' });
+  const mock =
+    options.opencode === 'mock' ? new MockOpenCodeServer({ password: opencodePassword }) : null;
+  let opencodeProcess: OpenCodeProcessController | null = null;
   let agentServer: ReturnType<typeof serve> | null = null;
   let agent: RuntimeAgentService | null = null;
   let sessionId: string | null = null;
+  let closeSessionViaApi: (() => Promise<void>) | null = null;
+  const assistantText = new Map<string, string>();
 
   try {
     // --- control rows -------------------------------------------------------
@@ -116,11 +316,44 @@ async function main(): Promise<number> {
     `;
     const auth = { authorization: `Bearer ${generatedKey.apiKey}` };
 
+    let sessionClosed = false;
+    closeSessionViaApi = async (): Promise<void> => {
+      if (sessionId === null || sessionClosed) return;
+      process.stdout.write(`closing session: DELETE /v1/sessions/${sessionId}\n`);
+      const deletion = await fetch(`${dev.url}/v1/sessions/${sessionId}`, {
+        method: 'DELETE',
+        headers: auth,
+      });
+      if (deletion.status !== 202 && deletion.status !== 404) {
+        throw new Error(`DELETE /v1/sessions/${sessionId} -> ${deletion.status}`);
+      }
+      if (deletion.status === 202) {
+        const phase = await waitFor(
+          'session close (phase=deleting)',
+          async () => {
+            const response = await fetch(`${dev.url}/v1/sessions/${sessionId!}`, { headers: auth });
+            if (response.status === 404) return 'gone';
+            if (response.status !== 200) return null;
+            const body = (await response.json()) as { phase?: string };
+            return body.phase === 'deleting' || body.phase === 'deleted' ? body.phase : null;
+          },
+          Math.min(options.waitMs, 30_000),
+        );
+        process.stdout.write(`session closed: phase=${phase}\n`);
+      } else {
+        process.stdout.write('session closed: already absent (404)\n');
+      }
+      sessionClosed = true;
+    };
+
     // --- Session through the public API -------------------------------------
     const createResponse = await fetch(`${dev.url}/v1/sessions`, {
       method: 'POST',
       headers: { ...auth, 'content-type': 'application/json', 'idempotency-key': randomUUID() },
-      body: JSON.stringify({ title: 'local turn e2e' }),
+      body: JSON.stringify({
+        title: 'local turn e2e',
+        ...(options.model === null ? {} : { model: options.model }),
+      }),
     });
     if (createResponse.status !== 201) {
       fail(`POST /v1/sessions -> ${createResponse.status}: ${await createResponse.text()}`);
@@ -129,44 +362,165 @@ async function main(): Promise<number> {
     sessionId = session.id;
     process.stdout.write(`session created: ${sessionId}\n`);
 
-    await waitFor('volume provisioning', async () => {
-      const response = await fetch(`${dev.url}/v1/sessions/${sessionId}`, { headers: auth });
-      if (response.status !== 200) return null;
-      const body = (await response.json()) as { phase?: string };
-      return body.phase !== undefined && body.phase !== 'provisioning' ? body.phase : null;
-    });
+    await waitFor(
+      'volume provisioning',
+      async () => {
+        const response = await fetch(`${dev.url}/v1/sessions/${sessionId}`, { headers: auth });
+        if (response.status !== 200) return null;
+        const body = (await response.json()) as { phase?: string };
+        return body.phase !== undefined && body.phase !== 'provisioning' ? body.phase : null;
+      },
+      options.waitMs,
+    );
 
-    // --- runtime-agent wired to the mock OpenCode ---------------------------
-    await mock.start();
+    // --- runtime-agent wired to OpenCode ------------------------------------
     const runtimeId = generateRuntimeId();
     const generation = 1;
     const runtimeToken = deriveRuntimeToken(runtimeTokenSecret, sessionId, generation);
-    const agentConfig = loadRuntimeAgentConfigFromEnv({
+    const driveStore = new NodeDriveStore();
+    const drivePaths = createDrivePaths(driveRoot);
+    await mkdir(drivePaths.workspacePath, { recursive: true });
+    await mkdir(drivePaths.runtimeAgentDir, { recursive: true });
+
+    let adapter: OpenCodeV2Adapter;
+    let opencodeVersion: string;
+    let realOpencodePort: number | null = null;
+    const agentEnv: NodeJS.ProcessEnv = {
       ...process.env,
       RUNTIME_SESSION_ID: sessionId,
       RUNTIME_ID: runtimeId,
       RUNTIME_GENERATION: String(generation),
       RUNTIME_TOKEN: runtimeToken,
       CONTROL_PLANE_URL: dev.url,
-      OPENCODE_PASSWORD: mock.password,
-      OPENCODE_PORT: '4096',
+      OPENCODE_PASSWORD: opencodePassword,
       RUNTIME_AGENT_PORT: '8080',
       RUNTIME_DRIVE_ROOT: driveRoot,
-      OPENCODE_VERSION: mock.version,
       HEARTBEAT_INTERVAL_MS: '2000',
-    });
-    const adapter = new OpenCodeV2Adapter({
-      password: mock.password,
-      baseUrl: mock.baseUrl,
-      defaultDirectory: join(driveRoot, 'workspace'),
-      expectedServerVersion: mock.version,
-    });
+    };
+
+    if (mock !== null) {
+      await mock.start();
+      opencodeVersion = mock.version;
+      adapter = new OpenCodeV2Adapter({
+        password: mock.password,
+        baseUrl: mock.baseUrl,
+        defaultDirectory: drivePaths.workspacePath,
+        expectedServerVersion: mock.version,
+      });
+      opencodeProcess = {
+        start: () => undefined,
+        stop: async () => undefined,
+        isRunning: () => true,
+        getPid: () => undefined,
+        setUnexpectedExitListener: () => undefined,
+      };
+      agentEnv.OPENCODE_PORT = '4096';
+      agentEnv.OPENCODE_VERSION = mock.version;
+    } else {
+      const detected = await detectOpencodeVersion();
+      opencodeVersion = detected;
+      if (detected !== PINNED_OPENCODE_VERSION) {
+        process.stderr.write(
+          `warning: local opencode v${detected} differs from the pinned v${PINNED_OPENCODE_VERSION}; treating this as a local compatibility check only\n`,
+        );
+      }
+      const opencodePort = await freePort();
+      adapter = new OpenCodeV2Adapter({
+        password: opencodePassword,
+        baseUrl: `http://127.0.0.1:${opencodePort}`,
+        defaultDirectory: drivePaths.workspacePath,
+        expectedServerVersion: detected,
+        ...(options.model === null ? {} : { allowedModels: [options.model] }),
+      });
+      realOpencodePort = opencodePort;
+      agentEnv.OPENCODE_PORT = String(opencodePort);
+      agentEnv.OPENCODE_VERSION = detected;
+      if (options.model !== null) {
+        agentEnv.OPENCODE_DEFAULT_MODEL = options.model;
+        agentEnv.OPENCODE_ALLOWED_MODELS = options.model;
+      }
+    }
+
+    const agentConfig = loadRuntimeAgentConfigFromEnv(agentEnv);
+    if (realOpencodePort !== null) {
+      // Local real mode always uses the operator's OpenCode auth store. The
+      // store is exported and imported into the temporary Drive DB so HOME/XDG
+      // config is reused while the Drive database stays isolated.
+      const baseOpencodeEnv = buildOpencodeServeEnv(agentConfig, drivePaths, process.env);
+      const opencodeEnv: Record<string, string> = { ...baseOpencodeEnv };
+      await mkdir(join(driveRoot, 'home', '.local', 'share', 'opencode'), { recursive: true });
+      const realHome = process.env.HOME ?? homedir();
+      const serveEnv: Record<string, string> = {
+        ...opencodeEnv,
+        HOME: realHome,
+        XDG_DATA_HOME: process.env.XDG_DATA_HOME ?? join(realHome, '.local', 'share'),
+        XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME ?? join(realHome, '.config'),
+        XDG_STATE_HOME: process.env.XDG_STATE_HOME ?? join(realHome, '.local', 'state'),
+        XDG_CACHE_HOME: process.env.XDG_CACHE_HOME ?? join(realHome, '.cache'),
+      };
+      const logPath = options.opencodeLog === null ? null : resolve(options.opencodeLog);
+      const wantsLogs = logPath !== null || options.printOpencodeLogs;
+      const logLevel = options.opencodeLogLevel ?? (wantsLogs ? 'debug' : null);
+      if (wantsLogs) {
+        process.stdout.write(
+          `OpenCode server logs: ${logPath === null ? '' : `tee ${logPath} `}` +
+            `${options.printOpencodeLogs ? 'streamed to this terminal ' : ''}` +
+            `(log level ${logLevel ?? 'default'}; output may contain prompts and provider details)\n`,
+        );
+      }
+      const spawner: ProcessSpawner = {
+        spawn: (command, args, spawnOptions) => {
+          const env: Record<string, string> = {
+            ...spawnOptions.env,
+            ...(wantsLogs
+              ? {
+                  OPENCODE_PRINT_LOGS: '1',
+                  ...(logLevel === null ? {} : { OPENCODE_LOG_LEVEL: logLevel }),
+                }
+              : {}),
+          };
+          if (!wantsLogs) {
+            return nodeProcessSpawner.spawn(command, [...args], { ...spawnOptions, env });
+          }
+          const stream = logPath === null ? null : createWriteStream(logPath, { flags: 'a' });
+          const child = spawn(command, [...args], {
+            cwd: spawnOptions.cwd,
+            env,
+            stdio: ['ignore', 'pipe', 'pipe'],
+          });
+          const forward = (source: NodeJS.ReadableStream, terminal: NodeJS.WriteStream): void => {
+            source.on('data', (chunk: Buffer | string) => {
+              stream?.write(chunk);
+              if (options.printOpencodeLogs) terminal.write(chunk);
+            });
+          };
+          forward(child.stdout, process.stdout);
+          forward(child.stderr, process.stderr);
+          child.once('exit', () => stream?.end());
+          return {
+            pid: child.pid,
+            onExit: (listener) => child.once('exit', (code, signal) => listener(code, signal)),
+            onError: (listener) => child.once('error', listener),
+            kill: (signal) => child.kill(signal),
+          };
+        },
+      };
+      opencodeProcess = new OpenCodeProcessManager({
+        password: opencodePassword,
+        port: realOpencodePort,
+        cwd: drivePaths.workspacePath,
+        opencodeEnv: serveEnv,
+        spawner,
+        killTimeoutMs: 5_000,
+      });
+      await importLocalAuthCredentials(serveEnv);
+    }
+    if (opencodeProcess === null) {
+      fail('OpenCode process controller was not configured');
+    }
+
     // The runtime bootstrap normally seeds meta.json into the Drive before the
     // agent starts; do the same for this local run.
-    const driveStore = new NodeDriveStore();
-    const drivePaths = createDrivePaths(driveRoot);
-    await mkdir(drivePaths.workspacePath, { recursive: true });
-    await mkdir(drivePaths.runtimeAgentDir, { recursive: true });
     await writeDriveMeta(driveStore, drivePaths, {
       schemaVersion: 1,
       sessionId,
@@ -175,13 +529,6 @@ async function main(): Promise<number> {
       cloneState: 'ready',
       updatedAt: new Date().toISOString(),
     });
-    const opencodeProcess: OpenCodeProcessController = {
-      start: () => undefined,
-      stop: async () => undefined,
-      isRunning: () => true,
-      getPid: () => undefined,
-      setUnexpectedExitListener: () => undefined,
-    };
     const controlPlane = new ControlPlaneHttpClient({
       baseUrl: dev.url,
       runtimeId,
@@ -193,6 +540,22 @@ async function main(): Promise<number> {
       adapter,
       opencodeProcess,
       controlPlane,
+      onOpencodeEvent: (event) => {
+        const record =
+          typeof event.data === 'object' && event.data !== null
+            ? (event.data as Record<string, unknown>)
+            : null;
+        if (
+          event.type === 'session.text.delta' &&
+          record !== null &&
+          typeof record.delta === 'string'
+        ) {
+          const key =
+            typeof record.assistantMessageID === 'string' ? record.assistantMessageID : 'default';
+          assistantText.set(key, (assistantText.get(key) ?? '') + record.delta);
+        }
+        if (options.printOpencodeEvents) process.stdout.write(formatOpencodeEvent(event));
+      },
     });
     const agentApp = createInternalApp(agent, runtimeToken);
     agentServer = serve({
@@ -214,7 +577,7 @@ async function main(): Promise<number> {
       ) values (
         ${runtimeId}, ${sessionId}, ${ownerId}, ${generation}, 'vercel_sandbox',
         'local-agent', 'local-agent-session', 'ready', ${`http://127.0.0.1:${agentPort}`},
-        now(), now(), now() + interval '10 minutes', ${mock.version}
+        now(), now(), now() + interval '10 minutes', ${opencodeVersion}
       )
     `;
     await db.sql`
@@ -223,72 +586,77 @@ async function main(): Promise<number> {
       where id = ${sessionId}
     `;
     await agent.start();
-    process.stdout.write(`runtime-agent ready (agent port ${agentPort})\n`);
+    process.stdout.write(
+      `runtime-agent ready (agent port ${agentPort}, opencode ${opencodeVersion})\n`,
+    );
 
-    // --- scripted OpenCode turn -------------------------------------------
-    mock.beforePromptResponse = ({ sessionId: opencodeSessionId, userMessageId, server }) => {
-      const directory = join(driveRoot, 'workspace');
-      const events = [
-        mockEvent({
-          id: 'evt_e2e_enqueued',
-          type: 'session.inbox.enqueued',
-          sessionId: opencodeSessionId,
-          directory,
-          durableSeq: 1,
-          data: {
-            inboxID: userMessageId,
-            item: { type: 'user', payload: { text: 'local e2e' }, delivery: 'steer' },
-          },
-        }),
-        mockEvent({
-          id: 'evt_e2e_delivered',
-          type: 'session.inbox.delivered',
-          sessionId: opencodeSessionId,
-          directory,
-          durableSeq: 2,
-          data: { inboxID: userMessageId },
-        }),
-        mockEvent({
-          id: 'evt_e2e_started',
-          type: 'session.execution.started',
-          sessionId: opencodeSessionId,
-          directory,
-          durableSeq: 3,
-        }),
-        mockEvent({
-          id: 'evt_e2e_step',
-          type: 'session.step.started',
-          sessionId: opencodeSessionId,
-          directory,
-          durableSeq: 4,
-          data: { assistantMessageID: 'msg_e2e_assistant', agent: 'build' },
-        }),
-        mockEvent({
-          id: 'evt_e2e_delta',
-          type: 'session.text.delta',
-          sessionId: opencodeSessionId,
-          directory,
-          data: { assistantMessageID: 'msg_e2e_assistant', ordinal: 0, delta: 'OK' },
-        }),
-        mockEvent({
-          id: 'evt_e2e_succeeded',
-          type: 'session.execution.succeeded',
-          sessionId: opencodeSessionId,
-          directory,
-          durableSeq: 5,
-        }),
-      ];
-      // The durable log only contains events with a durable cursor; volatile
-      // deltas are delivered on the live stream but never persisted.
-      const durableEvents = events.filter((event) => event.durable !== undefined);
-      server.seedDurableLog(opencodeSessionId, durableEvents, { watermark: 5 });
-      for (const event of events) server.publishEvent(event);
-    };
+    // --- scripted mock turn ------------------------------------------------
+    if (mock !== null) {
+      mock.beforePromptResponse = ({ sessionId: opencodeSessionId, userMessageId, server }) => {
+        const directory = drivePaths.workspacePath;
+        const events = [
+          mockEvent({
+            id: 'evt_e2e_enqueued',
+            type: 'session.inbox.enqueued',
+            sessionId: opencodeSessionId,
+            directory,
+            durableSeq: 1,
+            data: {
+              inboxID: userMessageId,
+              item: { type: 'user', payload: { text: 'local e2e' }, delivery: 'steer' },
+            },
+          }),
+          mockEvent({
+            id: 'evt_e2e_delivered',
+            type: 'session.inbox.delivered',
+            sessionId: opencodeSessionId,
+            directory,
+            durableSeq: 2,
+            data: { inboxID: userMessageId },
+          }),
+          mockEvent({
+            id: 'evt_e2e_started',
+            type: 'session.execution.started',
+            sessionId: opencodeSessionId,
+            directory,
+            durableSeq: 3,
+          }),
+          mockEvent({
+            id: 'evt_e2e_step',
+            type: 'session.step.started',
+            sessionId: opencodeSessionId,
+            directory,
+            durableSeq: 4,
+            data: { assistantMessageID: 'msg_e2e_assistant', agent: 'build' },
+          }),
+          mockEvent({
+            id: 'evt_e2e_delta',
+            type: 'session.text.delta',
+            sessionId: opencodeSessionId,
+            directory,
+            data: { assistantMessageID: 'msg_e2e_assistant', ordinal: 0, delta: 'OK' },
+          }),
+          mockEvent({
+            id: 'evt_e2e_succeeded',
+            type: 'session.execution.succeeded',
+            sessionId: opencodeSessionId,
+            directory,
+            durableSeq: 5,
+          }),
+        ];
+        // The durable log only contains events with a durable cursor; volatile
+        // deltas are delivered on the live stream but never persisted.
+        const durableEvents = events.filter((event) => event.durable !== undefined);
+        server.seedDurableLog(opencodeSessionId, durableEvents, { watermark: 5 });
+        for (const event of events) server.publishEvent(event);
+      };
+    }
 
+    process.stdout.write(`user: ${options.prompt}\n`);
     const messageResponse = await fetch(`${dev.url}/v1/sessions/${sessionId}/messages`, {
       method: 'POST',
       headers: { ...auth, 'content-type': 'application/json', 'idempotency-key': randomUUID() },
-      body: JSON.stringify({ text: 'Hello from the local e2e' }),
+      body: JSON.stringify({ text: options.prompt }),
     });
     if (messageResponse.status !== 202) {
       fail(`POST /messages -> ${messageResponse.status}: ${await messageResponse.text()}`);
@@ -296,21 +664,25 @@ async function main(): Promise<number> {
     const turn = (await messageResponse.json()) as { id: string };
     process.stdout.write(`turn accepted: ${turn.id}\n`);
 
-    const finalTurn = await waitFor('turn terminal', async () => {
-      const response = await fetch(`${dev.url}/v1/sessions/${sessionId}/turns/${turn.id}`, {
-        headers: auth,
-      });
-      if (response.status !== 200) return null;
-      const body = (await response.json()) as {
-        status?: string;
-        failureReason?: string | null;
-        lastSeq?: number;
-      };
-      if (body.status === 'completed' || body.status === 'failed' || body.status === 'aborted') {
-        return body;
-      }
-      return null;
-    }).catch(async (error: unknown) => {
+    const finalTurn = await waitFor(
+      'turn terminal',
+      async () => {
+        const response = await fetch(`${dev.url}/v1/sessions/${sessionId}/turns/${turn.id}`, {
+          headers: auth,
+        });
+        if (response.status !== 200) return null;
+        const body = (await response.json()) as {
+          status?: string;
+          failureReason?: string | null;
+          lastSeq?: number;
+        };
+        if (body.status === 'completed' || body.status === 'failed' || body.status === 'aborted') {
+          return body;
+        }
+        return null;
+      },
+      options.waitMs,
+    ).catch(async (error: unknown) => {
       const turnRow = await db.sql`
         select status, dispatch_state, failure_reason, last_seq, opencode_start_cursor,
                opencode_end_cursor, runtime_id
@@ -320,7 +692,12 @@ async function main(): Promise<number> {
         select id, type, state, attempts, last_error
         from control.operations where session_id = ${sessionId} order by created_at
       `;
-      const mockPaths = mock.requests.map((request) => `${request.method} ${request.path}`);
+      const opencodePaths =
+        mock === null
+          ? '(real opencode; see its log under the temporary Drive HOME)'
+          : JSON.stringify(
+              mock.requests.map((request) => `${request.method} ${request.path}`).slice(-20),
+            );
       const turnState = await readFile(drivePaths.turnStatePath(turn.id), 'utf8').catch(
         () => '<missing>',
       );
@@ -329,7 +706,7 @@ async function main(): Promise<number> {
         where turn_id = ${turn.id} order by seq
       `;
       process.stderr.write(
-        `diagnostics:\n  turn=${JSON.stringify(turnRow[0] ?? null)}\n  operations=${JSON.stringify(operations)}\n  mockRequests=${JSON.stringify(mockPaths.slice(-20))}\n  agentStatus=${JSON.stringify(agent?.getStatus() ?? null)}\n  turnState=${turnState}\n  turnEvents=${JSON.stringify(turnEvents)}\n`,
+        `diagnostics:\n  turn=${JSON.stringify(turnRow[0] ?? null)}\n  operations=${JSON.stringify(operations)}\n  opencodeRequests=${opencodePaths}\n  agentStatus=${JSON.stringify(agent?.getStatus() ?? null)}\n  turnState=${turnState}\n  turnEvents=${JSON.stringify(turnEvents)}\n`,
       );
       throw error;
     });
@@ -337,6 +714,12 @@ async function main(): Promise<number> {
       fail(`turn ended as ${finalTurn.status} (${finalTurn.failureReason ?? 'no reason'})`);
     }
     process.stdout.write(`turn terminal: ${finalTurn.status} lastSeq=${finalTurn.lastSeq}\n`);
+    const assistantReply = [...assistantText.values()]
+      .filter((value) => value.length > 0)
+      .join('\n');
+    process.stdout.write(
+      `assistant: ${assistantReply.length === 0 ? '(no text delta)' : assistantReply}\n`,
+    );
 
     // --- public journal continuity ----------------------------------------
     const eventsResponse = await fetch(
@@ -357,9 +740,22 @@ async function main(): Promise<number> {
     }
     process.stdout.write(`journal events: ${seqs.length} contiguous (0..${finalTurn.lastSeq})\n`);
 
-    process.stdout.write('PASS local turn e2e\n');
+    await closeSessionViaApi();
+
+    process.stdout.write(
+      options.opencode === 'mock'
+        ? 'PASS local turn e2e (mock opencode)\n'
+        : 'PASS local turn e2e (real opencode)\n',
+    );
     return 0;
   } finally {
+    try {
+      if (closeSessionViaApi !== null) await closeSessionViaApi();
+    } catch (error) {
+      process.stderr.write(
+        `session close warning: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+    }
     try {
       if (agent !== null) await agent.finalizeShutdown();
     } catch {
@@ -369,7 +765,7 @@ async function main(): Promise<number> {
       const server = agentServer;
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
-    await mock.close();
+    if (mock !== null) await mock.close();
     try {
       if (sessionId !== null) {
         await db.sql`

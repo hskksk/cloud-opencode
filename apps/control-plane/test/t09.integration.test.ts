@@ -535,7 +535,7 @@ describeIntegration('T09 Turn execution / Event Ingest / SSE Relay', () => {
       const readyBody: RuntimeReadyRequest = {
         sessionId: sessionId as RuntimeReadyRequest['sessionId'],
         runtimeGeneration: runtime.generation,
-        opencodeVersion: '2.6.4',
+        opencodeVersion: '2.6.7',
         startupMs: 25,
       };
       const badAuth = await api(

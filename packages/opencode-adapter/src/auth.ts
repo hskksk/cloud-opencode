@@ -7,7 +7,7 @@ export const OPENCODE_DEFAULT_PORT = 4096;
 export const OPENCODE_DEFAULT_BASE_URL = `http://${OPENCODE_DEFAULT_HOSTNAME}:${OPENCODE_DEFAULT_PORT}`;
 
 /** The client and CLI versions this adapter was verified against. */
-export const FIXED_OPENCODE_VERSION = '2.6.4';
+export const FIXED_OPENCODE_VERSION = '2.6.7';
 
 export function buildOpenCodeBasicAuthHeader(password: string): string {
   if (typeof password !== 'string' || password.length === 0) {

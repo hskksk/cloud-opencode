@@ -42,7 +42,7 @@ describe('OpenCodeV2Adapter contract', () => {
 
   it('sends Basic auth and verifies the pinned server version', async () => {
     const info = await adapter.getServerInfo();
-    expect(info.version).toBe('2.6.4');
+    expect(info.version).toBe('2.6.7');
     const request = server.requests.find((item) => item.path === '/api/info');
     expect(request?.headers.authorization).toBe(buildOpenCodeBasicAuthHeader(server.password));
 

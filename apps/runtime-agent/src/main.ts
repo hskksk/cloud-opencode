@@ -24,12 +24,8 @@ export function buildOpencodeServeEnv(
     OPENCODE_DB: `${paths.driveRoot}/home/.local/share/opencode/opencode.db`,
     ...(baseEnv.LANG === undefined ? {} : { LANG: baseEnv.LANG }),
     ...(baseEnv.TMPDIR === undefined ? {} : { TMPDIR: baseEnv.TMPDIR }),
-    ...(config.opencodeDefaultModel === undefined
-      ? {}
-      : { OPENCODE_DEFAULT_MODEL: config.opencodeDefaultModel }),
-    ...(config.opencodeAllowedModels.length === 0
-      ? {}
-      : { OPENCODE_ALLOWED_MODELS: config.opencodeAllowedModels.join(',') }),
+    // Model selection/default env belongs to runtime-agent config, not to the
+    // OpenCode serve process (OpenCode does not read these names).
     OPENCODE_VERSION: config.opencodeVersion,
   };
 }

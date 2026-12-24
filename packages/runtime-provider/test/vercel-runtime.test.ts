@@ -278,7 +278,7 @@ describe('VercelSandboxBackend mapping', () => {
         agentPort: 8080,
       },
       bootstrap: {
-        opencodeVersion: '2.6.4',
+        opencodeVersion: '2.6.7',
         runtimeToken: 'secret-token',
         controlPlaneUrl: 'https://cp.example.test',
         model: 'opencode-go/model',
@@ -303,7 +303,7 @@ describe('VercelSandboxBackend mapping', () => {
       env: {
         RUNTIME_TOKEN: 'secret-token',
         CONTROL_PLANE_URL: 'https://cp.example.test',
-        OPENCODE_VERSION: '2.6.4',
+        OPENCODE_VERSION: '2.6.7',
       },
     });
   });

@@ -19,6 +19,7 @@ import {
 import {
   OpenCodeAdapterError,
   isOpenCodeAdapterError,
+  parseModelRef,
   type OpenCodeDurableLogResult,
   type OpenCodeModelInput,
   type OpenCodePermissionRule,
@@ -97,6 +98,8 @@ export interface RuntimeAgentDeps {
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly sessionPermissions?: readonly OpenCodePermissionRule[];
   readonly onFinalize?: () => void | Promise<void>;
+  /** Optional observer for raw OpenCode events (debugging / local tooling). */
+  readonly onOpencodeEvent?: (event: OpenCodeV2Event) => void;
 }
 
 export interface AgentStatus {
@@ -950,6 +953,7 @@ export class RuntimeAgentService {
     }
 
     // Prompt call. The intent/start cursor/state above is already durable on the Drive.
+    await this.waitForModelCatalog(request.model, request.opencodeSessionId);
     let resolvePrompt!: () => void;
     ctx.promptSettled = new Promise<void>((resolve) => {
       resolvePrompt = resolve;
@@ -1087,11 +1091,6 @@ export class RuntimeAgentService {
       directory: this.paths.workspacePath,
       permissions: this.sessionPermissions,
       ...(request.agent === undefined ? {} : { agent: request.agent }),
-      ...(model === undefined
-        ? this.config.opencodeDefaultModel === undefined
-          ? {}
-          : { model: this.config.opencodeDefaultModel }
-        : { model }),
     };
     const ensured = await this.deps.adapter.ensureSession(ensureInput);
     if (request.agent !== undefined && !ensured.created) {
@@ -1100,10 +1099,14 @@ export class RuntimeAgentService {
         agent: request.agent,
       });
     }
-    if (model !== undefined && !ensured.created) {
+    // Applying the model after creation (not in session.create) keeps the
+    // provider/model route usable; passing a model at create time made
+    // OpenCode report the model as unavailable on the next prompt.
+    const modelToApply = model ?? (ensured.created ? this.config.opencodeDefaultModel : undefined);
+    if (modelToApply !== undefined) {
       await this.deps.adapter.switchModel({
         sessionId: request.opencodeSessionId,
-        model,
+        model: modelToApply,
       });
     }
     const metaUpdated =
@@ -1143,6 +1146,50 @@ export class RuntimeAgentService {
       // Replay any spooled events is unnecessary here: intent spool is empty before prompt.
       await writeTurnState(this.deps.store, this.paths, ctx.state);
     });
+  }
+
+  /**
+   * OpenCode populates its provider/model catalog asynchronously from plugin
+   * activation. `GET /api/model` only waits for activation through a latch that
+   * is open until the plugin supervisor takes its startup hold, so an early
+   * request can see an empty catalog (opencode v2: packages/core/src/plugin.ts,
+   * packages/server/src/location.ts awaitPlugins). Poll the catalog and nudge
+   * activation with a lightweight plugin-dependent session read in between.
+   * The wait is bounded; a timeout proceeds because the prompt result remains
+   * the source of truth.
+   */
+  private async waitForModelCatalog(
+    target: OpenCodeModelInput | undefined,
+    opencodeSessionId: string,
+  ): Promise<void> {
+    const raw = target ?? this.config.opencodeDefaultModel;
+    if (raw === undefined || this.config.modelCatalogWaitMs <= 0) return;
+    const model = parseModelRef(raw);
+    const deadline = Date.now() + this.config.modelCatalogWaitMs;
+    for (;;) {
+      try {
+        const models = await this.deps.adapter.listModels();
+        if (
+          models.some(
+            (item) =>
+              item.providerID === model.providerID &&
+              (item.id === model.id || item.modelID === model.id),
+          )
+        ) {
+          return;
+        }
+      } catch {
+        // The catalog endpoint may not be ready yet.
+      }
+      try {
+        // Lightest plugin-dependent request available; the result is unused.
+        await this.deps.adapter.getSession(opencodeSessionId);
+      } catch {
+        // A missing session is handled later by the prompt path.
+      }
+      if (Date.now() >= deadline) return;
+      await delay(250);
+    }
   }
 
   private async callPromptAcceptedWithRetry(ctx: TurnContext): Promise<PromptAcceptedResponse> {
@@ -1708,6 +1755,13 @@ export class RuntimeAgentService {
     await this.bootstrapGate;
     if (rawEvent.type === 'server.connected') {
       return;
+    }
+    if (this.deps.onOpencodeEvent !== undefined) {
+      try {
+        this.deps.onOpencodeEvent(rawEvent);
+      } catch {
+        // Observer errors must never break event ingestion.
+      }
     }
     const normalized = normalizeOpencodeEvent(rawEvent);
     if (normalized === null) {

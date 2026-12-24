@@ -15,6 +15,7 @@
     "dev:turn-e2e": "tsx scripts/dev-turn-e2e.ts",
     "poc": "tsx scripts/poc-cli.ts",
     "poc:verify": "tsx scripts/verify-poc.ts",
+    "opencode:demo": "tsx scripts/opencode-serve-demo.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "lint": "eslint .",

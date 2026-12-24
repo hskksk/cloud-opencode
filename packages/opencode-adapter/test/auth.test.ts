@@ -34,6 +34,6 @@ describe('OpenCode serve Basic auth', () => {
       username: 'opencode',
       expectedVersion: FIXED_OPENCODE_VERSION,
     });
-    expect(FIXED_OPENCODE_VERSION).toBe('2.6.4');
+    expect(FIXED_OPENCODE_VERSION).toBe('2.6.7');
   });
 });

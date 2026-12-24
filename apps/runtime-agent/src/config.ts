@@ -20,11 +20,12 @@ export const RuntimeAgentConfigSchema = z.object({
   controlPlaneUrl: nonEmptyString,
   opencodePassword: nonEmptyString,
   opencodePort: z.number().int().min(1).max(65535).default(4096),
-  opencodeVersion: nonEmptyString.default('2.6.4'),
+  opencodeVersion: nonEmptyString.default('2.6.7'),
   opencodeDefaultModel: nonEmptyString.optional(),
   opencodeAllowedModels: z.array(nonEmptyString).default([]),
   heartbeatIntervalMs: z.number().int().min(1).default(10_000),
   idleTimeoutMs: z.number().int().min(0).default(600_000),
+  modelCatalogWaitMs: z.number().int().min(0).default(10_000),
   callbackTimeoutMs: z.number().int().min(1).default(10_000),
   callbackMaxAttempts: z.number().int().min(1).default(8),
   callbackRetryDelayMs: z.number().int().min(0).default(50),
@@ -115,6 +116,7 @@ export function loadRuntimeAgentConfigFromEnv(env: NodeJS.ProcessEnv): RuntimeAg
   const defaultModelRaw = env.OPENCODE_DEFAULT_MODEL;
   const heartbeatIntervalMs = parseIntValue(env, 'HEARTBEAT_INTERVAL_MS') ?? 10_000;
   const idleTimeoutMs = parseIntValue(env, 'IDLE_TIMEOUT_MS') ?? 600_000;
+  const modelCatalogWaitMs = parseIntValue(env, 'OPENCODE_MODEL_CATALOG_WAIT_MS') ?? 10_000;
 
   return parseRuntimeAgentConfig({
     driveRoot: env.RUNTIME_DRIVE_ROOT ?? env.DRIVE_ROOT ?? '/vol',
@@ -130,12 +132,13 @@ export function loadRuntimeAgentConfigFromEnv(env: NodeJS.ProcessEnv): RuntimeAg
     controlPlaneUrl: required(env, 'CONTROL_PLANE_URL'),
     opencodePassword: required(env, 'OPENCODE_PASSWORD'),
     opencodePort: parsePort(env.OPENCODE_PORT ?? '4096', 'OPENCODE_PORT'),
-    opencodeVersion: env.OPENCODE_VERSION ?? '2.6.4',
+    opencodeVersion: env.OPENCODE_VERSION ?? '2.6.7',
     ...(defaultModelRaw === undefined || defaultModelRaw.length === 0
       ? {}
       : { opencodeDefaultModel: defaultModelRaw }),
     opencodeAllowedModels: allowedModels,
     heartbeatIntervalMs,
     idleTimeoutMs,
+    modelCatalogWaitMs,
   });
 }

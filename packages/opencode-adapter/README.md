@@ -1,6 +1,6 @@
 # `@cloud-opencode/opencode-adapter`
 
-固定版 `@opencode/client` **2.6.4** と OpenCode V2 HTTP API だけを使う薄い Adapter です。
+固定版 `@opencode/client` **2.6.7** と OpenCode V2 HTTP API だけを使う薄い Adapter です。
 OpenCode V1 API（`role` / `parts` / `properties` 等）は使いません。
 
 ## 主なインターフェース
@@ -13,7 +13,7 @@ import {
 } from '@cloud-opencode/opencode-adapter';
 
 const serve = createOpenCodeServeSpec({ password: process.env.OPENCODE_PASSWORD! });
-// serve.command / serve.args / serve.env.OPENCODE_PASSWORD / serve.expectedVersion === '2.6.4'
+// serve.command / serve.args / serve.env.OPENCODE_PASSWORD / serve.expectedVersion === '2.6.7'
 
 const adapter = new OpenCodeV2Adapter({
   baseUrl: serve.baseUrl,
@@ -21,7 +21,7 @@ const adapter = new OpenCodeV2Adapter({
   defaultDirectory: '/vol/workspace',
   allowedAgents: ['build'],
   allowedModels: ['opencode-go/glm-5'],
-  expectedServerVersion: '2.6.4',
+  expectedServerVersion: '2.6.7',
 });
 ```
 
@@ -79,8 +79,8 @@ const releasable = correlator.drainReleasableEvents();
 
 ## 固定 version とテスト
 
-- `@opencode/client`: `2.6.4`
-- OpenCode CLI / server: `2.6.4`（`FIXED_OPENCODE_VERSION`）
+- `@opencode/client`: `2.6.7`
+- OpenCode CLI / server: `2.6.7`（`FIXED_OPENCODE_VERSION`）
 - test 実行: `pnpm exec vitest run --config packages/opencode-adapter/vitest.config.ts`
 - 型検査: `pnpm exec tsc -b packages/opencode-adapter/tsconfig.json`
 
@@ -93,4 +93,4 @@ const releasable = correlator.drainReleasableEvents();
   runtime-agent が照会・再試行する前提。
 - `subscribeEvents()` の live 接続は揮発性。切断・overflow 時は
   `readDurableLog()` / `listMessages()` で補完する。
-- `expectedServerVersion` の既定値は `2.6.4`。異なる server を許可する場合だけ `null` を明示する。
+- `expectedServerVersion` の既定値は `2.6.7`。異なる server を許可する場合だけ `null` を明示する。

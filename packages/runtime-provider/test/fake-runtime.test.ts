@@ -33,7 +33,7 @@ describe('FakeRuntimeProvider lifecycle', () => {
       RUNTIME_GENERATION: '1',
       RUNTIME_TOKEN: 'runtime-secret-token-value',
       CONTROL_PLANE_URL: 'https://control-plane.example.test',
-      OPENCODE_VERSION: '2.6.4',
+      OPENCODE_VERSION: '2.6.7',
       OPENCODE_DEFAULT_MODEL: 'opencode-go/test-model',
       OPENCODE_ALLOWED_MODELS: 'opencode-go/test-model',
       OPENCODE_DB: '/vol/home/.local/share/opencode/opencode.db',

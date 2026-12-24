@@ -145,7 +145,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Agent
     controlPlaneUrl: controlPlane.baseUrl,
     opencodePassword: opencode.password,
     opencodePort: 4096,
-    opencodeVersion: '2.6.4',
+    opencodeVersion: '2.6.7',
     opencodeAllowedModels: ['opencode-go/glm-5'],
     heartbeatIntervalMs: 100_000,
     idleTimeoutMs: 60_000,
@@ -199,7 +199,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Agent
     baseUrl: opencode.baseUrl,
     password: opencode.password,
     defaultDirectory: paths.workspacePath,
-    expectedServerVersion: '2.6.4',
+    expectedServerVersion: '2.6.7',
     allowedModels: ['opencode-go/glm-5'],
   });
   const process = new FakeOpencodeProcess(order);

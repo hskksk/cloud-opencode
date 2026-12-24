@@ -66,7 +66,7 @@ describe('fake RuntimeProvider bootstrap compatibility', () => {
       volume: { sessionId, name: volumeName, region: 'hnd1' },
       timeoutMs: 60_000,
       bootstrap: {
-        opencodeVersion: '2.6.4',
+        opencodeVersion: '2.6.7',
         runtimeToken: 'runtime-token-from-fake-provider',
         controlPlaneUrl: 'https://cp.invalid.example',
         opencodePort: 4096,
@@ -105,7 +105,7 @@ describe('fake RuntimeProvider bootstrap compatibility', () => {
       RUNTIME_ID: runtimeId,
       RUNTIME_GENERATION: '1',
       RUNTIME_TOKEN: 'runtime-token-from-fake-provider',
-      OPENCODE_VERSION: '2.6.4',
+      OPENCODE_VERSION: '2.6.7',
       OPENCODE_DEFAULT_MODEL: 'opencode-go/glm-5',
       OPENCODE_ALLOWED_MODELS: 'opencode-go/glm-5',
       OPENCODE_DB: '/vol/home/.local/share/opencode/opencode.db',
@@ -168,7 +168,7 @@ describe('fake RuntimeProvider bootstrap compatibility', () => {
     expect(harness.controlPlane.readyRequests[0]).toMatchObject({
       sessionId,
       runtimeGeneration: 1,
-      opencodeVersion: '2.6.4',
+      opencodeVersion: '2.6.7',
     });
     await waitFor(() => harness.opencode.setEventStreamsCount() === 1, {
       description: 'fake provider agent ready with event subscription',

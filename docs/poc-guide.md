@@ -108,14 +108,14 @@ pnpm dev:control-plane
 
 - `supabase start` が既存プロジェクトとポート衝突する場合は、そのプロジェクトを停止するか `supabase/config.toml` のポートを変えてください。
 - dev サーバーは Vercel の代わりに fake provider を使うため、Sandbox / Drive / Queue の実 API は呼びません。
-- mock OpenCode 込みの Turn 1 周は次で確認できます（実 OpenCode CLI も Vercel も不要）。
+- mock OpenCode 込みの Turn 1 周は次で確認できます（実 OpenCode CLI も Vercel も不要）。ローカル API（dev サーバー）起動 → Session 作成 → 指示 → Turn 終端 → journal 確認 → `DELETE /v1/sessions/:id` でクローズまでを 1 コマンドで実行します。
 
   ```bash
   DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres' pnpm dev:turn-e2e
   # => PASS local turn e2e
   ```
 
-- 実 OpenCode CLI まで動かすには CLI 2.6.4 とモデル provider の credential（Drive 内 HOME）が必要で、現状は未整備です。mock では推論は行いません。
+- 実 OpenCode CLI まで動かすには CLI 2.6.7 と `opencode auth login` 済みの credential が必要です（下の 3b を参照）。mock では推論は行いません。
 
 ## A.2 環境変数・secret 設定手順
 
@@ -133,10 +133,10 @@ CURSOR_SIGNING_SECRET=local-dev-cursor-secret
 
 CONTROL_PLANE_URL=http://127.0.0.1:3000
 SANDBOX_REGION=hnd1
-OPENCODE_VERSION=2.6.4
+OPENCODE_VERSION=2.6.7
 LOG_LEVEL=info
 
-# 任意（実 GitHub clone / OpenCode Go を試す場合のみ）
+# 任意（Control Plane 側の設定。brokering を試す場合のみ）
 # OPENCODE_GO_API_KEY=
 # GITHUB_TOKEN=
 # GITHUB_ALLOWED_REPOSITORIES=*:<owner>/<repo>
@@ -184,12 +184,47 @@ pnpm poc:verify --execute --base-url http://127.0.0.1:3000 --stage poc1 \
 # 3. mock OpenCode での Turn 疎通（実推論なし）
 DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres' pnpm dev:turn-e2e
 
+# 3b. 実 OpenCode CLI での Turn 疎通（実推論・課金・利用上限あり）
+#    ローカルの opencode 設定 / 認証を HOME 経由で使い、DB だけ一時 Drive に隔離する
+#    Session 作成 → 指示 → Turn 終端 → journal 確認 → DELETE でクローズまで実行
+#    ローカル auth ストアは一時 DB へ自動 import する
+#    （export は一時ファイルに書き、import 後に即削除。値は表示しない）
+#    送信した指示と応答テキスト（user: / assistant:）も表示する
+#    --opencode-print-logs で opencode serve のログを画面へ流す（--opencode-log <file> で保存も可）
+#    --opencode-print-events で runtime-agent が受けた OpenCode イベントを表示
+DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres' \
+  pnpm exec tsx scripts/dev-turn-e2e.ts --opencode real --model <provider>/<model> \
+  --opencode-print-logs --opencode-print-events
+```
+
+実 OpenCode モードの前提:
+
+- `opencode` CLI が PATH にあり、`--model`（または既定モデル）がそのアカウントで利用できること。リポジトリの固定 version は 2.6.7 で、異なる version では警告が出ます（互換性は best-effort）。
+- 実際に推論が走り、OpenCode Go / provider の利用上限と料金を消費します。
+- ローカル設定の MCP サーバー / plugin も読み込まれるため、起動が遅くなったり認証エラーが出たりします。検証用の最小設定を使うのがおすすめです。
+- 認証・設定は実 HOME から読み、OpenCode DB は一時 Drive 内に作られます（終了時に削除）。
+- `--opencode-print-logs` は `opencode serve` のログ（既定 debug）を画面へ流します。`--opencode-log <file>` と併用するとファイルにも保存します。ログには prompt や provider の詳細が含まれ得るため共有しないでください。
+- `--opencode-print-events` は runtime-agent が `/api/event` から受信した OpenCode イベント（`session.inbox.*` / `session.execution.*` など）を画面へ流します。OpenCode のサーバーログには session イベントが出ないため、Turn のイベント列を確認するときはこちらを使います。
+- ローカル OpenCode が固定版と異なる場合（例: 2.4.3）、Turn が `Model unavailable`（`provider.no-route`）で失敗することがあります。これは OpenCode 側のモデル解決の問題で、リポジトリの対応版は 2.6.7 です。`pnpm opencode:demo` で同じモデルの切り分けができます。
+- **credential の入り口は provider ごとに違います**（OpenCode v2 のソースで確認）:
+  - `opencode/*` モデル: `OPENCODE_API_KEY` env（または `opencode auth login opencode`）。キーがないと有料モデルが無効化され、無料モデルだけが残ります。
+  - `opencode-go/*` モデル: `opencode-go` integration の credential として auth ストアに保存する（`opencode auth login opencode-go`）。`OPENCODE_GO_API_KEY` env は OpenCode には読まれません。
+  - その他の provider: `opencode auth login` か各 provider の env キー。
+- 本番の Control Plane では `OPENCODE_GO_API_KEY` / `GITHUB_TOKEN` を egress brokering 元として使い、Sandbox の OpenCode には渡しません。
+- **ローカルで OpenCode Go を検証する手順（確定）**:
+  1. `opencode auth login opencode-go` で認証する
+  2. `--opencode real` で実行する（ローカル auth ストアを一時 DB へ自動 import します）
+- **Sandbox 側**: 実トークンは置かず、Vercel の egress firewall が対象 domain / path の `Authorization` header に注入します。provider の有効化に非空キーが必要な場合は非秘密の placeholder を使い、成立するかを PoC-1 で確認します（設計 §13.2）。
+
 # 4. PoC-4 の集計（実測値を用意できた場合）
 pnpm poc:verify --dry-run --stage poc4 --measurements ./poc4-measurements.json \
   --json --out poc4-report.json
 
 # 5. 後片付け
 pnpm poc cleanup --session ses_... --key-id key_...
+# API の DELETE が 404 / 401 でも DB 行が残る場合は --purge-rows を付ける
+# （API キーの owner が異なる / Session が既に消えているケース）
+pnpm poc cleanup --session ses_... --purge-rows
 ```
 
 ローカルで**できない**こと（B で実施）:
@@ -259,7 +294,7 @@ pnpm poc cleanup --session ses_... --key-id key_...
 | `GITHUB_TOKEN` | read-only fine-grained token | private clone の brokering 元 |
 | `GITHUB_ALLOWED_REPOSITORIES` | `*:owner/repo` または `ownerId:owner/repo` | clone 許可リスト |
 | `SANDBOX_REGION` | `hnd1` | Sandbox region |
-| `OPENCODE_VERSION` | `2.6.4` | 固定 version |
+| `OPENCODE_VERSION` | `2.6.7` | 固定 version |
 | `OPENCODE_DEFAULT_MODEL` / `OPENCODE_ALLOWED_MODELS` | `opencode-go/<model-id>` | 許可モデル |
 | `IDLE_TIMEOUT_MS` / `TURN_TIMEOUT_MS` | `600000` / `3600000` | 初期タイムアウト |
 | `MAX_CONCURRENT_RUNTIMES_PER_OWNER` | `1` | owner quota |
@@ -328,9 +363,70 @@ pnpm poc:verify --dry-run --stage poc4 --measurements ./poc4-measurements.json \
 
 # 6. cleanup
 pnpm poc cleanup --session ses_... --key-id key_...
+# API の DELETE が 404 / 401 でも DB 行が残る場合は --purge-rows を付ける
+# （API キーの owner が異なる / Session が既に消えているケース）
+pnpm poc cleanup --session ses_... --purge-rows
 ```
 
 `--create-test-session` を付けない場合、Session 依存の自動チェックは skip になります。`--keep-resources` を付けると CLI は Session を削除しません（手動 cleanup 対象としてレポートに残ります）。
+
+## B.4 Vercel デプロイ設定（Control Plane + Console）
+
+Console と Control Plane は**別々の Vercel プロジェクト**にデプロイします。1 プロジェクトに同居させると、ビルド設定・cron / Queue・Function 構成が衝突します。
+
+### B.4.1 プロジェクト構成
+
+| プロジェクト | Root Directory | Framework | 役割 |
+| --- | --- | --- | --- |
+| Control Plane | `apps/control-plane` | Other（Node Functions） | 公開 API、Queue consumer、outbox dispatch、Reaper cron |
+| Console | `apps/console` | Next.js | ブラウザ UI。Control Plane API をサーバー側で中継 |
+
+両プロジェクト共通:
+
+- **Node.js Version は 24.x**（`engines` が `>=24 <25`。22 では失敗する）。
+- モノレポの install はリポジトリ root で行われる。`pnpm-workspace.yaml`・ルート `pnpm-lock.yaml`・`packages/contracts` がビルドから参照できること。Console は `@cloud-opencode/contracts` を `transpilePackages` するため、Root Directory 外のファイルを含める設定（Include source files outside of the Root Directory）が必要。
+- 両プロジェクトが同じリポジトリを監視するため、**Ignored Build Step** を設定して関係ない変更でビルドしない（例: Console は `git diff --quiet HEAD^ HEAD -- apps/console packages/contracts`、Control Plane は `apps/control-plane packages`）。設定しないと、Console の変更で Control Plane も再デプロイされる。
+- 環境変数を変更したら必ず Redeploy する。
+- `NEXT_PUBLIC_*` には secret を置かない（ブラウザに露出する）。
+
+### B.4.2 Control Plane プロジェクト
+
+- `apps/control-plane/vercel.json` の `functions.experimentalTriggers`（Queue `control-operations`）と `crons`（`/api/outbox/dispatch`・`/api/cron/reaper` を毎分）は、**このプロジェクトだけ**に適用される。Console プロジェクトには置かない。
+- 毎分 cron と Queue / Sandbox はプラン要件がある（Hobby の cron 制限、Sandbox は有料）。検証用プランで確認する。
+- Function の region は Sandbox の region（既定 `hnd1`）と近づける。Console も同じ region が望ましい。
+- Vercel Sandbox / Drive / Snapshot / Queue を使うのは Control Plane だけ。OIDC token は Vercel 上で自動付与される。
+- `SUPABASE_SECRET_KEY`・`API_KEY_PEPPER`・`RUNTIME_TOKEN_SECRET`・`OPENCODE_GO_API_KEY`・`GITHUB_TOKEN` は**このプロジェクトだけ**に設定する。Console には渡さない。
+- `DATABASE_URL` は Supabase の Transaction Pooler、`DIRECT_DATABASE_URL` は migration / 運用 CLI 用の direct 接続（Function では通常不要）。Pooler 利用時も `packages/db` が `prepare: false` で接続する。
+
+### B.4.3 Console プロジェクト
+
+- Framework Preset は Next.js。`apps/console/README.md` の Vercel 設定も参照する。
+- 環境変数:
+
+  | 変数 | 内容 |
+  | --- | --- |
+  | `AUTH_URL` | Console の公開 URL（`https://...`、パス・末尾スラッシュなし）。割り当てた URL と完全一致させる |
+  | `AUTH_SECRET` | NextAuth の暗号化鍵（`openssl rand -base64 32`） |
+  | `AUTH_GITHUB_ID` / `AUTH_GITHUB_SECRET` | GitHub OAuth App。callback は `${AUTH_URL}/api/auth/callback/github` |
+  | `CONSOLE_GITHUB_USER_IDS` | ログインを許可する GitHub の数値 user ID（カンマ区切り） |
+  | `CONSOLE_CONTROL_PLANE_URL` | Control Plane の URL（検証環境） |
+  | `CONSOLE_CONTROL_PLANE_API_KEY` | Console が使う owner の公開 API キー |
+
+- Console は Control Plane を**サーバー側で中継**する（`/api/control/*`）ため、ブラウザから Control Plane への CORS 設定は不要。中継の `maxDuration` は 60 秒、SSE は最大 55 秒で切れる。Control Plane 側の期限と合わせて実測する。
+- Preview はデプロイごとに URL が変わる。`AUTH_URL` を固定するため、Preview に安定したブランチ URL を割り当てる。GitHub OAuth App の callback URL も同じ URL に合わせる（Production 用と Preview 用は別 App にする）。
+- Vercel の Deployment Protection を有効にすると OAuth callback や Console の URL も保護される場合がある。Preview の保護設定と `AUTH_URL` を確認する。
+- Production / Preview / Development で環境変数を分け、Preview が誤って本番 Control Plane を指さないようにする。
+
+### B.4.4 デプロイ順
+
+1. Supabase プロジェクトへ migration を適用（B.1）。
+2. Control Plane プロジェクトの環境変数を設定してデプロイし、`GET /v1/health` を確認。
+3. 検証用 API キーを発行し、Console 用の owner / キーも用意する（`pnpm poc key create`）。
+4. Console プロジェクトに `CONSOLE_CONTROL_PLANE_URL` と `CONSOLE_CONTROL_PLANE_API_KEY` を設定してデプロイ。
+5. GitHub OAuth App の callback URL を確定 URL に設定し、Console にログインして health / sessions を確認。
+6. PoC 実行後は B.3 の検証、`pnpm poc cleanup`、Vercel 管理画面での Sandbox / Snapshot / Drive 残存確認を行う。
+
+`vercel dev` は Functions をローカルでエミュレートするが、cron・Queue・Sandbox / Drive はエミュレートしない。それらを含む検証はデプロイした検証環境で行う。
 
 ---
 
