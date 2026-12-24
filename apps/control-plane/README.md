@@ -24,6 +24,7 @@ Hono + Vercel Functions の Control Plane。
 ## Vercel Functions
 
 - `api/handler.ts`: 公開 API（`src/functions/public-api.ts`。認証 middleware は `/v1/*`）。
+  Vercel Web Function として扱うため、default export ではなく `GET` / `POST` などの named export を使います。
   Vercel の非 Next.js Function は `[...route]` の catch-all を扱わないため、`vercel.json` の
   rewrite で `/v1/*` と `/internal/v1/*` を `/api/handler?__path=...` に渡し、handler 側で
   元のパスへ復元します。`getDefaultPublicApiHandler()` は T09 route extensions を自動で登録します。

@@ -7,24 +7,16 @@ import path from 'node:path';
 // Vercel runs the build command once per Function, so skip entries that are
 // already thin wrappers during the same build.
 const entries = [
-  { entry: 'api/handler.ts', bundle: 'vercel-bundles/handler.mjs', hasDefault: true },
-  { entry: 'api/cron/reaper.ts', bundle: 'vercel-bundles/reaper.mjs', hasDefault: false },
-  {
-    entry: 'api/outbox/dispatch.ts',
-    bundle: 'vercel-bundles/outbox-dispatch.mjs',
-    hasDefault: false,
-  },
-  {
-    entry: 'api/queues/operations.ts',
-    bundle: 'vercel-bundles/queue-operations.mjs',
-    hasDefault: false,
-  },
+  { entry: 'api/handler.ts', bundle: 'vercel-bundles/handler.mjs' },
+  { entry: 'api/cron/reaper.ts', bundle: 'vercel-bundles/reaper.mjs' },
+  { entry: 'api/outbox/dispatch.ts', bundle: 'vercel-bundles/outbox-dispatch.mjs' },
+  { entry: 'api/queues/operations.ts', bundle: 'vercel-bundles/queue-operations.mjs' },
 ];
 const marker = '// @ts-nocheck\n// @vercel-bundle\n';
 
 await mkdir('vercel-bundles', { recursive: true });
 
-for (const { entry, bundle, hasDefault } of entries) {
+for (const { entry, bundle } of entries) {
   const current = await readFile(entry, 'utf8');
   if (current.startsWith(marker)) continue;
   await build({
@@ -43,7 +35,5 @@ for (const { entry, bundle, hasDefault } of entries) {
   });
   const relativeBundle = path.relative(path.dirname(entry), bundle).split(path.sep).join('/');
   const specifier = relativeBundle.startsWith('.') ? relativeBundle : `./${relativeBundle}`;
-  const lines = [`${marker}export * from '${specifier}';`];
-  if (hasDefault) lines.push(`export { default } from '${specifier}';`);
-  await writeFile(entry, `${lines.join('\n')}\n`);
+  await writeFile(entry, `${marker}export * from '${specifier}';\n`);
 }
