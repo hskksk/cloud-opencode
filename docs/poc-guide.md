@@ -422,8 +422,8 @@ Vercel の **Build & Development Settings** は次の値にします（コマン
 ### B.4.2 Control Plane プロジェクト（PoC 必須）
 
 - Framework Preset は `Other`。Build Command は空欄（ビルド不要）、Output Directory は既定のまま、Install Command は空欄（自動検出）にする。`Development Command` は `pnpm dev`（`vercel dev` では使われるが、cron / Queue / Sandbox はエミュレートされない）。
-- `apps/control-plane/vercel.json` の `functions.experimentalTriggers`（Queue `control-operations`）と `crons`（`/api/outbox/dispatch`・`/api/cron/reaper` を毎分）は、**このプロジェクトだけ**に適用される。Console プロジェクトには置かない。
-- 毎分 cron と Queue / Sandbox はプラン要件がある（Hobby の cron 制限、Sandbox は有料）。検証用プランで確認する。
+- `apps/control-plane/vercel.json` の `functions.experimentalTriggers`（Queue `control-operations`）と `crons`（`/api/outbox/dispatch`・`/api/cron/reaper` を日次 `0 0 * * *`）は、**このプロジェクトだけ**に適用される。Console プロジェクトには置かない。
+- Vercel Hobby は cron が 1 日 1 回までのため、PoC の検証環境では cron を日次にしている。その結果、outbox 再送と Reaper の自動回復は 1 日 1 回まで遅延する（依存する検証は C.1 で Pending 扱い）。Pro プランで検証する場合は `vercel.json` の schedule を `* * * * *` に戻す。Queue / Sandbox もプラン要件がある（Sandbox は有料）。検証用プランで確認する。
 - Function の region は Sandbox の region（既定 `hnd1`）と近づける。Console も同じ region が望ましい。
 - Vercel Sandbox / Drive / Snapshot / Queue を使うのは Control Plane だけ。OIDC token は Vercel 上で自動付与される。
 - `SUPABASE_SECRET_KEY`・`API_KEY_PEPPER`・`RUNTIME_TOKEN_SECRET`・`OPENCODE_GO_API_KEY`・`GITHUB_TOKEN` は**このプロジェクトだけ**に設定する。Console には渡さない。
@@ -468,6 +468,9 @@ Vercel の **Build & Development Settings** は次の値にします（コマン
 
 表の「自動」は `--execute` で CLI が HTTP/SSE により自動判定するもの、「ファイル」は `--measurements` の内容で判定するもの、「手動」は CLI が判定せず `manual` として残すものです。手動項目は証跡（ログ・スクリーンショット・コマンド出力の要約）を結果記録へ添付し、CLI の pass と混同しないでください。
 
+> **Hobby 日次 cron での Pending 項目**
+> 検証環境の Vercel は Hobby のため、`apps/control-plane/vercel.json` の cron を日次（`0 0 * * *`）にしている。outbox 再送（`/api/outbox/dispatch`・Reaper の stale outbox 再投入）と Reaper の毎分自動回復に依存する PoC-2 / PoC-3 の項目は未実施（**Pending**）として記録する。Pro プランへ上げるか、エンドポイントを手動実行して検証した場合は Pending を解除する。
+
 ### C.1.1 共通（全 PoC の前提）
 
 | check ID | 種別 | 合格基準 |
@@ -510,12 +513,14 @@ Vercel の **Build & Development Settings** は次の値にします（コマン
 | `poc2.stream-continue` | 自動（観測時のみ） | `stream.continue` が SSE id なし、有効な `afterSeq`、単調非減少、かつ `afterSeq` が最後に配信した journal seq と一致する。観測できない場合は skip（偽の pass にしない）。 |
 | `poc2.journal-ttl-410` | 手動 | `JOURNAL_TTL_HOURS` を短くした検証環境または TTL 経過後、期限切れ journal が 410 `JOURNAL_EXPIRED` になる。 |
 | `poc2.agent-restart-reconnect` | 手動 | Turn 中に runtime-agent を再起動（または spool 再接続を強制）し、`Last-Event-ID` で再接続後に公開 seq の重複・欠番がなく終端が 1 回だけになる。 |
-| `poc2.function-interruption` | 手動 | Function を中断させても、同じ Turn が Runtime 側で継続し、単一の終端に収束する。 |
+| `poc2.function-interruption` | 手動（**Pending**: Hobby 日次 cron のため未実施） | Function を中断させても、同じ Turn が Runtime 側で継続し、単一の終端に収束する。outbox 再送 / Reaper の lease 回復に依存する。 |
 | `poc2.event-overflow-resync` | 手動 | `/api/event` の overflow、spool 再送、durable log 再同期、検出時の `journal_sync_failed` を実証する（§23 #5）。 |
 | `poc2.journal-cost-index` | 手動 | 全 event 保存の DB 書き込み量・index サイズ・料金を計測し、batch / delta coalescing / partition の必要性を判断する（§23 #7）。 |
 | `poc2.realtime-fallback` | 手動 | Realtime 切断時に DB polling が 2 秒以内に補完し、event 欠落がない（§23 #8）。 |
 
 **PoC-2 合格基準（まとめ）**: accepted 直後・delta 途中・終端直前・agent 再起動後の切断で、保持範囲内に重複 seq / 欠番がない。Runtime 停止中も同じ journal を再購読でき、期限切れは必ず 410。Function 中断後も同じ Turn が継続する。CLI の live 再接続は公開 SSE と journal cursor を使う自動検証であり、実際のネットワーク断・agent 再起動・TTL 経過は手動または fault injection で補完してください。
+
+**PoC-2 Pending（Hobby 日次 cron）**: outbox 未 publish / stale outbox の再送（`/api/outbox/dispatch`・Reaper）と、Function 中断後の lease / Turn 回復（`poc2.function-interruption`）は毎分 cron 前提のため未実施（Pending）。Pro プランまたは手動実行で検証する。
 
 ### C.1.4 PoC-3: ライフサイクルと故障試験
 
@@ -525,16 +530,18 @@ Vercel の **Build & Development Settings** は次の値にします（コマン
 | `poc3.tombstone-cleanup` | 自動（`--create-test-session` 必要） | CLI 作成 Session の DELETE 後、GET が 200 かつ `phase=deleting`（既定。tombstone は `REAPER_TOMBSTONE_RETENTION_MS`（既定 30 日）保持後に Reaper が物理削除）または 404（保持期間経過済み）になる。`deleting` 以外の phase や想定外 status は fail。 |
 | `poc3.abort-complete-race` | 手動 | abort と完了を競合させ、単一終端・重複 event なし・正しい cleanup に収束する。 |
 | `poc3.send-stop-race` | 手動 | 送信と Runtime stop を競合させ、409 `SESSION_BUSY` / `RUNTIME_STOPPING` の挙動と orphan Turn 不在を確認。 |
-| `poc3.delete-start-reaper-race` | 手動 | delete / start / Reaper を競合させ、`deleting` 不変・状態収束・orphan resource 不在を確認。 |
+| `poc3.delete-start-reaper-race` | 手動（**Pending**: Hobby 日次 cron のため未実施） | delete / start / Reaper を競合させ、`deleting` 不変・状態収束・orphan resource 不在を確認。 |
 | `poc3.callback-faults` | 手動 | callback の欠落・重複・遅延を注入し、二重終端・状態巻き戻りがないことを確認。 |
 | `poc3.queue-duplication` | 手動 | Queue 再配信で operation の冪等性が保たれ、状態遷移が一度だけ起きることを確認。 |
-| `poc3.sandbox-crash` | 手動 | Turn 中に Sandbox を kill し、`runtime_crashed` / failed 終端・回復状態・二重 prompt なしを確認。 |
-| `poc3.prompt-result-unknown` | 手動 | prompt 結果不明時に、別 message ID の二重送信をせず、reconciliation が収束することを確認。 |
-| `poc3.operation-unknown-reconcile` | 手動 | provider 副作用後の operation 不明を注入し、reconcile が冪等に収束することを確認（§23 #9）。 |
-| `poc3.forced-delete-cleanup` | 手動 | 強制削除後に Vercel / Queue 側で Sandbox・Snapshot・Drive・operation が残っていないことを確認。 |
+| `poc3.sandbox-crash` | 手動（**Pending**: Hobby 日次 cron のため未実施） | Turn 中に Sandbox を kill し、`runtime_crashed` / failed 終端・回復状態・二重 prompt なしを確認。Reaper の heartbeat 監視に依存する。 |
+| `poc3.prompt-result-unknown` | 手動（**Pending**: Hobby 日次 cron のため未実施） | prompt 結果不明時に、別 message ID の二重送信をせず、reconciliation が収束することを確認。Reaper の reconcile deadline 処理に依存する。 |
+| `poc3.operation-unknown-reconcile` | 手動（**Pending**: Hobby 日次 cron のため未実施） | provider 副作用後の operation 不明を注入し、reconcile が冪等に収束することを確認（§23 #9）。Reaper の stale operation / lease 回復に依存する。 |
+| `poc3.forced-delete-cleanup` | 手動（**Pending**: Hobby 日次 cron のため未実施） | 強制削除後に Vercel / Queue 側で Sandbox・Snapshot・Drive・operation が残っていないことを確認。Reaper の停滞 delete 再登録に依存する。 |
 | `poc3.owner-isolation` | 手動 | 別 owner の API キーで read / update / delete / events が拒否され、データが混在しないことを確認。 |
 
 **PoC-3 合格基準（まとめ）**: Idempotency 再送で Turn が一意。abort/complete、send/stop、delete/start/Reaper の競合で状態が収束する。callback 欠落・重複・遅延、Queue 重複、Sandbox crash で二重終端や状態巻き戻りがない。prompt 結果不明時に盲目的な二重送信をしない。強制削除後に外部 resource と課金対象が残らない。CLI の自動チェックは冪等再送と API 上の deleting tombstone 確認のみで、外部 resource の完全な不在確認は手動です。
+
+**PoC-3 Pending（Hobby 日次 cron）**: Reaper の定期回復 / stale delete 再登録に依存する `poc3.delete-start-reaper-race`・`poc3.sandbox-crash`・`poc3.prompt-result-unknown`・`poc3.operation-unknown-reconcile`・`poc3.forced-delete-cleanup` は未実施（Pending）。Pro プランまたは手動実行で検証する。
 
 ### C.1.5 PoC-4: 性能・料金計測
 
