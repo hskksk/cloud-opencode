@@ -10,6 +10,7 @@ import { runManageApiKeyCli } from './manage-api-key.js';
  * without printing secret values.
  *
  * Commands:
+ *   health
  *   preflight
  *   key <create|rotate|revoke|list> ...
  *   db <check|sessions|turns|runtimes|operations|outbox|events|keys> ...
@@ -26,6 +27,7 @@ class CliError extends Error {
 const USAGE = `Usage: poc <command> [options]
 
 Commands:
+  health                             Check GET /v1/health on CONTROL_PLANE_URL (no API key needed)
   preflight                          Check PoC environment variables, Control Plane health, DB schema
   key <subcommand> [...]             API key operations (delegates to scripts/manage-api-key.ts)
                                      create --owner <id> --name <name> [--expires-at <iso>]
@@ -49,11 +51,13 @@ Commands:
 
 Global options:
   --json                             Machine-readable output
-  --allow-remote                     Permit preflight health checks against a non-loopback URL
+  --allow-remote                     Permit health/preflight/cleanup calls against a non-loopback URL
 
 Environment (values are never printed):
-  CONTROL_PLANE_URL, POC_API_KEY, DIRECT_DATABASE_URL / DATABASE_URL,
-  OPENCODE_GO_API_KEY, GITHUB_TOKEN, API_KEY_PEPPER, RUNTIME_TOKEN_SECRET
+  CONTROL_PLANE_URL, POC_API_KEY, DIRECT_DATABASE_URL / DATABASE_URL, API_KEY_PEPPER,
+  RUNTIME_TOKEN_SECRET, CURSOR_SIGNING_SECRET, OPENCODE_GO_API_KEY, GITHUB_TOKEN,
+  GITHUB_ALLOWED_REPOSITORIES, SUPABASE_URL, SUPABASE_SECRET_KEY,
+  SANDBOX_REGION, OPENCODE_VERSION, OPENCODE_DEFAULT_MODEL, OPENCODE_ALLOWED_MODELS
 
 Exit codes: 0 ok, 1 check/operation failed, 2 usage error.`;
 
@@ -137,6 +141,22 @@ function isLoopbackUrl(raw: string): boolean {
   }
 }
 
+function normalizeBaseUrl(raw: string, name: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new CliError(`${name} must be a valid absolute http(s) URL`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new CliError(`${name} must use http or https`);
+  }
+  if (parsed.username.length > 0 || parsed.password.length > 0) {
+    throw new CliError(`${name} must not contain credentials`);
+  }
+  return parsed.toString().replace(/\/+$/, '');
+}
+
 function normalizeRow(row: Record<string, unknown>): Record<string, unknown> {
   const output: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(row)) {
@@ -218,6 +238,43 @@ async function withDb<T>(env: NodeJS.ProcessEnv, fn: (db: DbHandle) => Promise<T
   }
 }
 
+async function runHealth(
+  args: ParsedArgs,
+  env: NodeJS.ProcessEnv,
+  stdout: (text: string) => void,
+): Promise<number> {
+  const rawBaseUrl = env.CONTROL_PLANE_URL?.trim() ?? '';
+  if (rawBaseUrl.length === 0) throw new CliError('CONTROL_PLANE_URL is required');
+  const baseUrl = normalizeBaseUrl(rawBaseUrl, 'CONTROL_PLANE_URL');
+  if (!isLoopbackUrl(baseUrl) && !args.flags.has('--allow-remote')) {
+    throw new CliError('CONTROL_PLANE_URL is non-loopback; pass --allow-remote');
+  }
+  try {
+    const response = await fetch(`${baseUrl}/v1/health`, {
+      signal: AbortSignal.timeout(5_000),
+    });
+    let healthStatus: string | null = null;
+    try {
+      const body = (await response.json()) as { status?: unknown };
+      healthStatus = typeof body.status === 'string' ? body.status : null;
+    } catch {
+      healthStatus = null;
+    }
+    const ok = response.status === 200 && healthStatus === 'ok';
+    emit(args, stdout, { ok, httpStatus: response.status, status: healthStatus }, () => {
+      stdout(
+        `${ok ? 'ok' : 'failed'}: HTTP ${response.status}, status=${healthStatus ?? 'unknown'}\n`,
+      );
+    });
+    return ok ? 0 : 1;
+  } catch (error) {
+    emit(args, stdout, { ok: false, error: error instanceof Error ? error.name : 'Error' }, () => {
+      stdout('failed: unreachable\n');
+    });
+    return 1;
+  }
+}
+
 async function runPreflight(
   args: ParsedArgs,
   env: NodeJS.ProcessEnv,
@@ -257,8 +314,16 @@ async function runPreflight(
   for (const name of [
     'OPENCODE_GO_API_KEY',
     'GITHUB_TOKEN',
+    'GITHUB_ALLOWED_REPOSITORIES',
     'API_KEY_PEPPER',
     'RUNTIME_TOKEN_SECRET',
+    'CURSOR_SIGNING_SECRET',
+    'SUPABASE_URL',
+    'SUPABASE_SECRET_KEY',
+    'SANDBOX_REGION',
+    'OPENCODE_VERSION',
+    'OPENCODE_DEFAULT_MODEL',
+    'OPENCODE_ALLOWED_MODELS',
   ]) {
     const present = (env[name]?.trim().length ?? 0) > 0;
     push(name, false, present, present ? 'ok' : 'missing');
@@ -301,7 +366,14 @@ async function runPreflight(
       );
       const ready = Boolean(result[0]?.schema_ready);
       connectivityOk = connectivityOk && ready;
-      push('control schema', true, ready, ready ? 'ok' : 'missing (apply supabase/migrations)');
+      push(
+        'control schema',
+        true,
+        ready,
+        ready
+          ? 'ok'
+          : 'missing (apply migrations: supabase db push --db-url "$DIRECT_DATABASE_URL")',
+      );
     } catch {
       connectivityOk = false;
       push('database connection', true, false, 'unreachable');
@@ -592,6 +664,9 @@ async function runCleanup(
   let deleteStatus: number | null = null;
   let poll: SessionPoll = { outcome: 'unexpected', lastStatus: null, lastPhase: null };
   if (apiKey !== null && baseUrl !== null) {
+    if (!isLoopbackUrl(baseUrl) && !args.flags.has('--allow-remote')) {
+      throw new CliError('CONTROL_PLANE_URL is non-loopback; pass --allow-remote');
+    }
     try {
       const deletion = await fetch(`${baseUrl}/v1/sessions/${sessionId}`, {
         method: 'DELETE',
@@ -798,6 +873,8 @@ export async function runPocCli(options: PocCliOptions): Promise<number> {
       return 0;
     }
     switch (command) {
+      case 'health':
+        return await runHealth(args, env, stdout);
       case 'preflight':
         return await runPreflight(args, env, stdout);
       case 'db':
