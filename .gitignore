@@ -34,3 +34,4 @@ playwright-report/
 
 # Local OpenCode credential exports (secrets)
 auth-export*.json
+.vercel
