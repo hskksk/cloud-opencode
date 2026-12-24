@@ -83,6 +83,17 @@ describeIntegration('control-plane public API integration', () => {
       });
       expect(list.status).toBe(200);
       expect(SessionListSchema.parse(list.body).items).toEqual([]);
+
+      const relative = new Request('https://api.test/v1/health', {
+        headers: { host: 'cloud-opencode-test.vercel.app' },
+      });
+      Object.defineProperty(relative, 'url', {
+        value: '/v1/health?__path=%2Fv1%2Fhealth&path=health',
+        configurable: true,
+      });
+      const relativeResponse = await handler(relative);
+      expect(relativeResponse.status).toBe(200);
+      expect(await relativeResponse.json()).toEqual({ status: 'ok' });
     });
   });
 
