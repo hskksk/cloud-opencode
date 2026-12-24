@@ -363,6 +363,10 @@ export function SessionView({
             <h1 id="chat-title" tabIndex={-1}>
               {titleOf(session)}
             </h1>
+            {session.environment && (
+              <p className="small">Environment · {session.environment.name}</p>
+            )}
+            {session.repository && <p className="small">リポジトリ · {session.repository.name}</p>}
             {session.source && (
               <p className="small mono">
                 {session.source.url}

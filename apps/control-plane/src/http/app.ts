@@ -2,17 +2,20 @@ import { randomUUID } from 'node:crypto';
 import { Hono, type Context } from 'hono';
 import {
   CreateSessionRequestSchema,
+  PresetIdSchema,
+  SaveEnvironmentSchema,
+  SaveRepositorySchema,
   HealthSchema,
   UpdateSessionRequestSchema,
   type CreateSessionRequest,
   type UpdateSessionRequest,
 } from '@cloud-opencode/contracts';
-import type { OutboxEventRow } from '@cloud-opencode/db';
+import { SessionPresetRepository, type OutboxEventRow } from '@cloud-opencode/db';
 import type { ControlPlaneContainer } from '../container.js';
 import { ApiProblemError } from '../errors.js';
 import { problemResponse, toApiProblemError } from './problem.js';
 import { jsonResponse, parseIdempotencyKey, parseLimitQuery, readJsonObject } from './request.js';
-import { parseSessionPhaseFilter } from '../services/session-service.js';
+import { assertRepositoryAllowed, parseSessionPhaseFilter } from '../services/session-service.js';
 import { toRuntimeDto } from '../services/session-dto.js';
 import type { AuthenticatedApiKey } from '../services/api-keys.js';
 import type { HistoryOrder } from '../services/history-service.js';
@@ -108,6 +111,7 @@ export function createApp(
   extensions: ControlPlaneRouteExtensions = {},
 ): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
+  const presets = new SessionPresetRepository(container.db);
 
   app.use('*', async (c, next) => {
     const incoming = c.req.header('x-request-id');
@@ -187,6 +191,36 @@ export function createApp(
 
   app.get('/v1/health', () => {
     return jsonResponse(HealthSchema.parse({ status: 'ok' }), { status: 200 });
+  });
+
+  app.get('/v1/environments', async (c) =>
+    jsonResponse({ items: await presets.listEnvironments(c.get('auth').ownerId) }),
+  );
+  app.put('/v1/environments/:id', async (c) => {
+    const id = PresetIdSchema.parse(c.req.param('id'));
+    const body = parseBody(SaveEnvironmentSchema, await readJsonObject(c, { required: true }));
+    return jsonResponse(await presets.saveEnvironment(c.get('auth').ownerId, id, body));
+  });
+  app.delete('/v1/environments/:id', async (c) => {
+    const id = PresetIdSchema.parse(c.req.param('id'));
+    await presets.deleteEnvironment(c.get('auth').ownerId, id);
+    return jsonResponse({ id });
+  });
+
+  app.get('/v1/repositories', async (c) =>
+    jsonResponse({ items: await presets.listRepositories(c.get('auth').ownerId) }),
+  );
+  app.put('/v1/repositories/:id', async (c) => {
+    const id = PresetIdSchema.parse(c.req.param('id'));
+    const body = parseBody(SaveRepositorySchema, await readJsonObject(c, { required: true }));
+    const { ownerId } = c.get('auth');
+    assertRepositoryAllowed(container.config, ownerId, body.url);
+    return jsonResponse(await presets.saveRepository(ownerId, id, body));
+  });
+  app.delete('/v1/repositories/:id', async (c) => {
+    const id = PresetIdSchema.parse(c.req.param('id'));
+    await presets.deleteRepository(c.get('auth').ownerId, id);
+    return jsonResponse({ id });
   });
 
   app.post('/v1/sessions', async (c) => {

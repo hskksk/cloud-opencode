@@ -1,3 +1,4 @@
+import { WorkspaceVariablesSchema } from '@cloud-opencode/contracts';
 import { pathToFileURL } from 'node:url';
 import { serve } from '@hono/node-server';
 import { OpenCodeV2Adapter } from '@cloud-opencode/opencode-adapter';
@@ -14,7 +15,10 @@ export function buildOpencodeServeEnv(
   paths: DrivePaths,
   baseEnv: NodeJS.ProcessEnv,
 ): Record<string, string> {
+  const packed = baseEnv.CLOUD_OPENCODE_WORKSPACE_VARIABLES;
+  const variables = packed === undefined ? {} : WorkspaceVariablesSchema.parse(JSON.parse(packed));
   return {
+    ...variables,
     PATH: baseEnv.PATH ?? '/usr/local/bin:/usr/bin:/bin',
     HOME: `${paths.driveRoot}/home`,
     XDG_DATA_HOME: `${paths.driveRoot}/home/.local/share`,

@@ -1,6 +1,14 @@
 import {
   AbortRequestSchema,
   CreateSessionRequestSchema,
+  DeletedPresetSchema,
+  EnvironmentListSchema,
+  EnvironmentSchema,
+  PresetIdSchema,
+  RegisteredRepositoryListSchema,
+  RegisteredRepositorySchema,
+  SaveEnvironmentSchema,
+  SaveRepositorySchema,
   HealthSchema,
   MessageListSchema,
   RuntimeSchema,
@@ -18,6 +26,20 @@ import { SessionIdSchema, TurnIdSchema } from '@cloud-opencode/contracts/id-sche
 
 const routes = {
   'GET health': { response: HealthSchema, status: 200 },
+  'GET environments': { response: EnvironmentListSchema, status: 200 },
+  'PUT environments/:preset': {
+    body: SaveEnvironmentSchema,
+    response: EnvironmentSchema,
+    status: 200,
+  },
+  'DELETE environments/:preset': { response: DeletedPresetSchema, status: 200 },
+  'GET repositories': { response: RegisteredRepositoryListSchema, status: 200 },
+  'PUT repositories/:preset': {
+    body: SaveRepositorySchema,
+    response: RegisteredRepositorySchema,
+    status: 200,
+  },
+  'DELETE repositories/:preset': { response: DeletedPresetSchema, status: 200 },
   'GET catalog': { response: SelectionCatalogSchema, status: 200 },
   'GET sessions': {
     response: SessionListSchema,
@@ -76,6 +98,7 @@ export function findRoute(method: string, path: string[]): Route | undefined {
     if (method !== verb || parts.length !== path.length) continue;
     const matches = parts.every((part, index) => {
       const value = path[index];
+      if (part === ':preset') return PresetIdSchema.safeParse(value).success;
       if (part === ':session') return SessionIdSchema.safeParse(value).success;
       if (part === ':turn') return TurnIdSchema.safeParse(value).success;
       return part === value;

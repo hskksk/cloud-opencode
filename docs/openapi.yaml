@@ -134,6 +134,164 @@ paths:
         '429':
           $ref: '#/components/responses/RateLimited'
 
+  /v1/environments:
+    get:
+      tags: [Sessions]
+      operationId: listEnvironments
+      summary: 登録済みのEnvironment一覧
+      description: API キーの owner に属する登録だけを名前順で返す。
+      responses:
+        '200':
+          description: 登録一覧
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                additionalProperties: false
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Environment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/environments/{presetId}:
+    parameters:
+      - $ref: '#/components/parameters/PresetId'
+    put:
+      tags: [Sessions]
+      operationId: saveEnvironment
+      summary: Environmentの登録・更新
+      description: クライアントが生成した UUID で設定を作成し、同じ owner と ID の登録があれば全項目を置き換える。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SaveEnvironment'
+      responses:
+        '200':
+          description: 保存した設定
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Environment'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/PresetLimitReached'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    delete:
+      tags: [Sessions]
+      operationId: deleteEnvironment
+      summary: Environmentの登録削除
+      description: 選択候補から削除する。登録が既に無い場合も同じ ID を返す。作成済みセッションでは作成時の設定を引き続き使う。
+      responses:
+        '200':
+          description: 削除リクエストの ID
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                additionalProperties: false
+                properties:
+                  id:
+                    $ref: '#/components/schemas/PresetId'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/repositories:
+    get:
+      tags: [Sessions]
+      operationId: listRepositories
+      summary: 登録済みのリポジトリ一覧
+      description: API キーの owner に属する登録だけを名前順で返す。
+      responses:
+        '200':
+          description: 登録一覧
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                additionalProperties: false
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/RegisteredRepository'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/repositories/{presetId}:
+    parameters:
+      - $ref: '#/components/parameters/PresetId'
+    put:
+      tags: [Sessions]
+      operationId: saveRepository
+      summary: リポジトリの登録・更新
+      description: クライアントが生成した UUID で設定を作成し、同じ owner と ID の登録があれば全項目を置き換える。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SaveRepository'
+      responses:
+        '200':
+          description: 保存した設定
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RegisteredRepository'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/RepositoryNotAllowed'
+        '409':
+          $ref: '#/components/responses/PresetLimitReached'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    delete:
+      tags: [Sessions]
+      operationId: deleteRepository
+      summary: リポジトリの登録削除
+      description: 選択候補から削除する。登録が既に無い場合も同じ ID を返す。作成済みセッションでは作成時の設定を引き続き使う。
+      responses:
+        '200':
+          description: 削除リクエストの ID
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                additionalProperties: false
+                properties:
+                  id:
+                    $ref: '#/components/schemas/PresetId'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
   /v1/sessions:
     get:
       tags: [Sessions]
@@ -176,7 +334,8 @@ paths:
       description: |
         新しい Vercel Drive を割り当てる。Runtime の起動と Git clone は行わない。
         OpenCode セッションは初回の指示で作成され、それまで `opencodeSessionId` は `null`。
-        `source` は初回 Runtime 起動時の初回 clone に使う。
+        `source` または `repositoryId` で指定した clone 元は初回 Runtime 起動に使う。
+        `environmentId` と `repositoryId` は認証した owner の登録を参照し、セッション作成時の設定を保存する。
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -204,6 +363,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/RepositoryNotAllowed'
+        '404':
+          $ref: '#/components/responses/PresetNotFound'
         '422':
           $ref: '#/components/responses/IdempotencyConflict'
         '429':
@@ -687,6 +848,12 @@ components:
       description: 'API キーを `Authorization: Bearer <key>` で渡す。キーから ownerId を解決する。'
 
   parameters:
+    PresetId:
+      name: presetId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/PresetId'
     SessionId:
       name: sessionId
       in: path
@@ -778,6 +945,18 @@ components:
             $ref: '#/components/schemas/Problem'
     SessionNotFound:
       description: セッションが存在しない、削除完了済み、または他 owner のセッション（owner 間で区別しない）
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    PresetLimitReached:
+      description: オーナーが同種の登録を 100 件保存している（`PRESET_LIMIT_REACHED`）。既存 ID の更新は可能。
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    PresetNotFound:
+      description: Environment またはリポジトリの登録が認証 owner に存在しない（`PRESET_NOT_FOUND`）
       content:
         application/problem+json:
           schema:
@@ -883,6 +1062,100 @@ components:
             $ref: '#/components/schemas/DomainName'
           default: []
 
+    PresetId:
+      type: string
+      format: uuid
+
+    PresetName:
+      type: string
+      minLength: 1
+      maxLength: 100
+
+    PresetReference:
+      type: object
+      additionalProperties: false
+      required: [id, name]
+      properties:
+        id:
+          $ref: '#/components/schemas/PresetId'
+        name:
+          $ref: '#/components/schemas/PresetName'
+
+    SaveEnvironment:
+      type: object
+      additionalProperties: false
+      required: [name, network, variables, sandbox]
+      properties:
+        name:
+          $ref: '#/components/schemas/PresetName'
+        network:
+          $ref: '#/components/schemas/NetworkPolicy'
+        variables:
+          type: object
+          description: 非機密の環境変数。改行と NUL のない値を指定する。システム予約名は不可。JSON の合計は最大 8192 文字。
+          maxProperties: 32
+          propertyNames:
+            pattern: '^[A-Za-z_][A-Za-z0-9_]{0,63}$'
+          additionalProperties:
+            type: string
+            maxLength: 1024
+        sandbox:
+          type: object
+          additionalProperties: false
+          properties:
+            vcpus:
+              type: integer
+              minimum: 1
+              maximum: 4
+              description: 省略時は Sandbox の既定値
+            timeoutMs:
+              type: integer
+              minimum: 60000
+              maximum: 1800000
+              description: Sandbox 1 回の起動あたりの実行時間。省略時はデプロイの既定値
+
+    Environment:
+      type: object
+      additionalProperties: false
+      required: [id, name, network, variables, sandbox]
+      properties:
+        id:
+          $ref: '#/components/schemas/PresetId'
+        name:
+          $ref: '#/components/schemas/SaveEnvironment/properties/name'
+        network:
+          $ref: '#/components/schemas/SaveEnvironment/properties/network'
+        variables:
+          $ref: '#/components/schemas/SaveEnvironment/properties/variables'
+        sandbox:
+          $ref: '#/components/schemas/SaveEnvironment/properties/sandbox'
+
+    SaveRepository:
+      type: object
+      additionalProperties: false
+      required: [name, url]
+      properties:
+        name:
+          $ref: '#/components/schemas/PresetName'
+        url:
+          $ref: '#/components/schemas/GitSource/properties/url'
+        ref:
+          $ref: '#/components/schemas/GitSource/properties/ref'
+
+    RegisteredRepository:
+      type: object
+      additionalProperties: false
+      required: [id, name, url]
+      properties:
+        id:
+          $ref: '#/components/schemas/PresetId'
+        name:
+          $ref: '#/components/schemas/PresetName'
+        url:
+          $ref: '#/components/schemas/GitSource/properties/url'
+        ref:
+          $ref: '#/components/schemas/GitSource/properties/ref'
+
     GitSource:
       type: object
       description: |
@@ -970,6 +1243,12 @@ components:
             - $ref: '#/components/schemas/GitSource'
             - type: 'null'
           description: 初回 clone 元。未指定なら null
+        environment:
+          $ref: '#/components/schemas/PresetReference'
+          description: 作成時の Environment の ID と名前。既定環境では省略する。
+        repository:
+          $ref: '#/components/schemas/PresetReference'
+          description: 作成時の登録リポジトリの ID と名前。直接指定または未指定では省略する。
         network:
           $ref: '#/components/schemas/NetworkPolicy'
         volume:
@@ -1057,7 +1336,16 @@ components:
     CreateSessionRequest:
       type: object
       additionalProperties: false
+      allOf:
+        - not:
+            required: [environmentId, network]
+        - not:
+            required: [repositoryId, source]
       properties:
+        environmentId:
+          $ref: '#/components/schemas/PresetId'
+        repositoryId:
+          $ref: '#/components/schemas/PresetId'
         title:
           type: string
           maxLength: 200
@@ -1542,6 +1830,8 @@ components:
         - INVALID_CURSOR
         - NOT_ACCEPTABLE
         - SESSION_NOT_FOUND
+        - PRESET_NOT_FOUND
+        - PRESET_LIMIT_REACHED
         - TURN_NOT_FOUND
         - SESSION_BUSY
         - NO_ACTIVE_TURN

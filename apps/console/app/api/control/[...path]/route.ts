@@ -26,4 +26,4 @@ async function handler(request: Request, context: { params: Promise<{ path: stri
   return relay(request, (await context.params).path);
 }
 
-export { handler as GET, handler as POST, handler as PATCH, handler as DELETE };
+export { handler as GET, handler as POST, handler as PATCH, handler as PUT, handler as DELETE };

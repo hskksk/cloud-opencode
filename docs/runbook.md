@@ -621,6 +621,22 @@ docker rm -f cloud-opencode-restore-pg
 変更後にヘルスチェック・認証スモーク・`ops-alerts.ts` を確認します。secret の値を
 ログ・PR・チャット・ダンプへ残さないでください。
 
+### 登録リポジトリのアクセス取り消し
+
+`GITHUB_ALLOWED_REPOSITORIES` からリポジトリを外すと、更新後の Control Plane では新規登録とセッション作成が拒否される。作成済みセッションには clone 元が保存されており、許可リストの変更と登録の削除だけでは既存セッションのアクセスや Drive 上の clone を取り消せない。
+
+アクセスを取り消す場合は GitHub App・トークン側で当該リポジトリへのアクセスを失効させ、該当セッションを特定して停止する。ローカル clone を含む保存データも取り消す必要がある場合は、承認済みのデータ削除手順で該当セッションを削除し、Sandbox、Drive、関連 Snapshot の削除を確認する。受け入れ確認では、同じ登録を使う新規セッションが拒否されることを確認する。
+
+### 登録 Environment の staging スモークテスト
+
+本番と分離した Control Plane と検証用 GitHub リポジトリで実施する。Vercel Sandbox の利用枠と Runtime Agent が入ったイメージを確認する。
+
+1. 検証用リポジトリを許可リストに追加し、Console から登録する。依存関係をロックファイルで固定した小さな Node.js プロジェクトを使用する。
+2. Environment を登録する。追加ドメインは `registry.npmjs.org`、環境変数は `APP_ENV=staging-smoke`、vCPU は 2、Sandbox 実行時間は 2 分とする。
+3. 2 つの登録を選んでセッションを作成する。最初の Turn で対象 ref を clone できること、依存関係を取得できること、ワークスペースコマンドから `APP_ENV` が読めることを確認する。許可リスト外の検証用ホストへの通信が拒否され、Turn が完了することを確認する。
+4. Vercel 側で割り当て vCPU、Sandbox セッションの実行期限、許可された egress ドメインを確認する。停止して再開し、同じ設定で動作することを確認する。
+5. 検証したデプロイと結果を記録する。試験用セッションと登録を削除し、Sandbox と Drive の削除を確認する。
+
 ## 9. CI 手順と例外対応
 
 `.github/workflows/ci.yml`:

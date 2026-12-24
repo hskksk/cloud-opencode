@@ -109,3 +109,55 @@ test('opens and operates the demo without OAuth or a Control Plane', async ({ pa
   await expect(page.getByRole('status').filter({ hasText: /中断済み/ })).toBeVisible();
   expect(relayCalls).toEqual([]);
 });
+
+test('registers and reuses session settings in the demo', async ({ page }) => {
+  test.skip(!FORCE_CONSOLE_MOCK);
+  await page.goto(`${mockConsoleUrl}/sessions`);
+  await page.getByRole('main').getByRole('button', { name: '新しいセッション' }).click();
+  const create = page.getByRole('dialog', { name: '新しいセッション' });
+  await create.getByLabel('タイトル').fill('プリセットから作成');
+  await create.getByRole('button', { name: 'Environment・リポジトリを管理' }).click();
+  const manager = page.getByRole('dialog', { name: 'セッションの登録設定' });
+  await manager.getByRole('button', { name: 'Environment を追加' }).click();
+  await manager.getByLabel('名前', { exact: true }).fill('Node 開発');
+  await manager.getByLabel('追加で許可するドメイン').fill('registry.npmjs.org');
+  await manager.getByLabel('環境変数', { exact: false }).fill('APP_ENV=development');
+  await manager.getByLabel('vCPU 数').fill('2');
+  await manager.getByLabel('Sandbox 実行時間（分）').fill('10');
+  await manager.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(manager.getByText('Node 開発', { exact: true })).toBeVisible();
+
+  await manager.getByRole('button', { name: 'リポジトリ', exact: true }).click();
+  await manager.getByRole('button', { name: 'リポジトリを追加' }).click();
+  await manager.getByLabel('名前', { exact: true }).fill('Cloud OpenCode');
+  await manager.getByLabel('GitHub URL').fill('https://github.com/hskksk/cloud-opencode');
+  await manager.getByLabel('ブランチ・タグ・コミット').fill('main');
+  await manager.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(manager.getByText('Cloud OpenCode', { exact: true })).toBeVisible();
+  await manager.getByRole('button', { name: '閉じる' }).click();
+
+  await create.getByLabel('Environment', { exact: true }).selectOption({ label: 'Node 開発' });
+  await create
+    .getByLabel('GitHub リポジトリ')
+    .selectOption({ label: 'Cloud OpenCode · hskksk/cloud-opencode · main' });
+  await expect(create.getByLabel('GitHub URL')).toHaveCount(0);
+  await create.getByRole('button', { name: 'セッションを作成' }).click();
+  await expect(page.getByRole('heading', { name: 'プリセットから作成' })).toBeVisible();
+  await expect(page.locator('.chat-head')).toContainText('Node 開発');
+  await expect(page.locator('.chat-head')).toContainText(
+    'https://github.com/hskksk/cloud-opencode · main',
+  );
+
+  await page.reload();
+  await page.getByRole('button', { name: '登録設定', exact: true }).click();
+  await manager.getByRole('button', { name: 'Node 開発を編集' }).click();
+  await expect(manager.getByLabel('環境変数', { exact: false })).toHaveValue('APP_ENV=development');
+  await expect(manager.getByLabel('vCPU 数')).toHaveValue('2');
+  await manager.getByLabel('名前', { exact: true }).fill('Node 設定変更後');
+  await manager.getByRole('button', { name: '保存', exact: true }).click();
+  await manager.getByRole('button', { name: 'Node 設定変更後を削除' }).click();
+  await manager.getByRole('button', { name: '登録を削除' }).click();
+  await expect(manager.getByText('登録はまだありません。')).toBeVisible();
+  await manager.getByRole('button', { name: '閉じる' }).click();
+  await expect(page.locator('.chat-head')).toContainText('Node 開発');
+});

@@ -1,4 +1,6 @@
 export type DbErrorCode =
+  | 'PRESET_NOT_FOUND'
+  | 'PRESET_LIMIT_REACHED'
   | 'SESSION_NOT_FOUND'
   | 'TURN_NOT_FOUND'
   | 'RUNTIME_NOT_FOUND'

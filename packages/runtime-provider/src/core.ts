@@ -43,6 +43,8 @@ export interface BackendCreateSandboxParams {
   mounts: Record<string, BackendMount>;
   tags: Record<string, string>;
   timeoutMs: number;
+  vcpus?: number;
+  allowedDomains?: readonly string[];
   ports: number[];
   persistent: boolean;
   snapshotExpirationMs: number;
@@ -578,6 +580,8 @@ export class RuntimeProviderCore implements RuntimeProvider {
         },
         tags: buildSandboxTags(ref),
         timeoutMs: input.timeoutMs,
+        ...(input.vcpus === undefined ? {} : { vcpus: input.vcpus }),
+        ...(input.allowedDomains === undefined ? {} : { allowedDomains: input.allowedDomains }),
         ports: [ref.agentPort],
         persistent: true,
         snapshotExpirationMs: input.snapshotExpirationMs ?? DEFAULT_RUNTIME_SNAPSHOT_EXPIRATION_MS,

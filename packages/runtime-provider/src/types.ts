@@ -66,6 +66,8 @@ export interface RuntimeBootstrapConfig {
   readinessTimeoutMs?: number;
   readinessPollIntervalMs?: number;
   extraEnv?: Record<string, string>;
+  /** Non-secret variables passed to OpenCode and workspace commands. */
+  workspaceVariables?: Record<string, string>;
 }
 
 export interface EnsureRuntimeInput {
@@ -73,6 +75,9 @@ export interface EnsureRuntimeInput {
   volume: VolumeRef;
   /** Session timeout in milliseconds for the Sandbox runtime. Clamped by Vercel plan limits. */
   timeoutMs: number;
+  vcpus?: number;
+  /** Exact egress hosts, including the required platform endpoints. */
+  allowedDomains?: readonly string[];
   bootstrap: RuntimeBootstrapConfig;
   /** Git source used only when initializing metadata on a fresh Drive. */
   source?: GitSource | null;

@@ -19,6 +19,7 @@ import {
   storageKey,
 } from './data';
 import type { DemoData, DemoTurn } from './data';
+import { presetMock } from './session-presets';
 import { demoCatalog, demoFiles } from './proposed-api';
 
 let current: DemoData | undefined;
@@ -27,7 +28,12 @@ function data() {
   if (current) return current;
   try {
     const saved = sessionStorage.getItem(storageKey);
-    if (saved) return (current = JSON.parse(saved) as DemoData);
+    if (saved) {
+      const stored = JSON.parse(saved) as DemoData;
+      stored.environments ??= [];
+      stored.repositories ??= [];
+      return (current = stored);
+    }
   } catch {
     // A tab with unavailable storage still has in-memory demo data.
   }
@@ -229,6 +235,12 @@ export function requestMock(path: string, init: RequestInit = {}) {
 
   if (method === 'GET' && url.pathname === '/health') return Response.json({ status: 'ok' });
   if (method === 'GET' && url.pathname === '/catalog') return Response.json(demoCatalog);
+  if (!operation && resource === 'environments') {
+    return presetMock('environments', state.environments, method, id, requestBody(init.body), save);
+  }
+  if (!operation && resource === 'repositories') {
+    return presetMock('repositories', state.repositories, method, id, requestBody(init.body), save);
+  }
   if (resource !== 'sessions') return problem(404, 'CONSOLE_ROUTE_NOT_FOUND');
   if (!id && method === 'GET') {
     const phase = query.get('phase') ?? '';
@@ -252,7 +264,25 @@ export function requestMock(path: string, init: RequestInit = {}) {
       return session ? Response.json(session, { status: 201 }) : problem(404, 'SESSION_NOT_FOUND');
     }
     if (!allowedSelection(input.data)) return problem(400, 'INVALID_REQUEST');
-    const session = mockSession(input.data);
+    const { environmentId, repositoryId } = input.data;
+    const environment = state.environments.find((item) => item.id === environmentId);
+    const repository = state.repositories.find((item) => item.id === repositoryId);
+    if ((environmentId && !environment) || (repositoryId && !repository)) {
+      return problem(404, 'PRESET_NOT_FOUND');
+    }
+    const session = mockSession({
+      ...input.data,
+      ...(environment && { network: environment.network }),
+      ...(repository && {
+        source: {
+          type: 'git',
+          url: repository.url,
+          ...(repository.ref && { ref: repository.ref }),
+        },
+      }),
+    });
+    if (environment) session.environment = { id: environment.id, name: environment.name };
+    if (repository) session.repository = { id: repository.id, name: repository.name };
     state.sessions.unshift(session);
     if (key) state.creations.push({ key, sessionId: session.id });
     save();

@@ -5,6 +5,8 @@ import { ApiProblemError, HistoryReaderUnavailableError, isApiProblemError } fro
 
 const DB_ERROR_CODE_MAP: Readonly<Record<string, ProblemCode>> = {
   SESSION_NOT_FOUND: 'SESSION_NOT_FOUND',
+  PRESET_NOT_FOUND: 'PRESET_NOT_FOUND',
+  PRESET_LIMIT_REACHED: 'PRESET_LIMIT_REACHED',
   TURN_NOT_FOUND: 'TURN_NOT_FOUND',
   SESSION_BUSY: 'SESSION_BUSY',
   NO_ACTIVE_TURN: 'NO_ACTIVE_TURN',

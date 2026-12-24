@@ -13,11 +13,13 @@ select extensions.is(
   ),
   array[
     'api_keys',
+    'environments',
     'idempotency_keys',
     'managed_sessions',
     'operations',
     'outbox_events',
     'owners',
+    'registered_repositories',
     'runtimes',
     'turn_archives',
     'turn_events',
@@ -39,7 +41,7 @@ select extensions.is(
       and c.relrowsecurity
       and c.relforcerowsecurity
   ),
-  12,
+  14,
   'RLS enabled and FORCED on all control tables'
 );
 

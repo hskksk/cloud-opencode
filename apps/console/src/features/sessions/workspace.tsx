@@ -12,6 +12,7 @@ import { CreateSession } from './create-session';
 import { Modal } from './dialog';
 import { useCatalog } from './model-agent-fields';
 import { sessionHref } from './presentation';
+import { SessionPresetManager, useSessionPresets } from './session-presets';
 import { SessionList } from './session-list';
 import { SessionView } from './session-view';
 
@@ -50,6 +51,8 @@ export function Workspace({
   const [panel, setPanel] = useState<'sessions' | 'details' | null>(null);
   const [desktopDetails, setDesktopDetails] = useState(false);
   const [create, setCreate] = useState(false);
+  const [managePresets, setManagePresets] = useState(false);
+  const presets = useSessionPresets(create || managePresets);
   const [expired, setExpired] = useState(false);
   const [revision, setRevision] = useState(0);
   const [sessionQuery, setSessionQuery] = useState('');
@@ -126,6 +129,13 @@ export function Workspace({
             Cloud OpenCode
           </Link>
           {mock && <span className="badge">デモモード</span>}
+          <button
+            className="button quiet"
+            aria-haspopup="dialog"
+            onClick={() => setManagePresets(true)}
+          >
+            登録設定
+          </button>
           {logout && (
             <form
               action={logout}
@@ -194,6 +204,8 @@ export function Workspace({
           csrf={csrf}
           previewApi={previewApi}
           catalog={catalog}
+          presets={presets}
+          onManagePresets={() => setManagePresets(true)}
           onClose={() => setCreate(false)}
           onCreated={(value) => {
             setCreate(false);
@@ -201,6 +213,13 @@ export function Workspace({
             refreshList();
             router.push(sessionHref(value.id));
           }}
+        />
+      )}
+      {managePresets && (
+        <SessionPresetManager
+          csrf={csrf}
+          presets={presets}
+          onClose={() => setManagePresets(false)}
         />
       )}
     </>

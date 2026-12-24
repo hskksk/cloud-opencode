@@ -1,5 +1,9 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "rewrites": [
+    { "source": "/v1/:path*", "destination": "/api/v1/:path*" },
+    { "source": "/internal/v1/:path*", "destination": "/api/internal/v1/:path*" }
+  ],
   "functions": {
     "api/queues/operations.ts": {
       "experimentalTriggers": [
