@@ -27,6 +27,7 @@ import { paginateMessages } from '../src/services/history-service.js';
 import { FakeQueuePublisher } from '../src/queue/fake-queue.js';
 import { parseOperationQueueMessage } from '../src/queue/types.js';
 import { HistoryReaderUnavailableError, ApiProblemError } from '../src/errors.js';
+import { normalizeVercelRequest } from '../src/functions/public-api.js';
 
 describe('Accept negotiation', () => {
   it('uses application/json for messages by default and */*', () => {
@@ -178,6 +179,25 @@ describe('config helpers', () => {
         CONTROL_PLANE_URL: 'https://ignored.example',
       }),
     ).toThrow(/Vercel system environment/);
+  });
+});
+
+describe('Vercel request normalization', () => {
+  it('handles path-only request URLs and strips rewrite query parameters', () => {
+    const relative = new Request('https://api.test/v1/health', {
+      headers: { host: 'cloud-opencode-test.vercel.app' },
+    });
+    Object.defineProperty(relative, 'url', {
+      value: '/v1/health?__path=%2Fv1%2Fhealth&path=health&limit=1',
+      configurable: true,
+    });
+    const normalized = normalizeVercelRequest(relative);
+    expect(normalized.url).toBe('https://cloud-opencode-test.vercel.app/v1/health?limit=1');
+
+    const rewritten = normalizeVercelRequest(
+      new Request('https://api.test/api/handler?__path=/v1/health&path=health'),
+    );
+    expect(rewritten.url).toBe('https://api.test/v1/health');
   });
 });
 
