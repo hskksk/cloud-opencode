@@ -312,9 +312,15 @@ export function requestMock(path: string, init: RequestInit = {}) {
         session.phase = 'idle';
         save();
       }
+      const terminalTurns = turns.filter((entry) => TURN_TERMINAL_STATUSES.has(entry.turn.status));
       const messages = history(
-        stored ? turns.filter((entry) => TURN_TERMINAL_STATUSES.has(entry.turn.status)) : turns,
+        stored ? terminalTurns.filter((entry) => !entry.archiveMissing) : turns,
       );
+      const availability = terminalTurns.some((entry) => entry.archiveMissing)
+        ? messages.length
+          ? 'partial'
+          : 'unavailable'
+        : 'complete';
       const order = query.get('order') ?? 'asc';
       const ordered =
         order === 'desc'
@@ -324,7 +330,7 @@ export function requestMock(path: string, init: RequestInit = {}) {
         ordered,
         query,
         ['messages', session.id, order, stored ? 'never' : 'runtime'],
-        stored ? 'complete' : undefined,
+        stored ? availability : undefined,
       );
     }
     if (method === 'POST') {

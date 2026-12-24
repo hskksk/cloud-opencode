@@ -21,6 +21,8 @@ export const demoFiles: TurnDiff['files'] = [
     additions: 2,
     deletions: 1,
     patch: [
+      '--- a/README.md',
+      '+++ b/README.md',
       '@@ -1,3 +1,4 @@',
       ' # Cloud OpenCode',
       ' ',

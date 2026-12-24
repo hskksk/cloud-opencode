@@ -59,8 +59,11 @@ test('opens and operates the demo without OAuth or a Control Plane', async ({ pa
   await expect(page.locator('.chat-head').getByText('停止中', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: '差分を表示' }).click();
   const changes = page.getByRole('region', { name: 'Turn の変更差分' });
-  await expect(changes.getByLabel('README.md の差分')).toContainText(
-    '+セッションを作成して会話を開始できます。',
+  const patch = changes.getByLabel('README.md の差分');
+  await expect(patch.locator('.change-added')).toHaveCount(2);
+  await expect(patch.locator('.change-removed')).toHaveCount(1);
+  expect(await patch.textContent()).toMatch(
+    /^--- a\/README\.md\n\+\+\+ b\/README\.md[\s\S]*\n\+セッションを作成して会話を開始できます。$/,
   );
   await changes.getByRole('button', { name: /docs\/demo.png/ }).click();
   await expect(changes.getByText('バイナリファイルです。')).toBeVisible();

@@ -21,6 +21,7 @@ export type DemoTurn = {
   turn: Turn;
   reply: string;
   completeAt: number;
+  archiveMissing?: boolean;
   key?: string;
 };
 

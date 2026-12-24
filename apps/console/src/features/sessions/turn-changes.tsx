@@ -13,6 +13,28 @@ const statuses = {
   renamed: '名前変更',
 };
 
+function patchLines(patch: string) {
+  let inHunk = false;
+  const lines = patch.split('\n');
+  return lines.map((line, index) => {
+    if (line.startsWith('diff --git ')) inHunk = false;
+    if (line.startsWith('@@ ')) inHunk = true;
+    const className = inHunk
+      ? line.startsWith('+')
+        ? 'change-added'
+        : line.startsWith('-')
+          ? 'change-removed'
+          : undefined
+      : undefined;
+    return (
+      <span key={index} className={className}>
+        {line}
+        {index < lines.length - 1 ? '\n' : ''}
+      </span>
+    );
+  });
+}
+
 export function TurnChanges({ sessionId, turn }: { sessionId: string; turn?: Turn }) {
   const [selectedPath, setSelectedPath] = useState<string>();
   const path = turn && `${sessionPath(sessionId)}/turns/${encodeURIComponent(turn.id)}/diff`;
@@ -84,23 +106,7 @@ export function TurnChanges({ sessionId, turn }: { sessionId: string; turn?: Tur
               {file.kind === 'truncated' && <p className="small">差分の一部を表示しています。</p>}
               {file.patch && (
                 <pre className="change-patch" tabIndex={0} aria-label={`${file.path} の差分`}>
-                  <code>
-                    {file.patch.split('\n').map((line, index) => (
-                      <span
-                        key={index}
-                        className={
-                          line.startsWith('+')
-                            ? 'change-added'
-                            : line.startsWith('-')
-                              ? 'change-removed'
-                              : undefined
-                        }
-                      >
-                        {line}
-                        {'\n'}
-                      </span>
-                    ))}
-                  </code>
+                  <code>{patchLines(file.patch)}</code>
                 </pre>
               )}
               {!file.patch && file.kind === 'text' && (
