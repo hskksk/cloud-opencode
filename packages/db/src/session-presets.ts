@@ -1,11 +1,13 @@
-import type {
-  Environment,
-  RegisteredRepository,
-  SaveEnvironment,
-  SaveRepository,
+import {
+  MAX_SESSION_PRESETS_PER_KIND,
+  type Environment,
+  type RegisteredRepository,
+  type SaveEnvironment,
+  type SaveRepository,
 } from '@cloud-opencode/contracts';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { withAppOwnerScope, type Db, type DbTransaction } from './client.js';
+import { DbError } from './errors.js';
 import { environments, registeredRepositories } from './schema.js';
 
 function environmentDto(row: typeof environments.$inferSelect): Environment {
@@ -37,6 +39,26 @@ export async function findRegisteredRepository(tx: DbTransaction, ownerId: strin
   return row && repositoryDto(row);
 }
 
+async function assertPresetCapacity(
+  tx: DbTransaction,
+  table: typeof environments | typeof registeredRepositories,
+  ownerId: string,
+  id: string,
+) {
+  const scope = table === environments ? 'environments' : 'repositories';
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended(${`session-presets:${scope}:${ownerId}`}, 0))`,
+  );
+  const owner = eq(table.ownerId, ownerId);
+  const [existing] = await tx
+    .select({ id: table.id })
+    .from(table)
+    .where(and(owner, eq(table.id, id)));
+  if (!existing && (await tx.$count(table, owner)) >= MAX_SESSION_PRESETS_PER_KIND) {
+    throw new DbError('PRESET_LIMIT_REACHED');
+  }
+}
+
 export class SessionPresetRepository {
   constructor(private readonly db: Db) {}
 
@@ -65,6 +87,7 @@ export class SessionPresetRepository {
   saveEnvironment(ownerId: string, id: string, input: SaveEnvironment) {
     const { name, ...settings } = input;
     return withAppOwnerScope(this.db, ownerId, async (tx) => {
+      await assertPresetCapacity(tx, environments, ownerId, id);
       await tx
         .insert(environments)
         .values({ id, ownerId, name, settings })
@@ -80,6 +103,7 @@ export class SessionPresetRepository {
     const { name, url } = input;
     const ref = input.ref ?? null;
     return withAppOwnerScope(this.db, ownerId, async (tx) => {
+      await assertPresetCapacity(tx, registeredRepositories, ownerId, id);
       await tx
         .insert(registeredRepositories)
         .values({ id, ownerId, name, url, ref })

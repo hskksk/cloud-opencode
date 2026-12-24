@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { NetworkPolicySchema } from './common.js';
 
+export const MAX_SESSION_PRESETS_PER_KIND = 100;
+
 export const PresetIdSchema = z.uuid();
 export const PresetNameSchema = z.string().trim().min(1).max(100);
 export const PresetReferenceSchema = z.strictObject({ id: PresetIdSchema, name: PresetNameSchema });

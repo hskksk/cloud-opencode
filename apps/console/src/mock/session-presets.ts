@@ -1,4 +1,5 @@
 import {
+  MAX_SESSION_PRESETS_PER_KIND,
   SaveEnvironmentSchema,
   PresetIdSchema,
   SaveRepositorySchema,
@@ -33,6 +34,9 @@ export function presetMock(
     const parsed = schema.safeParse(body);
     if (!parsed.success) return Response.json({ code: 'INVALID_REQUEST' }, { status: 400 });
     const row = { ...parsed.data, id: presetId.data };
+    if (index === -1 && rows.length >= MAX_SESSION_PRESETS_PER_KIND) {
+      return Response.json({ code: 'PRESET_LIMIT_REACHED' }, { status: 409 });
+    }
     if (index === -1) rows.push(row);
     else rows[index] = row;
     save();

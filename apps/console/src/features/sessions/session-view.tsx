@@ -366,6 +366,7 @@ export function SessionView({
             {session.environment && (
               <p className="small">Environment · {session.environment.name}</p>
             )}
+            {session.repository && <p className="small">リポジトリ · {session.repository.name}</p>}
             {session.source && (
               <p className="small mono">
                 {session.source.url}

@@ -57,6 +57,19 @@ const ready: Runtime = {
 const sessions = new Map<string, Session>();
 const turns = new Map<string, Turn>();
 const sends = new Map<string, string>();
+const fixtureEnvironment = {
+  id: 'e4ad2dd8-db42-4f65-a188-fa87fba78e9e',
+  name: 'Node 開発',
+  network: { domains: ['registry.npmjs.org'] },
+  variables: { APP_ENV: 'test' },
+  sandbox: { vcpus: 2 },
+};
+const fixtureRepository = {
+  id: '9e56e9b5-c929-4113-b48b-d6aada39fb6f',
+  name: 'Console 検証用',
+  url: 'https://github.com/example/console',
+  ref: 'main',
+};
 const metrics = {
   history: 0,
   storedHistory: 0,
@@ -239,6 +252,8 @@ async function handle(request: IncomingMessage, response: ServerResponse) {
       ],
       defaults: { model: 'opencode-go/example', agent: 'build' },
     });
+  if (url.pathname === '/v1/environments') return json(response, { items: [fixtureEnvironment] });
+  if (url.pathname === '/v1/repositories') return json(response, { items: [fixtureRepository] });
   const [, version, resource, id, operation, subId, detail] = url.pathname.split('/');
   if (version !== 'v1' || resource !== 'sessions')
     return problem(response, 404, 'SESSION_NOT_FOUND');
@@ -256,6 +271,9 @@ async function handle(request: IncomingMessage, response: ServerResponse) {
   }
   if (!id && method === 'POST') {
     const input = await body(request);
+    const environment =
+      input.environmentId === fixtureEnvironment.id ? fixtureEnvironment : undefined;
+    const repository = input.repositoryId === fixtureRepository.id ? fixtureRepository : undefined;
     const sessionId = `ses_BROWSER${++sequence}`;
     const session = SessionSchema.parse({
       id: sessionId,
@@ -264,10 +282,14 @@ async function handle(request: IncomingMessage, response: ServerResponse) {
       phase: 'stopped',
       agent: input.agent ?? null,
       model: input.model ?? null,
-      network: input.network ?? { domains: [] },
+      network: environment?.network ?? input.network ?? { domains: [] },
+      ...(environment && { environment: { id: environment.id, name: environment.name } }),
+      ...(repository && { repository: { id: repository.id, name: repository.name } }),
       opencodeSessionId: null,
       activeTurnId: null,
-      source: input.source ?? null,
+      source: repository
+        ? { type: 'git', url: repository.url, ref: repository.ref }
+        : (input.source ?? null),
       volume: {
         id: 'vol_BROWSER',
         provider: 'vercel_drive',

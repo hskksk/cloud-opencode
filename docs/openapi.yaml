@@ -184,6 +184,8 @@ paths:
           $ref: '#/components/responses/InvalidRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/PresetLimitReached'
         '429':
           $ref: '#/components/responses/RateLimited'
     delete:
@@ -262,6 +264,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/RepositoryNotAllowed'
+        '409':
+          $ref: '#/components/responses/PresetLimitReached'
         '429':
           $ref: '#/components/responses/RateLimited'
     delete:
@@ -941,6 +945,12 @@ components:
             $ref: '#/components/schemas/Problem'
     SessionNotFound:
       description: セッションが存在しない、削除完了済み、または他 owner のセッション（owner 間で区別しない）
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    PresetLimitReached:
+      description: オーナーが同種の登録を 100 件保存している（`PRESET_LIMIT_REACHED`）。既存 ID の更新は可能。
       content:
         application/problem+json:
           schema:
@@ -1821,6 +1831,7 @@ components:
         - NOT_ACCEPTABLE
         - SESSION_NOT_FOUND
         - PRESET_NOT_FOUND
+        - PRESET_LIMIT_REACHED
         - TURN_NOT_FOUND
         - SESSION_BUSY
         - NO_ACTIVE_TURN

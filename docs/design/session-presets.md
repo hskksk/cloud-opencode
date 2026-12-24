@@ -10,9 +10,10 @@ Console の「登録設定」から Environment と GitHub リポジトリをそ
 ## 登録とセッション作成
 
 - `GET /v1/environments` と `GET /v1/repositories` は API キーのオーナーの登録一覧を返す。
-- `PUT` の ID にはクライアントが生成した UUID を使う。同じオーナーの同じ ID で再送すると同じ登録が置き換わる。`DELETE` は一覧から削除する。どちらも Drive や Sandbox の作成を伴わない。
+- 登録の上限はオーナーごとに Environment とリポジトリ各 100 件。上限に達すると新規登録は `409 PRESET_LIMIT_REACHED` を返す。登録済み ID の編集と削除はできる。
+- `PUT` の ID にはクライアントが生成した UUID を使う。同じオーナーの同じ ID で再送すると同じ登録が置き換わる。複数タブから編集した場合は最後に反映された内容が保存される。`DELETE` は一覧から削除する。どちらも Drive や Sandbox の作成を伴わない。
 - `POST /v1/sessions` には `environmentId` と `repositoryId` を任意で指定できる。ID と対応する直接指定（`network` または `source`）を同時に送ると 400 を返す。参照先がオーナーの一覧に存在しない場合は `PRESET_NOT_FOUND` を返す。
-- リポジトリの登録時と新規セッションの作成時に `GITHUB_ALLOWED_REPOSITORIES` を照合する。private repository の資格情報はデプロイの GitHub 連携が担当する。
+- リポジトリの登録時と新規セッションの作成時に `GITHUB_ALLOWED_REPOSITORIES` を照合する。private repository の資格情報はデプロイの GitHub 連携が担当する。既存セッションを再開するときは許可リストを再照合しない。アクセス取り消しは[運用手順](../runbook.md#登録リポジトリのアクセス取り消し)に従う。
 - セッション作成のトランザクションで Environment 全体、登録名、clone URL と ref を保存する。登録の編集・削除が影響するのは今後作成するセッション。既存セッションの再開と、同じ Idempotency-Key による作成リクエストの再送では元の設定を参照する。
 
 ## Runtime への適用

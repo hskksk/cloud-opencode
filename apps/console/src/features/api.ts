@@ -103,6 +103,7 @@ const errors: Record<string, string> = {
   CONTROL_PLANE_UNAVAILABLE: 'Control Plane に接続できません。時間をおいて再試行してください。',
   SESSION_NOT_FOUND: 'セッションが見つかりません。',
   PRESET_NOT_FOUND: '登録設定が見つかりません。一覧から選び直してください。',
+  PRESET_LIMIT_REACHED: '登録の上限に達しました。登録を削除してから追加してください。',
   TURN_NOT_FOUND: 'Turn が見つかりません。',
   SESSION_BUSY: 'Turn が実行中です。終端を待ってから再試行してください。',
   NO_ACTIVE_TURN: '対象の Turn はすでに終了しています。',

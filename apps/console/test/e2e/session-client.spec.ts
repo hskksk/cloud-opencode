@@ -40,14 +40,18 @@ test('authenticates, creates, retries, reconnects, reads, edits, aborts and dele
   expect(await page.content()).not.toContain(fixtureBearer);
   await page.getByRole('button', { name: '＋ 新しいセッション', exact: true }).click();
   await page.getByLabel('タイトル', { exact: true }).fill('検証セッション');
-  await page.getByLabel('GitHub リポジトリ', { exact: true }).selectOption('direct');
-  await page.getByLabel('GitHub URL', { exact: true }).fill('https://github.com/example/console');
+  await page.getByLabel('Environment', { exact: true }).selectOption({ label: 'Node 開発' });
+  await page
+    .getByLabel('GitHub リポジトリ', { exact: true })
+    .selectOption({ label: 'Console 検証用 · example/console · main' });
   await page
     .getByRole('combobox', { name: 'モデル', exact: true })
     .selectOption('opencode-go/example');
   await page.getByRole('combobox', { name: 'エージェント', exact: true }).selectOption('plan');
   await page.getByRole('button', { name: 'セッションを作成' }).click();
   await expect(page.getByRole('heading', { name: '検証セッション' })).toBeVisible();
+  await expect(page.locator('.chat-head')).toContainText('Console 検証用');
+  await expect(page.locator('.chat-head')).toContainText('Node 開発');
   expect((await metrics()).history).toBe(0);
   const details = page.getByRole('button', { name: '詳細', exact: true });
   const detailsPanel = page.getByRole('complementary', { name: '実行の詳細' });
