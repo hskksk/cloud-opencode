@@ -2,7 +2,7 @@ begin;
 
 create extension if not exists pgtap with schema extensions;
 
-select extensions.plan(9);
+select extensions.plan(10);
 
 -- 1. All private control tables exist.
 select extensions.is(
@@ -170,6 +170,23 @@ select extensions.is(
 select extensions.ok(
   (select count(*)::int from pg_policies where schemaname = 'control') >= 25,
   'RLS policies are installed for owner/auth/worker/dispatcher paths'
+);
+
+-- 9. Supabase's default rls_auto_enable() (if present) is not callable by API roles.
+select extensions.ok(
+  coalesce(
+    (
+      select not bool_or(has_function_privilege(r.role_name, p.oid, 'EXECUTE'))
+      from pg_proc p
+      join pg_namespace n on n.oid = p.pronamespace
+      cross join (values ('anon'), ('authenticated'), ('service_role')) as r(role_name)
+      where n.nspname = 'public'
+        and p.proname = 'rls_auto_enable'
+        and p.pronargs = 0
+    ),
+    true
+  ),
+  'Supabase rls_auto_enable() is not executable by API roles'
 );
 
 select * from extensions.finish();

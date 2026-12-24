@@ -577,7 +577,19 @@ docker rm -f cloud-opencode-restore-pg
   `pg_dump` / migration の lock・prepared statement 挙動が異なります。
 - migration ファイルは `supabase/migrations/` に連番で追加し、**適用済みファイルを書き換え
   ません**。
-- 適用手順（CI と同じ）:
+- Supabase CLI で remote に適用する手順（`supabase/migrations/` を `supabase_migrations.schema_migrations` の履歴で管理する）:
+
+  ```bash
+  supabase db push --db-url "$DIRECT_DATABASE_URL" --dry-run
+  supabase db push --db-url "$DIRECT_DATABASE_URL"
+  ```
+
+  `supabase link --project-ref <ref>` 済みなら `supabase db push --linked` でも適用できます
+  （Supabase CLI の version によっては `--linked` の代わりに `--remote`。リポジトリの
+  固定版は 2.122.0）。`--db-url` を使う場合、パスワードの特殊文字は URL エンコードします。
+  `psql` で既に適用済みのプロジェクトへ `db push` すると履歴が未記録のため再適用を試みるので、
+  その場合は `supabase migration repair` で適用済み version を記録するか、新規 DB へ適用します。
+- CLI を利用できない環境では CI と同じ `psql` でも適用できます:
 
   ```bash
   for file in $(ls supabase/migrations/*.sql | sort); do
@@ -585,14 +597,15 @@ docker rm -f cloud-opencode-restore-pg
   done
   ```
 
-  ローカルでは `supabase db reset` / `supabase migration up`、本番は migration 専用の
-  pipeline / 管理接続から適用します。migration は transaction 単位で適用されるよう
-  `psql` の `ON_ERROR_STOP=1` と、必要ならファイル内の `BEGIN/COMMIT` を確認します。
+  ローカルでは `supabase db reset` / `supabase migration up` を使います。
+  `psql` で適用する場合は transaction 単位になるよう `ON_ERROR_STOP=1` と、必要なら
+  ファイル内の `BEGIN/COMMIT` を確認します。
 - `control` schema は Supabase Data API の exposed schema に**追加しません**
   （`supabase/config.toml` の `[api].schemas` は変更しない）。
 - 適用後に advisors を確認します:
-  `supabase db advisors --linked --type security`（0 件を維持）、
-  `--type performance`（既知の INFO / WARN 以外を減らす）。RLS の変更は
+  `supabase db advisors --db-url "$DIRECT_DATABASE_URL" --type security`（0 件を維持）、
+  `--type performance`（既知の INFO / WARN 以外を減らす）。`--linked` の場合は
+  `supabase db advisors --linked --type security`。RLS の変更は
   `supabase test db` で検証します。
 - rollback は前方修正（forward fix）を原則とします。緊急時も新規 migration を追加して
   戻します。データや列の削除は expand / contract:
