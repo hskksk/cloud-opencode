@@ -187,13 +187,14 @@ DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres' pnpm dev:
 # 3b. 実 OpenCode CLI での Turn 疎通（実推論・課金・利用上限あり）
 #    ローカルの opencode 設定 / 認証を HOME 経由で使い、DB だけ一時 Drive に隔離する
 #    Session 作成 → 指示 → Turn 終端 → journal 確認 → DELETE でクローズまで実行
-#    --opencode-auth cli ではローカル auth ストアを一時 DB へ自動 import する
+#    ローカル auth ストアは一時 DB へ自動 import する
 #    （export は一時ファイルに書き、import 後に即削除。値は表示しない）
+#    送信した指示と応答テキスト（user: / assistant:）も表示する
 #    --opencode-print-logs で opencode serve のログを画面へ流す（--opencode-log <file> で保存も可）
 #    --opencode-print-events で runtime-agent が受けた OpenCode イベントを表示
 DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres' \
   pnpm exec tsx scripts/dev-turn-e2e.ts --opencode real --model <provider>/<model> \
-  --opencode-auth cli --opencode-print-logs --opencode-print-events
+  --opencode-print-logs --opencode-print-events
 ```
 
 実 OpenCode モードの前提:
@@ -212,9 +213,7 @@ DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres' \
 - 本番の Control Plane では `OPENCODE_GO_API_KEY` / `GITHUB_TOKEN` を egress brokering 元として使い、Sandbox の OpenCode には渡しません。
 - **ローカルで OpenCode Go を検証する手順（確定）**:
   1. `opencode auth login opencode-go` で認証する
-  2. `--opencode-auth cli`（実 HOME の auth ストアを使う）で実行する
-
-  `--opencode-auth key` の env 注入は `opencode/*` provider 用で、`opencode-go` には効きません。
+  2. `--opencode real` で実行する（ローカル auth ストアを一時 DB へ自動 import します）
 - **Sandbox 側**: 実トークンは置かず、Vercel の egress firewall が対象 domain / path の `Authorization` header に注入します。provider の有効化に非空キーが必要な場合は非秘密の placeholder を使い、成立するかを PoC-1 で確認します（設計 §13.2）。
 
 # 4. PoC-4 の集計（実測値を用意できた場合）

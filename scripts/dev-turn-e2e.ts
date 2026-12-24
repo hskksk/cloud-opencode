@@ -38,12 +38,11 @@ import { loadEnvFiles, startDevServer } from '../apps/control-plane/src/dev-serv
  *   DATABASE_URL=... pnpm exec tsx scripts/dev-turn-e2e.ts
  *   DATABASE_URL=... pnpm exec tsx scripts/dev-turn-e2e.ts --opencode real --model opencode-go/glm-5
  *
- * Real mode starts the local `opencode` CLI. When OPENCODE_GO_API_KEY is set it
- * is injected into the spawned OpenCode process (local emulation of the sandbox
- * egress firewall) with HOME/XDG and the OpenCode DB kept inside the temporary
- * Drive; otherwise the operator's CLI auth is reused. Real mode performs actual
- * inference and therefore consumes OpenCode Go / provider usage and may incur
- * cost. The key is never printed.
+ * Real mode starts the local `opencode` CLI using the operator's auth store
+ * (`opencode auth login ...`). The auth store is exported and imported into the
+ * temporary Drive database automatically, so the Drive stays isolated while
+ * HOME/XDG config is reused. Real mode performs actual inference and therefore
+ * consumes provider usage and may incur cost. Key values are never printed.
  */
 
 const PINNED_OPENCODE_VERSION = '2.6.7';
@@ -51,7 +50,6 @@ const PINNED_OPENCODE_VERSION = '2.6.7';
 interface RunOptions {
   readonly opencode: 'mock' | 'real';
   readonly model: string | null;
-  readonly auth: 'auto' | 'cli' | 'key';
   readonly opencodeLog: string | null;
   readonly opencodeLogLevel: string | null;
   readonly printOpencodeLogs: boolean;
@@ -63,7 +61,6 @@ interface RunOptions {
 function parseArgs(argv: readonly string[]): RunOptions {
   let opencode: 'mock' | 'real' = 'mock';
   let model: string | null = null;
-  let auth: 'auto' | 'cli' | 'key' = 'auto';
   let opencodeLog: string | null = null;
   let opencodeLogLevel: string | null = null;
   let printOpencodeLogs = false;
@@ -84,12 +81,6 @@ function parseArgs(argv: readonly string[]): RunOptions {
     } else if (arg === '--model') {
       model = value();
       if (!/^[^/\s]+\/[^/\s]+$/.test(model)) throw new Error('--model must be provider/model');
-    } else if (arg === '--opencode-auth') {
-      const mode = value();
-      if (mode !== 'auto' && mode !== 'cli' && mode !== 'key') {
-        throw new Error('--opencode-auth must be auto, cli or key');
-      }
-      auth = mode;
     } else if (arg === '--opencode-log') {
       opencodeLog = value();
     } else if (arg === '--opencode-log-level') {
@@ -107,7 +98,7 @@ function parseArgs(argv: readonly string[]): RunOptions {
       prompt = value();
     } else if (arg === '--help' || arg === '-h') {
       process.stdout.write(
-        'Usage: dev-turn-e2e [--opencode mock|real] [--model provider/model] [--opencode-auth auto|cli|key] [--opencode-log <file>] [--opencode-log-level <level>] [--opencode-print-logs] [--opencode-print-events] [--wait-ms <ms>] [--prompt <text>]\n',
+        'Usage: dev-turn-e2e [--opencode mock|real] [--model provider/model] [--opencode-log <file>] [--opencode-log-level <level>] [--opencode-print-logs] [--opencode-print-events] [--wait-ms <ms>] [--prompt <text>]\n',
       );
       process.exit(0);
     } else {
@@ -117,7 +108,6 @@ function parseArgs(argv: readonly string[]): RunOptions {
   return {
     opencode,
     model,
-    auth,
     opencodeLog,
     opencodeLogLevel,
     printOpencodeLogs,
@@ -314,6 +304,7 @@ async function main(): Promise<number> {
   let agent: RuntimeAgentService | null = null;
   let sessionId: string | null = null;
   let closeSessionViaApi: (() => Promise<void>) | null = null;
+  const assistantText = new Map<string, string>();
 
   try {
     // --- control rows -------------------------------------------------------
@@ -452,42 +443,21 @@ async function main(): Promise<number> {
 
     const agentConfig = loadRuntimeAgentConfigFromEnv(agentEnv);
     if (realOpencodePort !== null) {
-      // In the deployed Sandbox the real key never reaches OpenCode: Vercel's
-      // egress firewall injects it per matching request. Locally there is no
-      // firewall, so when OpenCode keys are available we inject them into the
-      // spawned OpenCode process as a local-only emulation, keeping HOME/XDG
-      // inside the temporary Drive. Without a key we fall back to the
-      // operator's CLI auth (which differs from the sandbox design).
-      const injectableKeys: Record<string, string> = {};
-      // OpenCode reads OPENCODE_API_KEY for the `opencode` provider (v2 source:
-      // packages/core/src/plugin/provider/opencode.ts). OPENCODE_GO_API_KEY is
-      // not read by OpenCode; OpenCode Go is an integration credential stored
-      // through `opencode auth login opencode-go`, so it cannot be injected here.
-      for (const name of ['OPENCODE_API_KEY']) {
-        const value = process.env[name]?.trim();
-        if (value !== undefined && value.length > 0) injectableKeys[name] = value;
-      }
-      const injectedNames = Object.keys(injectableKeys);
-      if (options.auth === 'key' && injectedNames.length === 0) {
-        fail('--opencode-auth key requires OPENCODE_API_KEY or OPENCODE_GO_API_KEY');
-      }
-      const injectKey =
-        options.auth === 'key' || (options.auth === 'auto' && injectedNames.length > 0);
+      // Local real mode always uses the operator's OpenCode auth store. The
+      // store is exported and imported into the temporary Drive DB so HOME/XDG
+      // config is reused while the Drive database stays isolated.
       const baseOpencodeEnv = buildOpencodeServeEnv(agentConfig, drivePaths, process.env);
       const opencodeEnv: Record<string, string> = { ...baseOpencodeEnv };
       await mkdir(join(driveRoot, 'home', '.local', 'share', 'opencode'), { recursive: true });
-      if (injectKey) {
-        process.stdout.write(
-          `injecting ${injectedNames.join(', ')} into the local OpenCode process ` +
-            '(local emulation of the sandbox egress firewall; values are never printed)\n',
-        );
-      } else {
-        process.stderr.write(
-          'warning: using the local OpenCode CLI auth store (differs from the sandbox ' +
-            'egress-firewall design); pass --opencode-auth key to inject env keys instead\n',
-        );
-      }
       const realHome = process.env.HOME ?? homedir();
+      const serveEnv: Record<string, string> = {
+        ...opencodeEnv,
+        HOME: realHome,
+        XDG_DATA_HOME: process.env.XDG_DATA_HOME ?? join(realHome, '.local', 'share'),
+        XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME ?? join(realHome, '.config'),
+        XDG_STATE_HOME: process.env.XDG_STATE_HOME ?? join(realHome, '.local', 'state'),
+        XDG_CACHE_HOME: process.env.XDG_CACHE_HOME ?? join(realHome, '.cache'),
+      };
       const logPath = options.opencodeLog === null ? null : resolve(options.opencodeLog);
       const wantsLogs = logPath !== null || options.printOpencodeLogs;
       const logLevel = options.opencodeLogLevel ?? (wantsLogs ? 'debug' : null);
@@ -501,7 +471,7 @@ async function main(): Promise<number> {
       const spawner: ProcessSpawner = {
         spawn: (command, args, spawnOptions) => {
           const env: Record<string, string> = {
-            ...(injectKey ? { ...spawnOptions.env, ...injectableKeys } : spawnOptions.env),
+            ...spawnOptions.env,
             ...(wantsLogs
               ? {
                   OPENCODE_PRINT_LOGS: '1',
@@ -535,16 +505,6 @@ async function main(): Promise<number> {
           };
         },
       };
-      const serveEnv = injectKey
-        ? opencodeEnv
-        : {
-            ...opencodeEnv,
-            HOME: realHome,
-            XDG_DATA_HOME: process.env.XDG_DATA_HOME ?? join(realHome, '.local', 'share'),
-            XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME ?? join(realHome, '.config'),
-            XDG_STATE_HOME: process.env.XDG_STATE_HOME ?? join(realHome, '.local', 'state'),
-            XDG_CACHE_HOME: process.env.XDG_CACHE_HOME ?? join(realHome, '.cache'),
-          };
       opencodeProcess = new OpenCodeProcessManager({
         password: opencodePassword,
         port: realOpencodePort,
@@ -553,12 +513,7 @@ async function main(): Promise<number> {
         spawner,
         killTimeoutMs: 5_000,
       });
-      if (!injectKey) {
-        // cli auth: copy the local auth store into the temporary Drive DB so
-        // the serve process sees the same credentials without touching the
-        // real database.
-        await importLocalAuthCredentials(serveEnv);
-      }
+      await importLocalAuthCredentials(serveEnv);
     }
     if (opencodeProcess === null) {
       fail('OpenCode process controller was not configured');
@@ -585,13 +540,22 @@ async function main(): Promise<number> {
       adapter,
       opencodeProcess,
       controlPlane,
-      ...(options.printOpencodeEvents
-        ? {
-            onOpencodeEvent: (event) => {
-              process.stdout.write(formatOpencodeEvent(event));
-            },
-          }
-        : {}),
+      onOpencodeEvent: (event) => {
+        const record =
+          typeof event.data === 'object' && event.data !== null
+            ? (event.data as Record<string, unknown>)
+            : null;
+        if (
+          event.type === 'session.text.delta' &&
+          record !== null &&
+          typeof record.delta === 'string'
+        ) {
+          const key =
+            typeof record.assistantMessageID === 'string' ? record.assistantMessageID : 'default';
+          assistantText.set(key, (assistantText.get(key) ?? '') + record.delta);
+        }
+        if (options.printOpencodeEvents) process.stdout.write(formatOpencodeEvent(event));
+      },
     });
     const agentApp = createInternalApp(agent, runtimeToken);
     agentServer = serve({
@@ -688,6 +652,7 @@ async function main(): Promise<number> {
       };
     }
 
+    process.stdout.write(`user: ${options.prompt}\n`);
     const messageResponse = await fetch(`${dev.url}/v1/sessions/${sessionId}/messages`, {
       method: 'POST',
       headers: { ...auth, 'content-type': 'application/json', 'idempotency-key': randomUUID() },
@@ -749,6 +714,12 @@ async function main(): Promise<number> {
       fail(`turn ended as ${finalTurn.status} (${finalTurn.failureReason ?? 'no reason'})`);
     }
     process.stdout.write(`turn terminal: ${finalTurn.status} lastSeq=${finalTurn.lastSeq}\n`);
+    const assistantReply = [...assistantText.values()]
+      .filter((value) => value.length > 0)
+      .join('\n');
+    process.stdout.write(
+      `assistant: ${assistantReply.length === 0 ? '(no text delta)' : assistantReply}\n`,
+    );
 
     // --- public journal continuity ----------------------------------------
     const eventsResponse = await fetch(
