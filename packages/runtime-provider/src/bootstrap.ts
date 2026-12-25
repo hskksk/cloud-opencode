@@ -10,6 +10,10 @@ export const DRIVE_META_PATH = `${RUNTIME_DRIVE_MOUNT_PATH}/.runtime-agent/meta.
 export const DRIVE_WORKSPACE_PATH = `${RUNTIME_DRIVE_MOUNT_PATH}/workspace`;
 export const DRIVE_RUNTIME_AGENT_DIR = `${RUNTIME_DRIVE_MOUNT_PATH}/.runtime-agent`;
 
+// Vercel Drives are backed by a filesystem whose root contains lost+found.
+// It is not application data and must not block initializing a fresh Drive.
+export const DRIVE_SYSTEM_ENTRIES: ReadonlySet<string> = new Set(['lost+found']);
+
 /** Directories required under /vol per docs/design/data-model.md §5.2. */
 export const DRIVE_LAYOUT_DIRS = [
   `${RUNTIME_DRIVE_MOUNT_PATH}/home/.local/share/opencode`,
@@ -247,17 +251,19 @@ export async function inspectOrInitializeVolume(
     return { volumeKind: 'recovery', meta };
   }
 
-  // No meta.json: accept only a truly empty Drive, or a crash before meta.json was written
-  // that left only an empty .runtime-agent directory.
+  // No meta.json: accept only a fresh Drive (ignoring filesystem system
+  // entries such as lost+found), or a crash before meta.json was written that
+  // left only an empty .runtime-agent directory.
+  const dataEntries = entries.filter((entry) => !DRIVE_SYSTEM_ENTRIES.has(entry));
   const onlyRuntimeAgentDir =
-    entries.length === 1 && entries[0] === '.runtime-agent' ? true : entries.length === 0;
+    dataEntries.length === 0 || (dataEntries.length === 1 && dataEntries[0] === '.runtime-agent');
   if (!onlyRuntimeAgentDir) {
     throw new ProviderError(
       'VOLUME_NEEDS_ATTENTION',
       'Drive contains data without a valid meta.json; refusing to initialize',
     );
   }
-  if (entries.includes('.runtime-agent')) {
+  if (dataEntries.includes('.runtime-agent')) {
     const inner = await files.readdir(DRIVE_RUNTIME_AGENT_DIR);
     if (inner.length > 0) {
       throw new ProviderError(
