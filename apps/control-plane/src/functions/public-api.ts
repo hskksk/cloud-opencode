@@ -6,14 +6,28 @@ import { createT09RouteExtensions } from '../t09/routes.js';
 
 export type VercelHandler = (request: Request) => Response | Promise<Response>;
 
+function headerValue(
+  headers: Headers | Record<string, string | string[] | undefined>,
+  name: string,
+): string | null {
+  if (typeof (headers as Headers).get === 'function') {
+    return (headers as Headers).get(name);
+  }
+  const record = headers as Record<string, string | string[] | undefined>;
+  const value = record[name.toLowerCase()] ?? record[name];
+  if (Array.isArray(value)) return value.join(',');
+  return typeof value === 'string' ? value : null;
+}
+
 function parseRequestUrl(request: Request): { url: URL; absolute: boolean } {
   try {
     return { url: new URL(request.url), absolute: true };
   } catch {
     // Vercel Functions may expose request.url as a path-only string.
-    const hostHeader = request.headers.get('x-forwarded-host') ?? request.headers.get('host');
+    const hostHeader =
+      headerValue(request.headers, 'x-forwarded-host') ?? headerValue(request.headers, 'host');
     const host = hostHeader?.split(',')[0]?.trim() || 'localhost';
-    const protoHeader = request.headers.get('x-forwarded-proto');
+    const protoHeader = headerValue(request.headers, 'x-forwarded-proto');
     const proto = protoHeader?.split(',')[0]?.trim() || 'https';
     return { url: new URL(request.url, `${proto}://${host}`), absolute: false };
   }

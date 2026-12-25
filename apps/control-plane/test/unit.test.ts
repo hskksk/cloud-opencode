@@ -26,6 +26,7 @@ import { generateApiKey, hashApiKeySecret, parseApiKey } from '../src/services/a
 import { paginateMessages } from '../src/services/history-service.js';
 import { FakeQueuePublisher } from '../src/queue/fake-queue.js';
 import { parseOperationQueueMessage } from '../src/queue/types.js';
+import * as vercelHandlerEntry from '../api/handler.js';
 import { HistoryReaderUnavailableError, ApiProblemError } from '../src/errors.js';
 import { normalizeVercelRequest } from '../src/functions/public-api.js';
 
@@ -183,6 +184,12 @@ describe('config helpers', () => {
 });
 
 describe('Vercel request normalization', () => {
+  it('uses the Vercel Web Function named exports instead of a default Node handler', () => {
+    expect('default' in vercelHandlerEntry).toBe(false);
+    expect(typeof vercelHandlerEntry.GET).toBe('function');
+    expect(typeof vercelHandlerEntry.POST).toBe('function');
+  });
+
   it('handles path-only request URLs and strips rewrite query parameters', () => {
     const relative = new Request('https://api.test/v1/health', {
       headers: { host: 'cloud-opencode-test.vercel.app' },
@@ -198,6 +205,20 @@ describe('Vercel request normalization', () => {
       new Request('https://api.test/api/handler?__path=/v1/health&path=health'),
     );
     expect(rewritten.url).toBe('https://api.test/v1/health');
+  });
+
+  it('reads host headers from plain header records as well', () => {
+    const nodeLike = new Request('https://api.test/v1/health');
+    Object.defineProperty(nodeLike, 'url', {
+      value: '/v1/health?__path=%2Fv1%2Fhealth&path=health',
+      configurable: true,
+    });
+    Object.defineProperty(nodeLike, 'headers', {
+      value: { host: 'cloud-opencode-test.vercel.app' },
+      configurable: true,
+    });
+    const normalized = normalizeVercelRequest(nodeLike);
+    expect(normalized.url).toBe('https://cloud-opencode-test.vercel.app/v1/health');
   });
 });
 
