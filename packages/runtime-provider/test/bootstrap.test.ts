@@ -29,6 +29,19 @@ describe('bootstrap helpers', () => {
     expect(f.state.getDrive(f.volumeName)?.dirs.has(DRIVE_WORKSPACE_PATH)).toBe(true);
   });
 
+  it('initializes a fresh Vercel Drive that only contains lost+found', async () => {
+    const f = makeFixtures();
+    await f.withVolume();
+    f.state.seedDriveFile(f.volumeName, '/vol/lost+found', '');
+    const handle = await f.runtimes.ensureRunning(f.ensureInput(f.runtimeRef(1)));
+    expect(handle.volumeKind).toBe('fresh');
+    expect(getMeta(f.state, f.volumeName)).toMatchObject({
+      sessionId: f.sessionId,
+      cloneState: 'ready',
+    });
+    expect(f.state.getDrive(f.volumeName)?.files.has('/vol/lost+found')).toBe(true);
+  });
+
   it('starts clone state without creating workspace when a Git source is present', async () => {
     const f = makeFixtures();
     await f.withVolume();
