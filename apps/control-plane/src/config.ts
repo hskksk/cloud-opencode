@@ -8,6 +8,7 @@ export interface ControlPlaneConfig {
   readonly queueTopic: string;
   readonly sandboxRegion: string;
   readonly sandboxTimeoutMs: number;
+  readonly runtimeSnapshotId: string | null;
   readonly agentPort: number;
   readonly opencodeVersion: string;
   readonly defaultModel: string | null;
@@ -203,6 +204,7 @@ export function loadConfigFromEnv(
     queueTopic: optionalString(env, 'QUEUE_TOPIC') ?? 'control-operations',
     sandboxRegion: optionalString(env, 'SANDBOX_REGION') ?? 'hnd1',
     sandboxTimeoutMs: intFromEnv(env, 'SANDBOX_TIMEOUT_MS', 300_000, { min: 1 }),
+    runtimeSnapshotId: optionalString(env, 'RUNTIME_IMAGE_SNAPSHOT_ID'),
     agentPort: intFromEnv(env, 'RUNTIME_AGENT_PORT', 8080, { min: 1, max: 65_535 }),
     opencodeVersion: optionalString(env, 'OPENCODE_VERSION') ?? '2.6.7',
     defaultModel: optionalString(env, 'OPENCODE_DEFAULT_MODEL'),

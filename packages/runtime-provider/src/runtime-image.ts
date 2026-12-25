@@ -144,13 +144,20 @@ export async function buildRuntimeImage(
     } catch (error) {
       throw wrapProviderError(error, 'Failed to snapshot the Runtime image');
     }
-    return {
+    const result: RuntimeImageResult = {
       snapshotId: snapshot.snapshotId,
       sandboxName,
       opencodeVersion: options.opencodeVersion,
       createdAt: snapshot.createdAt.toISOString(),
       expiresAt: snapshot.expiresAt?.toISOString() ?? null,
     };
+    try {
+      // Keep the snapshot, but do not leave the build Sandbox running.
+      await sandbox.delete({ deleteOrphanSnapshots: false });
+    } catch {
+      // Best-effort cleanup; the snapshot is already available.
+    }
+    return result;
   } catch (error) {
     try {
       await sandbox.delete({ deleteOrphanSnapshots: true });

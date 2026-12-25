@@ -13,6 +13,7 @@
 | `RUNTIME_TOKEN_SECRET` | Vercel secret | Runtime token の導出 |
 | `CONTROL_PLANE_URL` | agent 起動設定（Control Plane が自動注入） | agent callback 先。Vercel では system environment variable から自動導出し、環境変数として手動設定しない |
 | `SANDBOX_REGION` | Vercel | 既定 `hnd1` |
+| `RUNTIME_IMAGE_SNAPSHOT_ID` | Vercel | Runtime image Snapshot ID（`bootstrap-runtime.ts` で作成） |
 | `SANDBOX_TIMEOUT_MS` | Vercel | Runtime の timeout |
 | `OPENCODE_VERSION` | Vercel / image | 固定する CLI version |
 | `OPENCODE_GO_API_KEY` | Vercel secret | brokering 元。Sandbox へ渡さない |

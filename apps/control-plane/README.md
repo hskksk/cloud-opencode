@@ -65,7 +65,8 @@ pnpm dev:control-plane
   自動導出します（`CONTROL_PLANE_URL` 環境変数は読みません）。
 - API key は `scripts/manage-api-key.ts` で作成します（[runbook](../../docs/runbook.md) §2）。
 - 実際の Sandbox / Drive / Queue / cron は動かないため、実機 E2E は `vercel dev` または
-  Vercel 上の検証環境で行います。
+  Vercel 上の検証環境で行います。Vercel Sandbox では `pnpm runtime:image` で作成した
+  Runtime image Snapshot の ID を `RUNTIME_IMAGE_SNAPSHOT_ID` に設定します。
 
 ### mock OpenCode での Turn 疎通
 

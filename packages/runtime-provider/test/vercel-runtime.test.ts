@@ -297,7 +297,8 @@ describe('VercelSandboxBackend mapping', () => {
     });
     expect(sandbox.commands).toHaveLength(1);
     expect(sandbox.commands[0]).toMatchObject({
-      cmd: 'runtime-agent',
+      cmd: 'sh',
+      args: ['/opt/cloud-opencode/runtime-agent/runtime-agent'],
       detached: true,
       cwd: '/vol',
       env: {

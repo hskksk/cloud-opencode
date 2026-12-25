@@ -273,12 +273,24 @@ pnpm poc cleanup --session ses_... --purge-rows
    - デプロイする（`vercel deploy` / PR 経由の preview）。
    - `apps/control-plane/vercel.json` の cron / queue 設定が反映されていることを確認する。
 
-3. **OpenCode Go / GitHub**
+3. **Runtime image Snapshot（Vercel Sandbox の実行環境）**
+   - Vercel Sandbox 内で runtime-agent と固定版 OpenCode CLI を動かすため、事前に Runtime image の Snapshot を作成する。Vercel CLI にログインし、Control Plane プロジェクトを link したリポジトリ root で実行する。
+   - `pnpm runtime:image` は `apps/runtime-agent` を自己完結バンドルして画像内 `/opt/cloud-opencode/runtime-agent` に配置し、既定で `@opencode/cli@<version>` をインストールする。
+
+     ```bash
+     pnpm runtime:image --opencode-version 2.6.7 --region hnd1
+     # 出力 JSON の snapshotId を控える: {"snapshotId":"snap_...",...}
+     ```
+
+   - 出力された `snapshotId` を Vercel の Production 環境変数 `RUNTIME_IMAGE_SNAPSHOT_ID` に設定する（B.2.1）。Snapshot の既定の保持期限は 30 日で、失効したら再作成して環境変数を更新し Redeploy する。
+   - 独自の Vercel Container Registry image を使う場合や追加のセットアップコマンドが必要な場合は `RUNTIME_BOOTSTRAP_COMMANDS` や `--agent-dir` で上書きできる。
+
+4. **OpenCode Go / GitHub**
    - OpenCode Go の検証用 API キーを用意する。
    - public テスト repo と、検証専用の private repo を用意する。private 用は read-only の fine-grained token（対象 repo 限定・最短期限）を使い、検証後に revoke する。
    - default branch と明示 ref（commit / branch）の両方を試せるようにする。
 
-4. **Control Plane の疎通確認**
+5. **Control Plane の疎通確認**
 
    ```bash
    export CONTROL_PLANE_URL='https://<your-vercel-url>'
@@ -307,6 +319,7 @@ pnpm poc cleanup --session ses_... --purge-rows
 | `GITHUB_TOKEN` | read-only fine-grained token | private clone の brokering 元 |
 | `GITHUB_ALLOWED_REPOSITORIES` | `*:owner/repo` または `ownerId:owner/repo` | clone 許可リスト |
 | `SANDBOX_REGION` | `hnd1` | Sandbox region |
+| `RUNTIME_IMAGE_SNAPSHOT_ID` | `snap_...` | `pnpm runtime:image` で作成した Runtime image Snapshot ID |
 | `OPENCODE_VERSION` | `2.6.7` | 固定 version |
 | `OPENCODE_DEFAULT_MODEL` / `OPENCODE_ALLOWED_MODELS` | `opencode-go/<model-id>` | 許可モデル |
 | `IDLE_TIMEOUT_MS` / `TURN_TIMEOUT_MS` | `600000` / `3600000` | 初期タイムアウト |

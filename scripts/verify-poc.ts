@@ -1010,6 +1010,13 @@ const ENV_DEFINITIONS: readonly EnvDefinition[] = [
     note: 'Default hnd1',
   },
   { name: 'SANDBOX_TIMEOUT_MS', category: 'deployment-config', secret: false, format: 'presence' },
+  {
+    name: 'RUNTIME_IMAGE_SNAPSHOT_ID',
+    category: 'deployment-config',
+    secret: false,
+    format: 'presence',
+    note: 'Snapshot ID from `pnpm runtime:image`',
+  },
   { name: 'OPENCODE_VERSION', category: 'deployment-config', secret: false, format: 'presence' },
   {
     name: 'OPENCODE_DEFAULT_MODEL',

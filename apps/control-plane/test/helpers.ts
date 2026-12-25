@@ -24,6 +24,7 @@ export function makeTestConfig(overrides: Partial<ControlPlaneConfig> = {}): Con
     queueTopic: 'control-operations',
     sandboxRegion: 'hnd1',
     sandboxTimeoutMs: 60_000,
+    runtimeSnapshotId: null,
     agentPort: 8080,
     opencodeVersion: '2.6.7',
     defaultModel: null,

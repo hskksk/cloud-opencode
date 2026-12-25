@@ -29,6 +29,8 @@ import { parseOperationQueueMessage } from '../src/queue/types.js';
 import * as vercelHandlerEntry from '../api/handler.js';
 import { HistoryReaderUnavailableError, ApiProblemError } from '../src/errors.js';
 import { normalizeVercelRequest } from '../src/functions/public-api.js';
+import { buildEnsureRuntimeInput } from '../src/services/runtime-bootstrap.js';
+import { makeTestConfig } from './helpers.js';
 
 describe('Accept negotiation', () => {
   it('uses application/json for messages by default and */*', () => {
@@ -162,6 +164,41 @@ describe('config helpers', () => {
     expect(config.queueTopic).toBe('control-operations');
     expect(config.maxConcurrentRuntimesPerOwner).toBe(2);
     expect(() => loadConfigFromEnv({ API_KEY_PEPPER: 'pepper' })).toThrow(/RUNTIME_TOKEN_SECRET/);
+
+    const withSnapshot = loadConfigFromEnv({
+      API_KEY_PEPPER: 'pepper',
+      RUNTIME_TOKEN_SECRET: 'runtime',
+      VERCEL_ENV: 'production',
+      VERCEL_PROJECT_PRODUCTION_URL: 'cp.example',
+      RUNTIME_IMAGE_SNAPSHOT_ID: 'snap_runtime_image',
+    });
+    expect(withSnapshot.runtimeSnapshotId).toBe('snap_runtime_image');
+  });
+
+  it('passes the Runtime image Snapshot ID to the runtime provider', () => {
+    const input = buildEnsureRuntimeInput({
+      config: makeTestConfig({ runtimeSnapshotId: 'snap_runtime_image' }),
+      session: {
+        id: 'ses_1',
+        modelProvider: null,
+        modelId: null,
+        repositoryUrl: null,
+        repositoryRef: null,
+        opencodeSessionId: null,
+      } as unknown as Parameters<typeof buildEnsureRuntimeInput>[0]['session'],
+      runtime: {
+        id: 'rtm_1',
+        generation: 1,
+        sandboxName: null,
+      } as unknown as Parameters<typeof buildEnsureRuntimeInput>[0]['runtime'],
+      volume: {
+        id: 'vol_1',
+        providerRef: null,
+        region: 'hnd1',
+      } as unknown as Parameters<typeof buildEnsureRuntimeInput>[0]['volume'],
+    });
+    expect(input.runtimeSnapshotId).toBe('snap_runtime_image');
+    expect(input.image).toBeUndefined();
   });
 
   it('derives the Control Plane URL from Vercel system environment variables', () => {

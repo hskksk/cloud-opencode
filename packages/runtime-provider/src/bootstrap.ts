@@ -27,8 +27,8 @@ export const DRIVE_LAYOUT_DIRS = [
 ] as const;
 
 export const DEFAULT_RUNTIME_AGENT_COMMAND: { cmd: string; args: readonly string[] } = {
-  cmd: 'runtime-agent',
-  args: [],
+  cmd: 'sh',
+  args: ['/opt/cloud-opencode/runtime-agent/runtime-agent'],
 };
 
 export type DriveCloneState = 'cloning' | 'ready' | 'needs_attention';
