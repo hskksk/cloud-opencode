@@ -4,6 +4,8 @@ import { DRIVE_META_PATH, parseDriveMeta } from '../src/bootstrap.js';
 import { VercelSandboxBackend } from '../src/vercel-runtime-provider.js';
 import { ManualClock } from './helpers.js';
 
+const image = 'vcr.vercel.com/team/project/cloud-opencode-runtime:commit';
+
 function apiError(status: number, code?: string): unknown {
   return {
     response: { status },
@@ -26,7 +28,7 @@ class FakeSdkSandbox {
   stopCalls = 0;
   deleteCalls: Array<{ deleteOrphanSnapshots?: boolean }> = [];
   commands: Array<Record<string, unknown>> = [];
-  updateCalls: Array<Record<string, unknown>> = [];
+  persistent = false;
   readonly files = new Map<string, string>();
   readonly dirs = new Set<string>(['/vol']);
 
@@ -54,11 +56,6 @@ class FakeSdkSandbox {
         this.extending.push(ms);
       },
     };
-  }
-
-  async update(params: Record<string, unknown>) {
-    this.updateCalls.push(params);
-    if (params.tags) this.tags = params.tags as Record<string, string>;
   }
 
   async stop() {
@@ -130,7 +127,7 @@ function makeBackend() {
     sandboxSdk: {
       async get(params) {
         if (params.name === 'missing') throw apiError(404);
-        if (params.name === 'lost' && params.resume) throw apiError(410, 'snapshot_not_found');
+        expect(params.resume).toBe(false);
         if (params.name === 'broken') throw apiError(500, 'internal');
         const sandbox = sandboxes.get(params.name) ?? new FakeSdkSandbox(params.name, 'hnd1');
         sandboxes.set(params.name, sandbox);
@@ -190,7 +187,7 @@ function makeBackend() {
 }
 
 describe('VercelSandboxBackend mapping', () => {
-  it('creates from image or runtime snapshot with /vol mount and tags', async () => {
+  it('creates a non-persistent Sandbox from the custom image with /vol mount and tags', async () => {
     const f = makeBackend();
     const handle = await f.backend.create({
       name: 'sandbox-1',
@@ -199,9 +196,7 @@ describe('VercelSandboxBackend mapping', () => {
       tags: { managedBy: 'cloud-opencode', generation: '1' },
       timeoutMs: 60_000,
       ports: [8080],
-      persistent: true,
-      snapshotExpirationMs: 1000,
-      keepLastSnapshotsCount: 1,
+      image,
     });
     expect(f.createParams[0]).toMatchObject({
       name: 'sandbox-1',
@@ -210,47 +205,53 @@ describe('VercelSandboxBackend mapping', () => {
       tags: { managedBy: 'cloud-opencode', generation: '1' },
       timeout: 60_000,
       ports: [8080],
-      persistent: true,
-      snapshotExpiration: 1000,
-      keepLastSnapshots: { count: 1 },
+      persistent: false,
+      image,
     });
     expect(f.createParams[0]?.source).toBeUndefined();
+    expect(f.createParams[0]?.keepLastSnapshots).toBeUndefined();
     expect(f.createParams[0]?.env).toBeUndefined();
     expect(handle.mounts['/vol']).toEqual({ drive: 'drive-1', mode: 'read-write' });
     expect(handle.endpoint(8080)).toContain('vercel.test');
     expect(handle.sessionId).toBe('sbxses_adapter');
-
-    await f.backend.create({
-      name: 'sandbox-2',
-      region: 'hnd1',
-      mounts: {},
-      tags: {},
-      timeoutMs: 1,
-      ports: [],
-      persistent: true,
-      snapshotExpirationMs: 1,
-      keepLastSnapshotsCount: 1,
-      runtimeSnapshotId: 'snap_runtime',
-    });
-    expect(f.createParams[1]).toMatchObject({
-      source: { type: 'snapshot', snapshotId: 'snap_runtime' },
-    });
   });
 
-  it('maps get 404 to null and resume snapshot loss / generic errors', async () => {
+  it('requires an image and retrieves Sandboxes without resuming them', async () => {
     const f = makeBackend();
-    expect(await f.backend.get('missing')).toBeNull();
-    await expect(f.backend.resume('lost')).rejects.toMatchObject({
-      code: 'SNAPSHOT_NOT_FOUND',
+    await expect(
+      f.backend.create({
+        name: 'missing-image',
+        region: 'hnd1',
+        mounts: {},
+        tags: {},
+        timeoutMs: 60_000,
+        ports: [],
+      }),
+    ).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT',
+      message: expect.stringContaining('SANDBOX_IMAGE'),
     });
-    await expect(f.backend.resume('broken')).rejects.toMatchObject({
+    expect(f.createParams).toHaveLength(0);
+    expect(await f.backend.get('missing')).toBeNull();
+    await expect(f.backend.get('broken')).rejects.toMatchObject({
       code: 'PROVIDER_API_ERROR',
       status: 500,
       retryable: true,
     });
   });
 
-  it('bootstraps meta.json, starts the agent detached with env, and updates tags', async () => {
+  it('deletes a legacy persistent Sandbox rather than taking a snapshot on stop', async () => {
+    const f = makeBackend();
+    const handle = await f.backend.get('legacy');
+    const sandbox = f.sandboxes.get('legacy');
+    if (!handle || !sandbox) throw new Error('missing Sandbox fixture');
+    sandbox.persistent = true;
+    await handle.stop();
+    expect(sandbox.stopCalls).toBe(0);
+    expect(sandbox.deleteCalls).toEqual([{ deleteOrphanSnapshots: true }]);
+  });
+
+  it('bootstraps meta.json, starts the agent detached with env', async () => {
     const f = makeBackend();
     const handle = await f.backend.create({
       name: 'sandbox-1',
@@ -259,14 +260,10 @@ describe('VercelSandboxBackend mapping', () => {
       tags: {},
       timeoutMs: 60_000,
       ports: [8080],
-      persistent: true,
-      snapshotExpirationMs: 1000,
-      keepLastSnapshotsCount: 1,
+      image,
     });
     const sandbox = f.sandboxes.get('sandbox-1');
     if (!sandbox) throw new Error('missing fake sdk sandbox');
-    await handle.updateTags({ generation: '2' });
-    expect(sandbox.tags).toEqual({ generation: '2' });
 
     const outcome = await handle.bootstrap({
       ref: {
@@ -342,9 +339,7 @@ describe('VercelSandboxBackend mapping', () => {
       tags: {},
       timeoutMs: 60_000,
       ports: [8080],
-      persistent: true,
-      snapshotExpirationMs: 1000,
-      keepLastSnapshotsCount: 1,
+      image,
     });
     await handle.extendTimeout(5_000);
     await handle.delete({ deleteOrphanSnapshots: true });

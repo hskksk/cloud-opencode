@@ -1,0 +1,13 @@
+**
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!apps/runtime-agent/package.json
+!apps/runtime-agent/src/
+!packages/contracts/package.json
+!packages/contracts/src/
+!packages/opencode-adapter/package.json
+!packages/opencode-adapter/src/
+!packages/runtime-provider/package.json
+!packages/runtime-provider/src/
+!runtime-image/runtime-agent

@@ -1,0 +1,2 @@
+#!/bin/sh
+exec node /opt/cloud-opencode/runtime-agent.mjs "$@"

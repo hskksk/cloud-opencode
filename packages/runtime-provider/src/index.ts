@@ -5,7 +5,6 @@ export * from './errors.js';
 export * from './fake.js';
 export * from './lifecycle.js';
 export * from './readiness.js';
-export * from './runtime-image.js';
 export * from './types.js';
 export * from './vercel-runtime-provider.js';
 export * from './vercel-volume-provider.js';

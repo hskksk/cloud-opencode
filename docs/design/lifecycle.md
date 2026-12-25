@@ -191,7 +191,7 @@ Turn 受理後に Runtime 起動・clone・prompt が失敗した場合、すで
 | idle stop と新規 Turn | generation / CAS | 勝った操作に収束。停止中は 409 | stopping を idle に巻き戻す |
 | abort と complete | 終端 CAS | 先に確定した終端を維持 | 二重終端 event |
 | delete と callback | deleting 優先。現行 generation は維持 | 現行 agent の drain / shutdown を許可しつつ削除を継続 | generationを先に進めて削除不能にする、deleting を idle / error に戻す |
-| Snapshot 喪失 | Provider describe | Drive から同名 Sandbox を再構築 | Drive も初期化する |
+| Sandbox 停止・喪失 | Provider describe | custom image と既存 Drive から同名 Sandbox を再構築 | Drive も初期化する |
 | Sandbox / Snapshot の非同期削除 | delete operation、describe / list | 双方の不在を確認するまで削除を完了にしない | delete APIの受理だけで課金対象ゼロとみなす |
 | Drive 喪失 | Provider describe | Session を error、VOLUME_EXPIRED | 空 Drive を黙って再作成 |
 | Realtime 切断・通知欠落 | subscription state / poll | DB after=seq で gap を埋める | Realtime Replay を完全な journal とみなす |
