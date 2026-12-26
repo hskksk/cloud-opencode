@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { stripVTControlCharacters } from 'node:util';
+import { ModelRefSchema } from '../packages/contracts/src/common.js';
 import { ProblemCodeSchema, type ProblemCode } from '../packages/contracts/src/errors.js';
 import {
   CreateSessionRequestSchema,
@@ -54,6 +55,7 @@ Commands:
     [--wait-ms <n>]                  Startup timeout in milliseconds (default 180000)
                                     Delete a newly created Session if startup fails
   send --session <ses_...> --text <message>
+    [--model <provider/model>]      Model for this Turn
     [--wait-ms <n>]                  Send a message and stream the assistant response (default 180000 ms)
   delete --session <ses_...>        Request asynchronous Session deletion through the public API
   key <subcommand> [...]             API key operations (delegates to scripts/manage-api-key.ts)
@@ -104,6 +106,7 @@ const VALUE_FLAGS = new Set([
   '--limit',
   '--title',
   '--text',
+  '--model',
   '--repository-url',
   '--repository-ref',
   '--state',
@@ -928,7 +931,11 @@ async function runSend(
   const sessionId = requiredSessionId(args);
   const text = args.values['--text'];
   if (!text?.trim()) throw new CliError('--text is required');
-  const message = SendMessageRequestSchema.safeParse({ text });
+  const model = args.values['--model']?.trim();
+  if (model !== undefined && !ModelRefSchema.safeParse(model).success) {
+    throw new CliError('--model must be in provider/model format');
+  }
+  const message = SendMessageRequestSchema.safeParse({ text, model });
   if (!message.success) throw new CliError('--text must be at most 32000 characters');
   const api = controlPlaneFetch(args, env);
   const waitMs = readOperationWaitMs(args);
@@ -949,7 +956,7 @@ async function runSend(
     turnId = turn.data.id;
     stderr(`Turn accepted: ${turnId}\n`);
     const eventsPath = `${sessionPath}/turns/${turnId}/events`;
-    const terminal = await followTurn(
+    const { providerFailure, ...terminal } = await followTurn(
       async (after) => {
         const events = await api(eventsPath, {
           headers: {
@@ -979,6 +986,13 @@ async function runSend(
     });
     const reason = terminal.reason === null ? '' : ` (${terminal.reason})`;
     stderr(`Turn ${turnId}: ${terminal.status}${reason}\n`);
+    if (terminal.status === 'failed' && providerFailure) {
+      const { status, freeLimit, retryAfterMs } = providerFailure;
+      const details = [freeLimit ? 'Provider free usage limit reached' : 'Provider request failed'];
+      if (status !== null) details.push(`HTTP ${status}`);
+      if (retryAfterMs !== null) details.push(`retry after ${Math.ceil(retryAfterMs / 1000)}s`);
+      stderr(`${details.join(', ')}\n`);
+    }
     return terminal.status === 'completed' ? 0 : 1;
   } catch (error) {
     if (wroteText) stdout('\n');
