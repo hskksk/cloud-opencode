@@ -307,7 +307,7 @@ pnpm poc cleanup --session ses_... --purge-rows
 | `OPENCODE_GO_API_KEY` | OpenCode Go のキー | egress brokering 元（Sandbox へ渡さない） |
 | `GITHUB_TOKEN` | read-only fine-grained token | private clone の brokering 元 |
 | `GITHUB_ALLOWED_REPOSITORIES` | `*:owner/repo` または `ownerId:owner/repo` | clone 許可リスト |
-| `SANDBOX_IMAGE` | VCR の digest 付き参照 | 新規 Sandbox の custom image |
+| `SANDBOX_IMAGE` | VCR のタグまたは digest 付き参照 | 新規 Sandbox の custom image |
 | `SANDBOX_REGION` | `hnd1` | Sandbox region |
 | `OPENCODE_VERSION` | `2.6.7` | 固定 version |
 | `OPENCODE_DEFAULT_MODEL` / `OPENCODE_ALLOWED_MODELS` | `opencode-go/<model-id>` | 許可モデル |

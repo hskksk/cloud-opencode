@@ -38,7 +38,7 @@
 | `CURSOR_SIGNING_SECRET` | Vercel secret | 一覧 cursor 署名（未指定時は `API_KEY_PEPPER`） |
 | `SUPABASE_URL` / `SUPABASE_SECRET_KEY` | Vercel secret | Realtime Broadcast（任意） |
 | `OPENCODE_GO_API_KEY` / `GITHUB_TOKEN` | Vercel secret | egress brokering 元（Sandbox へ渡さない） |
-| `SANDBOX_IMAGE` | Vercel | GitHub Actions が公開した VCR イメージの digest 付き参照 |
+| `SANDBOX_IMAGE` | Vercel | 本番では GitHub Actions が公開した VCR イメージの `:latest` 参照 |
 | `RATE_LIMIT_PER_MINUTE` / `RATE_LIMIT_WRITE_PER_MINUTE` | Vercel | owner 単位 rate limit（既定 600 / 120、0 で無効） |
 | `LOG_LEVEL` | Vercel | JSON logger の出力下限（既定 `info`） |
 | `MAX_CONCURRENT_RUNTIMES_PER_OWNER` | Vercel / DB | owner quota（既定 1） |
@@ -49,8 +49,9 @@ Sandbox へ出さないでください。
 
 ### 1.2 Runtime イメージの公開と切り替え
 
-`Runtime image` workflow は PR で Linux amd64 イメージをビルドし、`main` の対象変更で
-Control Plane プロジェクトの Vercel Container Registry にコミット SHA タグで公開します。
+`Runtime image` workflow は対象の PR で Linux amd64 イメージをビルドします。
+`main` への push では同じイメージを Control Plane プロジェクトの Vercel Container Registry に
+コミット SHA と `latest` の両方のタグで公開します。
 初回や再実行時には `main` を指定して GitHub Actions の Run workflow から実行できます。
 
 1. [VCR の GitHub OIDC 設定](https://vercel.com/docs/container-registry/github-actions) に従い、
@@ -59,11 +60,11 @@ Control Plane プロジェクトの Vercel Container Registry にコミット SH
    `aud=https://github.com/hskksk`、`repository=hskksk/cloud-opencode`、`ref=refs/heads/main` に限定します。
 2. GitHub Actions のリポジトリ変数に `VERCEL_TEAM_ID`（`team_...`）、`VCR_TEAM_SLUG`、
    `VCR_PROJECT`（Control Plane の Vercel プロジェクト名）を設定します。
-3. Workflow Summary に出る `SANDBOX_IMAGE` の値を控え、Vercel の Images で Ready を確認します。
-   まず検証用 Control Plane に設定して再デプロイし、Turn 完了後に停止・起動して、同じ Drive の
-   ワークスペースと履歴を確認します。検証後、対象の本番環境に digest を設定して再デプロイします。
-   `OPENCODE_VERSION` を明示する場合はイメージ内の固定版に合わせます。初回移行では公開を先に
-   済ませ、`SANDBOX_IMAGE` を設定してから新しい Control Plane を本番に反映します。
+3. Vercel の Images で `latest` が Ready になったら、Workflow Summary の `SANDBOX_IMAGE` の値を
+   Production の環境変数に設定し、Control Plane を再デプロイします。以後は `main` にマージして
+   公開が完了すると、新しく作成される Sandbox が `latest` を使います。イメージ更新ごとの環境変数変更や
+   Control Plane の再デプロイは不要です。`OPENCODE_VERSION` を明示する場合はイメージ内の固定版に合わせます。
+   特定のビルドに固定する場合は、同じ Summary の `DIGEST_REFERENCE` を `SANDBOX_IMAGE` に設定します。
 4. 既存 Sandbox は通常の停止・次回起動で切り替わります。移行前の standalone イメージ用 snapshot
    （`runtime-image-*`）は、対象プロジェクトで対応する ID と参照元 Sandbox がないことを確認し、
    Vercel の管理画面から削除します。セッションに紐づく旧 snapshot は Sandbox の削除時に回収します。
