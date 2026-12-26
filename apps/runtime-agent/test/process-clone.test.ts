@@ -204,11 +204,17 @@ describe('OpenCode serve process manager', () => {
         HOME: '/vol/home',
         RUNTIME_TOKEN: 'x',
         GITHUB_TOKEN: 'y',
+        OPENCODE_GO_API_KEY: 'llm-secret',
+        OPENCODE_API_KEY: 'brokered-by-egress',
         OPENCODE_PASSWORD: 'should-be-replaced',
       },
       'fresh-password',
     );
-    expect(env).toEqual({ HOME: '/vol/home', OPENCODE_PASSWORD: 'fresh-password' });
+    expect(env).toEqual({
+      HOME: '/vol/home',
+      OPENCODE_API_KEY: 'brokered-by-egress',
+      OPENCODE_PASSWORD: 'fresh-password',
+    });
   });
 });
 

@@ -24,6 +24,11 @@ export function buildOpencodeServeEnv(
     OPENCODE_DB: `${paths.driveRoot}/home/.local/share/opencode/opencode.db`,
     ...(baseEnv.LANG === undefined ? {} : { LANG: baseEnv.LANG }),
     ...(baseEnv.TMPDIR === undefined ? {} : { TMPDIR: baseEnv.TMPDIR }),
+    // Non-secret placeholder that enables paid providers; the Sandbox egress
+    // firewall replaces it with the real credential for opencode.ai inference.
+    ...(baseEnv.OPENCODE_API_KEY === undefined || baseEnv.OPENCODE_API_KEY.length === 0
+      ? {}
+      : { OPENCODE_API_KEY: baseEnv.OPENCODE_API_KEY }),
     // Model selection/default env belongs to runtime-agent config, not to the
     // OpenCode serve process (OpenCode does not read these names).
     OPENCODE_VERSION: config.opencodeVersion,

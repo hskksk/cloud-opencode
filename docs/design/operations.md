@@ -16,7 +16,7 @@
 | `SANDBOX_REGION` | Vercel | 既定 `hnd1` |
 | `SANDBOX_TIMEOUT_MS` | Vercel | Runtime の timeout |
 | `OPENCODE_VERSION` | Vercel / image | 固定する CLI version |
-| `OPENCODE_GO_API_KEY` | Vercel secret | brokering 元。Sandbox へ渡さない |
+| `OPENCODE_GO_API_KEY` | Vercel secret | egress brokering 元。OpenCode の `OPENCODE_API_KEY` としても使う。Sandbox へは渡さず placeholder のみ渡す |
 | `OPENCODE_DEFAULT_MODEL` | Vercel | `opencode-go/<model-id>` |
 | `OPENCODE_ALLOWED_MODELS` | Vercel | model 許可リスト |
 | `GITHUB_TOKEN` | Vercel secret | private clone 用 read-only token。Sandbox へ渡さない |

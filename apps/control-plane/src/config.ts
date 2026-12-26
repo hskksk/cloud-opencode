@@ -11,6 +11,7 @@ export interface ControlPlaneConfig {
   readonly sandboxTimeoutMs: number;
   readonly agentPort: number;
   readonly opencodeVersion: string;
+  readonly opencodeGoApiKey: string | null;
   readonly defaultModel: string | null;
   readonly allowedModels: readonly string[];
   readonly githubAllowedRepositories: Readonly<Record<string, readonly string[]>>;
@@ -207,6 +208,7 @@ export function loadConfigFromEnv(
     sandboxTimeoutMs: intFromEnv(env, 'SANDBOX_TIMEOUT_MS', 300_000, { min: 1 }),
     agentPort: intFromEnv(env, 'RUNTIME_AGENT_PORT', 8080, { min: 1, max: 65_535 }),
     opencodeVersion: optionalString(env, 'OPENCODE_VERSION') ?? '2.6.7',
+    opencodeGoApiKey: optionalString(env, 'OPENCODE_GO_API_KEY'),
     defaultModel: optionalString(env, 'OPENCODE_DEFAULT_MODEL'),
     allowedModels: listFromEnv(env.OPENCODE_ALLOWED_MODELS),
     githubAllowedRepositories: parseGithubAllowedRepositories(env.GITHUB_ALLOWED_REPOSITORIES),

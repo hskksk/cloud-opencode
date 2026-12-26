@@ -9,6 +9,8 @@ import type {
 import { deriveRuntimeToken, type ControlPlaneConfig } from '../config.js';
 import { driveNameForSession, sandboxNameForSession } from './runtime-service.js';
 
+export const OPENCODE_API_KEY_PLACEHOLDER = 'brokered-by-egress';
+
 export function volumeNameForVolume(sessionId: string, volume: VolumeRow): string {
   return volume.providerRef ?? driveNameForSession(sessionId);
 }
@@ -53,6 +55,9 @@ export function buildBootstrapConfig(
     controlPlaneUrl: config.controlPlaneUrl,
     ...(model ? { model } : {}),
     allowedModels: [...config.allowedModels],
+    ...(config.opencodeGoApiKey
+      ? { extraEnv: { OPENCODE_API_KEY: OPENCODE_API_KEY_PLACEHOLDER } }
+      : {}),
     readinessTimeoutMs: 60_000,
     readinessPollIntervalMs: 200,
   };
@@ -75,10 +80,18 @@ export function buildEnsureRuntimeInput(input: {
 }): EnsureRuntimeInput {
   const { config, session, runtime, volume } = input;
   const source = buildGitSource(session);
+  const allowedDomains = [
+    ...new Set([
+      new URL(config.controlPlaneUrl).hostname.toLowerCase(),
+      'opencode.ai',
+      ...(source ? ['github.com'] : []),
+    ]),
+  ];
   return {
     ref: buildRuntimeRef(session.id, runtime, volume, config),
     volume: buildVolumeRef(session.id, volume),
     timeoutMs: config.sandboxTimeoutMs,
+    allowedDomains,
     ...(config.sandboxImage ? { image: config.sandboxImage } : {}),
     bootstrap: buildBootstrapConfig(session, session.id, runtime.generation, config),
     ...(source ? { source } : {}),

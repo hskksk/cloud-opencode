@@ -113,7 +113,7 @@ class FakeSdkSandbox {
   };
 }
 
-function makeBackend() {
+function makeBackend(options: { opencodeGoApiKey?: string } = {}) {
   const sandboxes = new Map<string, FakeSdkSandbox>();
   const createParams: Array<Record<string, unknown>> = [];
   const deletedSnapshotIds: string[] = [];
@@ -124,6 +124,9 @@ function makeBackend() {
   const backend = new VercelSandboxBackend({
     clock: new ManualClock(),
     readinessProbe: { isReady: async () => true },
+    ...(options.opencodeGoApiKey === undefined
+      ? {}
+      : { opencodeGoApiKey: options.opencodeGoApiKey }),
     sandboxSdk: {
       async get(params) {
         if (params.name === 'missing') throw apiError(404);
@@ -211,9 +214,60 @@ describe('VercelSandboxBackend mapping', () => {
     expect(f.createParams[0]?.source).toBeUndefined();
     expect(f.createParams[0]?.keepLastSnapshots).toBeUndefined();
     expect(f.createParams[0]?.env).toBeUndefined();
+    expect(f.createParams[0]?.networkPolicy).toBeUndefined();
     expect(handle.mounts['/vol']).toEqual({ drive: 'drive-1', mode: 'read-write' });
     expect(handle.endpoint(8080)).toContain('vercel.test');
     expect(handle.sessionId).toBe('sbxses_adapter');
+  });
+
+  it('maps allowed domains and brokered OpenCode credentials into the Sandbox network policy', async () => {
+    const f = makeBackend({ opencodeGoApiKey: 'go-secret' });
+    await f.backend.create({
+      name: 'sandbox-1',
+      region: 'hnd1',
+      mounts: { '/vol': { drive: 'drive-1', mode: 'read-write' } },
+      tags: {},
+      timeoutMs: 60_000,
+      ports: [8080],
+      allowedDomains: ['control-plane.test', 'opencode.ai', 'github.com'],
+      image,
+    });
+    expect(f.createParams[0]?.networkPolicy).toEqual({
+      allow: {
+        'control-plane.test': [],
+        'opencode.ai': [
+          {
+            match: { path: { startsWith: '/inference/openai/' } },
+            transform: [{ headers: { authorization: 'Bearer go-secret' } }],
+          },
+          {
+            match: { path: { startsWith: '/inference/go/' } },
+            transform: [{ headers: { authorization: 'Bearer go-secret' } }],
+          },
+          { response: { statusCode: 403 } },
+        ],
+        'github.com': [],
+      },
+    });
+  });
+
+  it('blocks uncredentialed opencode.ai paths when no brokered key is configured', async () => {
+    const f = makeBackend();
+    await f.backend.create({
+      name: 'sandbox-1',
+      region: 'hnd1',
+      mounts: {},
+      tags: {},
+      timeoutMs: 60_000,
+      ports: [8080],
+      allowedDomains: ['opencode.ai'],
+      image,
+    });
+    expect(f.createParams[0]?.networkPolicy).toEqual({
+      allow: {
+        'opencode.ai': [{ response: { statusCode: 403 } }],
+      },
+    });
   });
 
   it('requires an image and retrieves Sandboxes without resuming them', async () => {
