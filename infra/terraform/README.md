@@ -79,3 +79,26 @@ GitHub OAuth callback `${AUTH_URL}/api/auth/callback/github` が変わらない�
 適用後は Console の Production ビルドとデプロイを確認します。実データモードでは
 GitHub ログインと `/api/control/health`、セッション一覧で Control Plane への接続を確認します。
 デモモードのデプロイでは既存のデモ動作を確認し、OAuth と実接続の確認は実データモードで行います。
+
+## Supabase の取り込み
+
+Project Settings で `supabase_project_ref`、`supabase_project_name`、
+`supabase_organization_slug` と `supabase_region` を照合します。既存の PostgREST 設定を
+`supabase_api`（`schemas`、`extra_search_path`、`max_rows`、必要なら `db_pool`）に記録します。
+`control` は Data API の公開スキーマと検索パスの両方から除外します。
+`supabase_project.prod` と `supabase_settings.prod` は同じ project ref で import します。
+
+`TF_VAR_supabase_database_password` に現行の DB パスワードを注入し、運用中の接続で現行値を確認します。
+Import 直後の version は state に存在せず、初回 apply は provider が**既存と同じパスワードを再送**します。
+値を確認できない場合は作業を止めます。リソースの置換やローテーションを含まない plan を確認し、
+初回の version 登録と設定変更をレビューします。
+
+Settings の import は一時的に API から全カテゴリを読み込みます。Auth の SMTP / OAuth / webhook など、
+API が返し得る設定に秘密値がないことを作業前に確認します。初回の API 差分には管理する項目への絞り込みが現れます。
+以後は API と SSL 強制を管理します。DB パラメータ、ネットワーク制限、Supavisor、Storage、Auth、API keys は
+ダッシュボードで管理します。初回の SSL 強制が `false` から `true` になる場合は DB 再起動を伴うため、
+先にアプリの transaction pooler、migration の direct / session 接続、運用クライアントでそれぞれ TLS を確認し、
+メンテナンス時間に実施します。
+
+適用後は `supabase db advisors --linked --type security` が 0 件、ローカルの `supabase test db` が成功、
+アプリの DB 接続と既存 migration 履歴に異常がないことを確認します。

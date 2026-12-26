@@ -197,3 +197,81 @@ variable "console_secret_values" {
     error_message = "Supply a non-empty ephemeral value for each managed console secret and omit unmanaged keys."
   }
 }
+
+variable "supabase_project_ref" {
+  description = "Reference ID of the existing Supabase production project."
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[a-z]{20}$", var.supabase_project_ref))
+    error_message = "Use the 20-letter Supabase project ref from Project Settings."
+  }
+}
+
+variable "supabase_organization_slug" {
+  description = "Organization slug of the existing Supabase production project."
+  type        = string
+  nullable    = false
+}
+
+variable "supabase_project_name" {
+  description = "Display name of the existing Supabase production project."
+  type        = string
+  nullable    = false
+}
+
+variable "supabase_region" {
+  description = "Current region of the existing Supabase production project."
+  type        = string
+  nullable    = false
+}
+
+variable "supabase_api" {
+  description = "Production PostgREST settings from the existing Supabase project. db_pool is the PostgREST pool size, not Supavisor."
+  type = object({
+    schemas           = list(string)
+    extra_search_path = list(string)
+    max_rows          = number
+    db_pool           = optional(number)
+  })
+  nullable = false
+
+  validation {
+    condition = try(alltrue([
+      for schema in concat(var.supabase_api.schemas, var.supabase_api.extra_search_path) :
+      can(regex("^[a-z_][a-z0-9_]*$", schema)) && schema != "control"
+    ]), false)
+    error_message = "Use simple lowercase schema names. The private control schema must be absent from the Data API schemas and search path."
+  }
+
+  validation {
+    condition = try(
+      var.supabase_api.max_rows >= 0 && floor(var.supabase_api.max_rows) == var.supabase_api.max_rows && (
+        var.supabase_api.db_pool == null ? true : var.supabase_api.db_pool >= 1 && floor(var.supabase_api.db_pool) == var.supabase_api.db_pool
+      ),
+      false,
+    )
+    error_message = "max_rows must be a non-negative integer and db_pool, if configured, a positive integer."
+  }
+}
+
+variable "supabase_database_password" {
+  description = "Current Supabase database password. Supply only via TF_VAR_supabase_database_password."
+  type        = string
+  nullable    = false
+  ephemeral   = true
+  sensitive   = true
+}
+
+variable "supabase_database_password_version" {
+  description = "Increment when changing the Supabase database password."
+  type        = number
+  default     = 1
+  nullable    = false
+
+  validation {
+    condition     = var.supabase_database_password_version >= 1 && floor(var.supabase_database_password_version) == var.supabase_database_password_version
+    error_message = "The database password version must be a positive integer."
+  }
+}
