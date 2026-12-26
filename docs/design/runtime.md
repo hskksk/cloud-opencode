@@ -106,14 +106,14 @@ Provider は DB を更新しない。呼び出し結果を Worker が `runtimes`
 1. 現在 generation の operation であることを確認する
 2. Drive の状態と region を確認する
 3. 旧 Runtime の read-write mount が残っていないことを確認する
-4. 名前付き Sandbox を取得し、存在しなければ Drive を `/vol` に mount して作成する
-5. 必要なら再開し、`currentSession()`、`domain(port)` を再取得する
-6. create / resume の両方で runtime-agent を detached に起動する
+4. 同一 generation の Sandbox が稼働中なら再利用する。停止済みの Sandbox が残っていれば、Drive のアンマウントと所有者タグを確認して削除する
+5. `SANDBOX_IMAGE` から `persistent: false` で Sandbox を作成し、既存 Drive を `/vol` に mount する。新しい `currentSession()` と `domain(port)` を取得する
+6. runtime-agent を detached に起動する
 7. Runtime token、CP callback URL、固定 OpenCode version、model 設定を渡す
 8. agent `/internal/health` と OpenCode readiness を確認する
 9. ready より前に新しい Turn / Relay へ成功を通知しない
 
-Snapshot 失効時は `getOrCreate({resume:true})` の暗黙の初期化に依存せず、Drive と `meta.json` を確認したうえで同名 Sandbox を再構築する。Volume が空の新規作成と、既存 Volume の復旧を区別する。
+起動時は Drive と `meta.json` を確認し、Volume が空の新規作成と、既存 Volume の復旧を区別する。旧設定で作成された persistent Sandbox は停止時に削除し、次回起動でイメージから再作成する。
 
 ### 12.2 stop / delete
 
@@ -128,7 +128,7 @@ stop は次の順で行う。
 
 prepare / drain が期限内に完了しない場合は agent を強制停止しても Drive 上の spool を削除せず、次の復旧 Runtime で drain する。停止済みを装って event を破棄しない。
 
-delete は stop に加え、Sandbox を `deleteOrphanSnapshots: true` で削除する。この API の snapshot 削除は非同期で完了し得るため、worker / Reaper が Sandbox と snapshot の双方の不在を describe / list で確認するまで削除 operation を完了にしない。read-write mount が外れたことと snapshot 削除を確認してから Drive を削除する。Provider の 404 は冪等な削除成功として扱うが、list の一時失敗は不在とみなさない。
+delete は stop に加え、Sandbox を `deleteOrphanSnapshots: true` で削除する。旧バージョンで作成された snapshot の削除は非同期で完了し得るため、worker / Reaper が Sandbox と旧 snapshot の双方の不在を describe / list で確認するまで削除 operation を完了にしない。read-write mount が外れたことと snapshot 削除を確認してから Drive を削除する。Provider の 404 は冪等な削除成功として扱うが、list の一時失敗は不在とみなさない。
 
 ### 12.3 Timeout 延長
 

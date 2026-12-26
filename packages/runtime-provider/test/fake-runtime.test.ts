@@ -16,7 +16,6 @@ describe('FakeRuntimeProvider lifecycle', () => {
       sandboxName: f.sandboxName,
       disposition: 'created',
       volumeKind: 'fresh',
-      snapshotLossRecovered: false,
       region: f.region,
     });
     const record = f.state.getSandbox(f.sandboxName);
@@ -81,7 +80,7 @@ describe('FakeRuntimeProvider lifecycle', () => {
     expect(record?.createCount).toBe(1);
   });
 
-  it('stops, detaches the Drive, and resumes with a new generation and endpoint', async () => {
+  it('stops, detaches the Drive, and starts a new Sandbox with a new generation and endpoint', async () => {
     const f = makeFixtures();
     await f.withVolume();
     const ref1 = f.runtimeRef(1);
@@ -105,7 +104,7 @@ describe('FakeRuntimeProvider lifecycle', () => {
 
     const ref2 = f.runtimeRef(2);
     const handle2 = await f.runtimes.ensureRunning(f.ensureInput(ref2));
-    expect(handle2.disposition).toBe('resumed');
+    expect(handle2.disposition).toBe('recreated');
     expect(handle2.volumeKind).toBe('recovery');
     expect(handle2.generation).toBe(2);
     expect(handle2.runtimeId).toBe(ref2.runtimeId);
@@ -116,8 +115,8 @@ describe('FakeRuntimeProvider lifecycle', () => {
       'persisted',
     );
     const record = f.state.getSandbox(f.sandboxName);
-    expect(record?.agentStarts).toHaveLength(2);
-    expect(record?.agentStarts[1]?.env.RUNTIME_GENERATION).toBe('2');
+    expect(record?.agentStarts).toHaveLength(1);
+    expect(record?.agentStarts[0]?.env.RUNTIME_GENERATION).toBe('2');
     expect(record?.tags.generation).toBe('2');
     expect(record?.agentRunning).toBe(true);
     expect(record?.opencodeReady).toBe(true);
@@ -202,7 +201,7 @@ describe('FakeRuntimeProvider lifecycle', () => {
     expect(f.state.getDrive(f.volumeName)?.currentSandboxName).toBeNull();
     const handle2 = await f.runtimes.ensureRunning(f.ensureInput(ref2));
     expect(handle2.generation).toBe(2);
-    expect(handle2.disposition).toBe('resumed');
+    expect(handle2.disposition).toBe('recreated');
   });
 
   it('keeps a stop error as unconfirmed and allows a retry', async () => {
@@ -225,7 +224,7 @@ describe('FakeRuntimeProvider lifecycle', () => {
     });
   });
 
-  it('recreates the same-named Sandbox from Drive after snapshot loss', async () => {
+  it('recreates the same-named Sandbox from Drive after stopping', async () => {
     const f = makeFixtures();
     await f.withVolume();
     const ref1 = f.runtimeRef(1);
@@ -234,7 +233,6 @@ describe('FakeRuntimeProvider lifecycle', () => {
       f.ensureInput(ref1, {
         source,
         expectedOpencodeSessionId: 'ses_opencode_1',
-        runtimeSnapshotId: 'snap_runtime_image',
       }),
     );
     const meta = getMeta(f.state, f.volumeName);
@@ -243,19 +241,16 @@ describe('FakeRuntimeProvider lifecycle', () => {
     f.state.seedDriveFile(f.volumeName, `${DRIVE_WORKSPACE_PATH}/app.ts`, 'export {};');
     await f.runtimes.stop(ref1);
     const oldSession = handle1.sandboxSessionId;
-    f.state.loseSandboxSnapshot(f.sandboxName);
 
     const ref2 = f.runtimeRef(2);
     const handle2 = await f.runtimes.ensureRunning(
       f.ensureInput(ref2, {
         source,
         expectedOpencodeSessionId: 'ses_opencode_1',
-        runtimeSnapshotId: 'snap_runtime_image',
       }),
     );
     expect(handle2).toMatchObject({
       disposition: 'recreated',
-      snapshotLossRecovered: true,
       volumeKind: 'recovery',
       generation: 2,
       runtimeId: ref2.runtimeId,
@@ -315,7 +310,7 @@ describe('FakeRuntimeProvider lifecycle', () => {
 
     f.state.readiness.opencodeReady = true;
     const retried = await f.runtimes.ensureRunning(f.ensureInput(ref));
-    expect(retried.disposition).toBe('resumed');
+    expect(retried.disposition).toBe('recreated');
     expect(retried.generation).toBe(1);
     expect(f.state.getSandbox(f.sandboxName)?.opencodeReady).toBe(true);
 
@@ -365,7 +360,8 @@ describe('FakeRuntimeProvider lifecycle', () => {
     const ref = f.runtimeRef(1);
     await f.runtimes.ensureRunning(f.ensureInput(ref));
     await f.runtimes.stop(ref);
-    expect(f.state.snapshots.get(f.sandboxName)?.length).toBe(1);
+    expect(f.state.snapshots.get(f.sandboxName)).toBeUndefined();
+    f.state.addSnapshot(f.sandboxName); // Legacy snapshot from before the image migration.
 
     await f.runtimes.delete(ref);
     expect(f.state.getSandbox(f.sandboxName)).toBeUndefined();

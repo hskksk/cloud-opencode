@@ -269,6 +269,7 @@ pnpm poc cleanup --session ses_... --purge-rows
 2. **Vercel（検証専用プロジェクト。PoC 必須なのは Control Plane のみ）**
    - Control Plane 用の Vercel プロジェクトを作成し、リポジトリを link する（`vercel link`）。Root Directory は `apps/control-plane`、Framework Preset は Other（Node Functions）、Node.js Version は 24.x（B.4.2）。
    - `apps/console` は PoC では不要。Console の UI も確認する場合だけ、別プロジェクトとして追加する（B.4.3）。
+   - [運用手順](runbook.md#12-runtime-イメージの公開と切り替え)に従って Sandbox の custom image を公開する。
    - B.2 の環境変数を設定する（`vercel env add <NAME> production`）。
    - デプロイする（`vercel deploy` / PR 経由の preview）。
    - `apps/control-plane/vercel.json` の cron / queue 設定が反映されていることを確認する。
@@ -306,6 +307,7 @@ pnpm poc cleanup --session ses_... --purge-rows
 | `OPENCODE_GO_API_KEY` | OpenCode Go のキー | egress brokering 元（Sandbox へ渡さない） |
 | `GITHUB_TOKEN` | read-only fine-grained token | private clone の brokering 元 |
 | `GITHUB_ALLOWED_REPOSITORIES` | `*:owner/repo` または `ownerId:owner/repo` | clone 許可リスト |
+| `SANDBOX_IMAGE` | VCR の digest 付き参照 | 新規 Sandbox の custom image |
 | `SANDBOX_REGION` | `hnd1` | Sandbox region |
 | `OPENCODE_VERSION` | `2.6.7` | 固定 version |
 | `OPENCODE_DEFAULT_MODEL` / `OPENCODE_ALLOWED_MODELS` | `opencode-go/<model-id>` | 許可モデル |
@@ -497,7 +499,7 @@ Vercel の **Build & Development Settings** は次の値にします（コマン
 | `poc1.credential-isolation` | 手動（provider credential 必要） | Sandbox の env / process / file / egress を検査し、実 credential が存在しない。brokered credential または proxy のみ。 |
 | `poc1.opencode-go-inference` | 手動（`OPENCODE_GO_API_KEY` 必要） | 許可 model list を確認し、OpenCode Go で 1 Turn 推論が成功。使用 model と latency を記録。 |
 | `poc1.opencode-go-usage-limit` | 手動（`OPENCODE_GO_API_KEY` 必要） | 利用上限／quota エラーを auth・transient・model・server error と区別して記録。CLI の分類関数は self-test 済み。 |
-| `poc1.snapshot-loss-restore` | 手動 | Snapshot を削除／期限切れにした後、Drive から Runtime が復元し、同じ OpenCode Session / workspace を参照できる。 |
+| `poc1.image-drive-restore` | 手動 | 停止後に custom image から Sandbox を再作成し、同じ Drive の OpenCode Session / workspace を参照できる。 |
 | `poc1.opencode-v2-contract` | 手動 | 固定した OpenCode V2 fixture / contract test が passing。CLI version を契約試験なしに上げない。 |
 | `poc1.git-submodule-lfs` | 手動 | submodule / LFS / clone 後の Git 操作が対象外であること、または追加設計の必要性を記録。 |
 | `poc1.tool-policy` | 手動 | form/question、外部 MCP、任意 package install の拒否／制限と許可 domain・tool を確認。 |

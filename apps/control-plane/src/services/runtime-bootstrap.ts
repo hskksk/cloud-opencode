@@ -79,6 +79,7 @@ export function buildEnsureRuntimeInput(input: {
     ref: buildRuntimeRef(session.id, runtime, volume, config),
     volume: buildVolumeRef(session.id, volume),
     timeoutMs: config.sandboxTimeoutMs,
+    ...(config.sandboxImage ? { image: config.sandboxImage } : {}),
     bootstrap: buildBootstrapConfig(session, session.id, runtime.generation, config),
     ...(source ? { source } : {}),
     ...(session.opencodeSessionId ? { expectedOpencodeSessionId: session.opencodeSessionId } : {}),

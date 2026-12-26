@@ -1308,12 +1308,12 @@ const CATALOG: readonly CheckDefinition[] = [
       'Trigger or observe a quota/usage-limit response and confirm it is recorded separately from auth, transient, model, and server errors.',
   },
   {
-    id: 'poc1.snapshot-loss-restore',
+    id: 'poc1.image-drive-restore',
     stage: 'poc1',
-    title: 'Runtime restores from the Drive after Snapshot loss',
+    title: 'A new Sandbox restores Runtime state from the Drive',
     automation: 'manual',
     description:
-      'Delete or expire the Runtime Snapshot and verify a new Runtime starts from the Drive with the same OpenCode Session/workspace state.',
+      'Stop the Runtime, start a new Sandbox from the configured image, and verify it uses the same Drive and OpenCode Session/workspace state.',
   },
   {
     id: 'poc1.opencode-v2-contract',

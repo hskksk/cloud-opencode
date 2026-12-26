@@ -24,7 +24,7 @@ import type {
   VolumeRef,
   VolumeStatus,
 } from './types.js';
-import { DEFAULT_RUNTIME_SNAPSHOT_EXPIRATION_MS, RUNTIME_DRIVE_MOUNT_PATH } from './types.js';
+import { RUNTIME_DRIVE_MOUNT_PATH } from './types.js';
 
 export interface BackendMount {
   drive: string;
@@ -44,11 +44,7 @@ export interface BackendCreateSandboxParams {
   tags: Record<string, string>;
   timeoutMs: number;
   ports: number[];
-  persistent: boolean;
-  snapshotExpirationMs: number;
-  keepLastSnapshotsCount: number;
   image?: string;
-  runtimeSnapshotId?: string;
 }
 
 export interface BackendSandboxHandle {
@@ -61,7 +57,6 @@ export interface BackendSandboxHandle {
   readonly startedAt: string | null;
   readonly expiresAt: string | null;
   endpoint(port: number): string | null;
-  updateTags(tags: Record<string, string>): Promise<void>;
   stop(): Promise<void>;
   delete(opts: { deleteOrphanSnapshots: boolean }): Promise<void>;
   extendTimeout(ms: number): Promise<void>;
@@ -73,8 +68,6 @@ export interface RuntimeBackend {
   /** Retrieve an existing Sandbox without resuming it. Missing returns null. */
   get(name: string): Promise<BackendSandboxHandle | null>;
   create(params: BackendCreateSandboxParams): Promise<BackendSandboxHandle>;
-  /** Resume and return a handle with a newly resolved session. Lost snapshots throw SNAPSHOT_NOT_FOUND. */
-  resume(name: string): Promise<BackendSandboxHandle>;
   /** List snapshots filtered by sandbox name. List errors must throw, never return []. */
   listSnapshotsBySandboxName(name: string): Promise<readonly BackendSnapshotSummary[]>;
   /** Request deletion of remaining snapshots by name (used when the Sandbox is already gone). */
@@ -245,34 +238,17 @@ export class RuntimeProviderCore implements RuntimeProvider {
     if (!Number.isFinite(input.timeoutMs) || input.timeoutMs <= 0) {
       throw new ProviderError('INVALID_ARGUMENT', 'timeoutMs must be positive');
     }
-    if (
-      input.snapshotExpirationMs !== undefined &&
-      (!Number.isFinite(input.snapshotExpirationMs) || input.snapshotExpirationMs < 0)
-    ) {
-      throw new ProviderError('INVALID_ARGUMENT', 'snapshotExpirationMs must be non-negative');
-    }
-
     const volumeStatus = await this.verifyVolumeForEnsure(input);
     const existing = await this.backend.get(ref.sandboxName);
     if (existing === null) {
       if (volumeStatus.attachedReadWrite || volumeStatus.currentSandboxName !== null) {
         throw new ProviderError(
           'VOLUME_IN_USE',
-          'Drive still has a read-write attachment while recreating the Sandbox',
+          'Drive still has a read-write attachment while creating the Sandbox',
+          { retryable: true },
         );
       }
-      const created = await this.createSandboxFor(input);
-      try {
-        const outcome = await this.bootstrapHandle(created, input);
-        return this.toHandle(input, created, {
-          disposition: 'created',
-          volumeKind: outcome.volumeKind,
-          snapshotLossRecovered: false,
-        });
-      } catch (error) {
-        await this.stopQuietly(created);
-        throw error;
-      }
+      return this.createAndBootstrap(input, 'created');
     }
 
     assertSandboxRegion(existing, ref);
@@ -310,7 +286,7 @@ export class RuntimeProviderCore implements RuntimeProvider {
       if (!sameRuntime) {
         throw new ProviderError(
           'RUNTIME_STOP_NOT_CONFIRMED',
-          'Existing Runtime generation has not been stopped and confirmed before resuming',
+          'Existing Runtime generation has not been stopped and confirmed before starting the next Runtime',
           { retryable: true },
         );
       }
@@ -326,7 +302,6 @@ export class RuntimeProviderCore implements RuntimeProvider {
       return this.toHandle(input, existing, {
         disposition: 'already_running',
         volumeKind: null,
-        snapshotLossRecovered: false,
         endpoint,
         sessionId,
       });
@@ -336,44 +311,25 @@ export class RuntimeProviderCore implements RuntimeProvider {
       throw new ProviderError('SANDBOX_NOT_FOUND', `Unsupported Sandbox status ${status}`);
     }
 
-    if (volumeStatus.attachedReadWrite) {
+    if (volumeStatus.attachedReadWrite || volumeStatus.currentSandboxName !== null) {
       throw new ProviderError(
         'RUNTIME_STOP_NOT_CONFIRMED',
-        'Drive read-write mount is still attached; release it before resuming',
+        'Drive read-write mount is still attached',
         { retryable: true },
       );
     }
     assertReadWriteDriveMount(existing, volume.name);
 
-    let resumed: BackendSandboxHandle;
+    // A stopped named Sandbox must be removed before the name can be reused.
+    // The Drive is the source of truth, including when migrating a legacy Sandbox.
     try {
-      resumed = await this.backend.resume(ref.sandboxName);
+      await existing.delete({ deleteOrphanSnapshots: true });
     } catch (error) {
-      if (isProviderError(error) && error.code === 'SNAPSHOT_NOT_FOUND') {
-        return this.recreateAfterSnapshotLoss(input, existing);
+      if (readHttpStatus(error) !== 404) {
+        throw wrapProviderError(error, 'Failed to remove the stopped Sandbox');
       }
-      throw wrapProviderError(error, 'Failed to resume Sandbox');
     }
-
-    if (!isActiveSessionStatus(resumed.status)) {
-      throw new ProviderError(
-        'RUNTIME_STOP_NOT_CONFIRMED',
-        `Sandbox did not enter an active session after resume (${resumed.status})`,
-        { retryable: true },
-      );
-    }
-    try {
-      await resumed.updateTags(buildSandboxTags(ref));
-      const outcome = await this.bootstrapHandle(resumed, input);
-      return this.toHandle(input, resumed, {
-        disposition: 'resumed',
-        volumeKind: outcome.volumeKind,
-        snapshotLossRecovered: false,
-      });
-    } catch (error) {
-      await this.stopQuietly(resumed);
-      throw error;
-    }
+    return this.createAndBootstrap(input, 'recreated');
   }
 
   async describe(ref: RuntimeRef): Promise<RuntimeStatus> {
@@ -579,48 +535,26 @@ export class RuntimeProviderCore implements RuntimeProvider {
         tags: buildSandboxTags(ref),
         timeoutMs: input.timeoutMs,
         ports: [ref.agentPort],
-        persistent: true,
-        snapshotExpirationMs: input.snapshotExpirationMs ?? DEFAULT_RUNTIME_SNAPSHOT_EXPIRATION_MS,
-        keepLastSnapshotsCount: 1,
         ...(input.image === undefined ? {} : { image: input.image }),
-        ...(input.runtimeSnapshotId === undefined
-          ? {}
-          : { runtimeSnapshotId: input.runtimeSnapshotId }),
       });
     } catch (error) {
       throw wrapProviderError(error, 'Failed to create Sandbox');
     }
   }
 
-  private async recreateAfterSnapshotLoss(
+  private async createAndBootstrap(
     input: EnsureRuntimeInput,
-    staleHandle: BackendSandboxHandle,
+    disposition: 'created' | 'recreated',
   ): Promise<RuntimeHandle> {
+    const created = await this.createSandboxFor(input);
     try {
-      await staleHandle.delete({ deleteOrphanSnapshots: true });
-    } catch (error) {
-      if (readHttpStatus(error) !== 404) {
-        throw wrapProviderError(error, 'Failed to remove Sandbox with a lost snapshot');
-      }
-    }
-    const volumeStatus = await this.verifyVolumeForEnsure(input);
-    if (volumeStatus.attachedReadWrite || volumeStatus.currentSandboxName !== null) {
-      throw new ProviderError(
-        'RUNTIME_STOP_NOT_CONFIRMED',
-        'Drive is still mounted read-write after deleting the stale Sandbox',
-        { retryable: true },
-      );
-    }
-    const recreated = await this.createSandboxFor(input);
-    try {
-      const outcome = await this.bootstrapHandle(recreated, input);
-      return this.toHandle(input, recreated, {
-        disposition: 'recreated',
+      const outcome = await this.bootstrapHandle(created, input);
+      return this.toHandle(input, created, {
+        disposition,
         volumeKind: outcome.volumeKind,
-        snapshotLossRecovered: true,
       });
     } catch (error) {
-      await this.stopQuietly(recreated);
+      await this.stopQuietly(created);
       throw error;
     }
   }
@@ -656,7 +590,6 @@ export class RuntimeProviderCore implements RuntimeProvider {
     details: {
       disposition: RuntimeHandle['disposition'];
       volumeKind: RuntimeHandle['volumeKind'];
-      snapshotLossRecovered: boolean;
       endpoint?: string;
       sessionId?: string;
     },
@@ -680,7 +613,6 @@ export class RuntimeProviderCore implements RuntimeProvider {
       startedAt: handle.startedAt ?? this.clock.now().toISOString(),
       disposition: details.disposition,
       volumeKind: details.volumeKind,
-      snapshotLossRecovered: details.snapshotLossRecovered,
     };
   }
 }

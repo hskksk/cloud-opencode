@@ -1,0 +1,74 @@
+name: Runtime image
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/runtime-image.yml'
+      - 'runtime-image/**'
+      - 'apps/runtime-agent/**'
+      - 'packages/contracts/**'
+      - 'packages/opencode-adapter/**'
+      - 'packages/runtime-provider/**'
+      - 'package.json'
+      - 'pnpm-*.yaml'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/runtime-image.yml'
+      - 'runtime-image/**'
+      - 'apps/runtime-agent/**'
+      - 'packages/contracts/**'
+      - 'packages/opencode-adapter/**'
+      - 'packages/runtime-provider/**'
+      - 'package.json'
+      - 'pnpm-*.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: runtime-image/Dockerfile
+          platforms: linux/amd64
+
+  publish:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      IMAGE_NAME: vcr.vercel.com/${{ vars.VCR_TEAM_SLUG }}/${{ vars.VCR_PROJECT }}/cloud-opencode-runtime
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to Vercel Container Registry
+        uses: vercel/vcr-action/login@v1
+        with:
+          team: ${{ vars.VERCEL_TEAM_ID }}
+      - name: Build and publish
+        id: image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: runtime-image/Dockerfile
+          platforms: linux/amd64
+          provenance: false
+          sbom: false
+          tags: ${{ env.IMAGE_NAME }}:${{ github.sha }}
+          outputs: type=image,push=true,oci-mediatypes=true,compression=zstd,compression-level=3,force-compression=true
+      - name: Report the image reference
+        env:
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+        run: printf 'SANDBOX_IMAGE=%s@%s\n' "$IMAGE_NAME" "$IMAGE_DIGEST" >> "$GITHUB_STEP_SUMMARY"

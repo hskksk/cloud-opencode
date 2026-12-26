@@ -12,6 +12,7 @@
 | `API_KEY_PEPPER` | Vercel secret | 公開 API キーの HMAC |
 | `RUNTIME_TOKEN_SECRET` | Vercel secret | Runtime token の導出 |
 | `CONTROL_PLANE_URL` | agent 起動設定（Control Plane が自動注入） | agent callback 先。Vercel では system environment variable から自動導出し、環境変数として手動設定しない |
+| `SANDBOX_IMAGE` | Vercel | GitHub Actions で公開した VCR イメージの digest 付き参照 |
 | `SANDBOX_REGION` | Vercel | 既定 `hnd1` |
 | `SANDBOX_TIMEOUT_MS` | Vercel | Runtime の timeout |
 | `OPENCODE_VERSION` | Vercel / image | 固定する CLI version |
@@ -70,7 +71,7 @@ MVP では Turn 終端不整合、停滞 deleting、古い outbox、連続する
 ### 19.3 料金の考慮
 
 - Sandbox はアイドル中も割当 memory の課金対象になるため、長い timeout のまま放置しない
-- Drive と Snapshot は別の保持リソースであり、Sandbox 削除だけでは課金が止まらない
+- セッションの Drive と、移行前に作成した旧 snapshot は独立した保持リソースとして確認する
 - Drive / Sandbox / Functions / Supabase の region をそろえ、SSE と管理 API の遅延・転送量を抑える
 - Turn event は全件保存する初版の DB 書き込み量を計測し、保持期間と batch サイズを調整する
 - OpenCode Go の 5 時間・週・月の利用上限を考慮し、provider error を区別して記録する
@@ -106,7 +107,7 @@ Supabase local で次を並列実行する。
 
 - Drive mount 上の OpenCode DB、Git clone、Workspace 編集を停止・再開後に確認する
 - OpenCode Go と GitHub private clone の credential brokering を確認し、Sandbox 内に実キーがないことを検査する
-- Snapshot 喪失後に Drive から復元する
+- Sandbox の再作成後に同じ Drive から履歴と作業ファイルを復元する
 - accepted 直後、delta 途中、終端直前、agent 再起動後に SSE を切断・再接続する
 - Function / agent / Sandbox を fault injection し、callback 欠落・重複・遅延を再現する
 - prompt 結果不明で別 message ID の二重送信が起きないことを確認する

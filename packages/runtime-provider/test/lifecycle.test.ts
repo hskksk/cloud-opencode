@@ -38,7 +38,7 @@ describe('RuntimeLifecycle', () => {
     });
     await expect(f.lifecycle.ensureRunning(f.ensureInput(ref2))).resolves.toMatchObject({
       generation: 2,
-      disposition: 'resumed',
+      disposition: 'recreated',
     });
 
     // Newer generation fences old-generation commands.

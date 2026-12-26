@@ -67,8 +67,8 @@
 
 ### T06: Vercel Runtime / Volume Provider
 
-- **成果物**: `packages/runtime-provider`、`scripts/bootstrap-runtime.ts`
-- **内容**: Drive / Sandbox Adapter、fake、ensureRunning、stop / delete、generation、timeout 延長、Snapshot 喪失復旧、非同期削除確認
+- **成果物**: `packages/runtime-provider`、`runtime-image/Dockerfile`
+- **内容**: Drive / Sandbox Adapter、fake、ensureRunning、stop / delete、generation、timeout 延長、custom image と Drive による再構築、旧 snapshot の非同期削除確認
 - **完了条件**: fake の全ライフサイクル試験に合格し、実環境で Drive mount・停止・再開・削除確認を実行できる
 - **依存**: T00、T01
 

@@ -78,15 +78,11 @@ export interface EnsureRuntimeInput {
   source?: GitSource | null;
   /** DB-allocated OpenCode session ID, used to validate existing meta.json. */
   expectedOpencodeSessionId?: string | null;
-  /** Base Vercel Sandbox image, used when no runtime snapshot is supplied. */
+  /** Custom Vercel Sandbox image, required by the Vercel backend. */
   image?: string;
-  /** Runtime image snapshot built by scripts/bootstrap-runtime.ts. */
-  runtimeSnapshotId?: string;
-  /** Default automatic snapshot TTL. Defaults to 30 days. */
-  snapshotExpirationMs?: number;
 }
 
-export type RuntimeDisposition = 'created' | 'resumed' | 'already_running' | 'recreated';
+export type RuntimeDisposition = 'created' | 'already_running' | 'recreated';
 
 export type VolumeKind = 'fresh' | 'recovery';
 
@@ -96,13 +92,12 @@ export interface RuntimeHandle {
   generation: RuntimeGeneration;
   sandboxName: string;
   sandboxSessionId: string;
-  /** Freshly resolved after create / resume. Never cache an endpoint across sessions. */
+  /** Freshly resolved on creation. Never cache an endpoint across sessions. */
   endpoint: string;
   region: string;
   startedAt: string;
   disposition: RuntimeDisposition;
   volumeKind: VolumeKind | null;
-  snapshotLossRecovered: boolean;
 }
 
 export interface SandboxMountInfo {
@@ -139,5 +134,3 @@ export interface RuntimeProvider {
   /** Sandbox and all snapshots for the sandbox name are both absent. List failures are not absence. */
   confirmDeleted(ref: RuntimeRef): Promise<boolean>;
 }
-
-export const DEFAULT_RUNTIME_SNAPSHOT_EXPIRATION_MS = 30 * 24 * 60 * 60 * 1000;

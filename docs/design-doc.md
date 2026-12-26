@@ -47,7 +47,7 @@ OpenCode を使い捨ての実行エンジンとして必要なときだけ起�
 | D-07 | LLM は OpenCode Go を既定とし、モデル設定はサーバー側で管理する。他プロバイダも Adapter 経由で設定可能にする |
 | D-08 | OpenCode セッション実体は初回 Turn で遅延作成する。ID は CP が払い出し、OpenCode の冪等作成を利用する |
 | D-09 | OpenCode CLI、`@opencode/client`、OpenAPI fixture のバージョンを固定し、V2 API の差は Adapter で吸収する |
-| D-10 | Volume は Vercel Drive とし `/vol` に mount する。重要データを Sandbox Snapshot の正にはしない |
+| D-10 | Volume は Vercel Drive とし `/vol` に mount する。セッションの永続データはここに保存する |
 | D-11 | Workspace と OpenCode 履歴は明示削除まで保持する。Drive にアプリケーション側の自動 TTL は設けない |
 | D-12 | 非同期操作は transactional outbox + Vercel Queues で実行し、Vercel Schedules の Reaper が停滞を回復する |
 | D-13 | DB の状態を更新するのは Control Plane のみ。agent と Provider は観測・実行結果を CP に返す |
@@ -69,9 +69,9 @@ D-20 はデータ所在要件が変わった場合に作成前の設定で変更
 | --- | --- |
 | ManagedSession | Supabase の論理レコード。名前付き Sandbox と 1 Drive に対応する |
 | Volume | Vercel Drive。`/vol` に read-write mount し、明示削除まで保持する |
-| Sandbox | プロジェクト内で一意な名前を持つ長寿命の論理リソース |
+| Sandbox | プロジェクト内で一意な名前を持つ非永続の実行環境 |
 | Runtime | Sandbox 内の 1 回の Sandbox Session。再開ごとに新しい generation を持つ |
-| Runtime image | Sandbox Snapshot。runtime-agent、OpenCode、依存 package を含む実行環境キャッシュ |
+| Runtime image | Vercel Container Registry に公開する OCI イメージ。runtime-agent、OpenCode、依存 package を含む |
 | Control Plane | Vercel Node.js Functions |
 | 非同期実行 | transactional outbox + Vercel Queues |
 | Reaper | Vercel Schedules → Vercel Queues → private Function |
@@ -79,14 +79,7 @@ D-20 はデータ所在要件が変わった場合に作成前の設定で変更
 | 新着イベント通知 | Supabase Realtime Broadcast。通知を失っても DB catch-up で復旧する |
 | OpenCode | Sandbox 内の `opencode serve`。runtime-agent からのみ loopback で呼ぶ |
 
-Drive と Snapshot を使い分ける理由は次のとおりである。
-
-- Drive は Sandbox とは独立して作成でき、`POST /sessions` で Volume だけを用意する要件に一致する
-- Drive は削除するまで保持でき、明示削除まで再開可能という要件に一致する
-- Snapshot は Sandbox Session の filesystem 全体の point-in-time 保存であり、Drive のような独立 Volume ではない
-- Snapshot 失効や Sandbox 再作成が起きても、Drive に重要データがあれば Runtime を再構築できる
-
-Snapshot は最新 1 件、最終使用から 30 日保持を既定のキャッシュ方針とする。期限切れは Session 喪失ではなく、次回起動時に固定版 runtime image を再構築して同じ Drive を mount する。Drive と OpenCode 履歴の保持期限とは独立させる。
+`POST /sessions` はセッション専用の Drive を用意する。停止後は `SANDBOX_IMAGE` で指定された OCI イメージから新しい Sandbox を作成し、既存 Drive を `/vol` に mount する。既存の履歴、作業ファイル、セッション ID は Drive から引き継ぐ。Sandbox は `persistent: false` で作成する。
 
 ### 3.2 Vercel の制約と設計上の扱い
 
@@ -96,7 +89,7 @@ Snapshot は最新 1 件、最終使用から 30 日保持を既定のキャッ�
 | Drive の region / maxSize は作成後に変更不可 | 作成時の設定を `volumes` に保存し、API から変更させない |
 | Sandbox Session の既定 timeout は 5 分 | 作成時に長めの timeout を設定し、busy 中は CP が延長する |
 | Pro / Enterprise の 1 Sandbox Session は最大 24 時間 | 初版の `turnTimeoutMs` は既定 60 分とし、24 時間を超える設定は拒否する |
-| 停止・再開でプロセスとメモリは戻らない | create / resume の両方で runtime-agent と OpenCode を起動し、readiness を確認する |
+| 停止後は新しい Sandbox を作成する | runtime-agent と OpenCode を起動し、readiness を確認する |
 | 公開 port に platform forward auth はない | runtime-agent が Runtime 固有 Bearer token を検証する |
 | 停止した公開 URL は HTTP 410 | agent endpoint をキャッシュせず、再開後に `domain()` と session 情報を再取得する |
 | Vercel にアイドル自動停止はない | runtime-agent の idle 検知と Reaper が本線。Session timeout は最後の保険とする |
@@ -155,7 +148,7 @@ flowchart LR
   SCH --> Q
   WRK <--> DB
   WRK --> PRV
-  PRV -->|"create / resume / stop / delete"| RT
+  PRV -->|"create / stop / delete"| RT
   WRK -->|"turn / interrupt / status"| AG
   AG -->|"ready / heartbeat / event batch"| ING
   ING -->|"lastSeq after commit"| RTM
@@ -221,7 +214,6 @@ supabase/
   migrations/           private schema、table、constraint、index、RLS
   tests/                CAS、idempotency、不変条件、TTL、pagination
 scripts/
-  bootstrap-runtime.ts  Runtime image 構築
   create-api-key.ts     APIキー発行・rotationの運用ツール
   reconcile-session.ts  結果不明Turn / cursorの手動復旧ツール
   verify-poc.ts         実環境の垂直検証

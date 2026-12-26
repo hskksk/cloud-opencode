@@ -38,6 +38,7 @@
 | `CURSOR_SIGNING_SECRET` | Vercel secret | 一覧 cursor 署名（未指定時は `API_KEY_PEPPER`） |
 | `SUPABASE_URL` / `SUPABASE_SECRET_KEY` | Vercel secret | Realtime Broadcast（任意） |
 | `OPENCODE_GO_API_KEY` / `GITHUB_TOKEN` | Vercel secret | egress brokering 元（Sandbox へ渡さない） |
+| `SANDBOX_IMAGE` | Vercel | GitHub Actions が公開した VCR イメージの digest 付き参照 |
 | `RATE_LIMIT_PER_MINUTE` / `RATE_LIMIT_WRITE_PER_MINUTE` | Vercel | owner 単位 rate limit（既定 600 / 120、0 で無効） |
 | `LOG_LEVEL` | Vercel | JSON logger の出力下限（既定 `info`） |
 | `MAX_CONCURRENT_RUNTIMES_PER_OWNER` | Vercel / DB | owner quota（既定 1） |
@@ -45,6 +46,27 @@
 Runtime に渡すのは非秘密の version / model / CP URL と、当該 generation の Runtime token、
 OpenCode loopback password だけです。Supabase / Vercel / GitHub / OpenCode Go の実 secret を
 Sandbox へ出さないでください。
+
+### 1.2 Runtime イメージの公開と切り替え
+
+`Runtime image` workflow は PR で Linux amd64 イメージをビルドし、`main` の対象変更で
+Control Plane プロジェクトの Vercel Container Registry にコミット SHA タグで公開します。
+初回や再実行時には `main` を指定して GitHub Actions の Run workflow から実行できます。
+
+1. [VCR の GitHub OIDC 設定](https://vercel.com/docs/container-registry/github-actions) に従い、
+   対象の Control Plane プロジェクトに `vercel-container-registry` の read-write ポリシーを作ります。
+   issuer は `https://token.actions.githubusercontent.com`、claims は
+   `aud=https://github.com/hskksk`、`repository=hskksk/cloud-opencode`、`ref=refs/heads/main` に限定します。
+2. GitHub Actions のリポジトリ変数に `VERCEL_TEAM_ID`（`team_...`）、`VCR_TEAM_SLUG`、
+   `VCR_PROJECT`（Control Plane の Vercel プロジェクト名）を設定します。
+3. Workflow Summary に出る `SANDBOX_IMAGE` の値を控え、Vercel の Images で Ready を確認します。
+   まず検証用 Control Plane に設定して再デプロイし、Turn 完了後に停止・起動して、同じ Drive の
+   ワークスペースと履歴を確認します。検証後、対象の本番環境に digest を設定して再デプロイします。
+   `OPENCODE_VERSION` を明示する場合はイメージ内の固定版に合わせます。初回移行では公開を先に
+   済ませ、`SANDBOX_IMAGE` を設定してから新しい Control Plane を本番に反映します。
+4. 既存 Sandbox は通常の停止・次回起動で切り替わります。移行前の standalone イメージ用 snapshot
+   （`runtime-image-*`）は、対象プロジェクトで対応する ID と参照元 Sandbox がないことを確認し、
+   Vercel の管理画面から削除します。セッションに紐づく旧 snapshot は Sandbox の削除時に回収します。
 
 ## 2. API key の運用手順
 
@@ -445,11 +467,11 @@ limit 20;
 transaction でのみ解除します。旧実装の生成物や対象外 Runtime を手動で削除せず、Provider の
 `describe` 結果に基づき通常の shutdown 経路を使ってください。
 
-### 5.8 Snapshot 喪失
+### 5.8 Sandbox の喪失
 
-検出: Provider の `describe` が Snapshot 不在を返した、または Runtime 起動失敗。
+検出: Provider の `describe` が Sandbox 不在を返した、または Runtime 起動失敗。
 
-復旧: 設計 §16 のとおり、Drive から同名 Sandbox を再構築します。Drive も初期化する必要が
+復旧: 設定済みの custom image と既存 Drive から同名 Sandbox を再構築します。Drive も初期化する必要が
 ある場合は黙って空 Drive を作らず、Session を error / `VOLUME_EXPIRED` として扱い、
 ユーザーへ状態を通知します。旧 Runtime の停止確認前に Drive を別 Runtime へ mount しないで
 ください。

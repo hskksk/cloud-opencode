@@ -11,23 +11,27 @@ import type {
   RuntimeProviderCoreOptions,
 } from './core.js';
 import { RuntimeProviderCore } from './core.js';
-import {
-  isProviderError,
-  ProviderError,
-  readApiErrorCode,
-  readHttpStatus,
-  wrapProviderError,
-} from './errors.js';
+import { isProviderError, ProviderError, readHttpStatus, wrapProviderError } from './errors.js';
 import {
   httpAgentReadinessProbe,
   waitForAgentReady,
   type AgentReadinessProbe,
 } from './readiness.js';
-import type { RuntimeProvider, SandboxSessionStatus, VolumeProvider, VolumeRef } from './types.js';
+import type {
+  EnsureRuntimeInput,
+  RuntimeHandle,
+  RuntimeProvider,
+  SandboxSessionStatus,
+  VolumeProvider,
+  VolumeRef,
+} from './types.js';
 import { RUNTIME_DRIVE_MOUNT_PATH } from './types.js';
 
-export function isVercelSnapshotLostError(error: unknown): boolean {
-  return readHttpStatus(error) === 410 && readApiErrorCode(error) === 'snapshot_not_found';
+function requireImage(image: string | undefined): string {
+  if (!image?.trim()) {
+    throw new ProviderError('INVALID_ARGUMENT', 'SANDBOX_IMAGE is required to create a Sandbox');
+  }
+  return image;
 }
 
 function isVercelNotFoundError(error: unknown): boolean {
@@ -142,15 +146,12 @@ class VercelSandboxHandle implements BackendSandboxHandle {
     }
   }
 
-  async updateTags(tags: Record<string, string>): Promise<void> {
-    try {
-      await this.sandbox.update({ tags });
-    } catch (error) {
-      throw wrapProviderError(error, 'Failed to update Sandbox tags');
-    }
-  }
-
   async stop(): Promise<void> {
+    // Retire legacy persistent Sandboxes without asking them to snapshot on stop.
+    if (this.sandbox.persistent) {
+      await this.sandbox.delete({ deleteOrphanSnapshots: true });
+      return;
+    }
     await this.sandbox.stop();
   }
 
@@ -271,62 +272,25 @@ export class VercelSandboxBackend implements RuntimeBackend {
   }
 
   async create(params: BackendCreateSandboxParams): Promise<BackendSandboxHandle> {
-    const base = {
-      name: params.name,
-      region: params.region as SandboxRegion,
-      mounts: mapVercelMounts(params.mounts),
-      tags: params.tags,
-      timeout: params.timeoutMs,
-      ports: params.ports,
-      persistent: params.persistent,
-      snapshotExpiration: params.snapshotExpirationMs,
-      keepLastSnapshots: { count: params.keepLastSnapshotsCount },
-    };
-    let sandbox: Sandbox;
+    const image = requireImage(params.image);
     try {
-      if (params.runtimeSnapshotId !== undefined) {
-        sandbox = await this.sandboxSdk.create({
-          ...base,
-          source: { type: 'snapshot', snapshotId: params.runtimeSnapshotId },
-        });
-      } else {
-        sandbox = await this.sandboxSdk.create({
-          ...base,
-          ...(params.image === undefined ? {} : { image: params.image }),
-        });
-      }
+      const sandbox = await this.sandboxSdk.create({
+        name: params.name,
+        region: params.region as SandboxRegion,
+        mounts: mapVercelMounts(params.mounts),
+        tags: params.tags,
+        timeout: params.timeoutMs,
+        ports: params.ports,
+        persistent: false,
+        image,
+      });
+      return new VercelSandboxHandle({ sandbox, readinessProbe: this.readinessProbe });
     } catch (error) {
-      if (isVercelSnapshotLostError(error)) {
-        throw new ProviderError('SNAPSHOT_NOT_FOUND', 'Runtime image snapshot not found', {
-          cause: error,
-          status: 410,
-        });
-      }
-      throw wrapProviderError(error, 'Failed to create Sandbox');
+      const status = readHttpStatus(error);
+      throw wrapProviderError(error, 'Failed to create Sandbox', {
+        retryable: status === 409 || status === 429 || (status !== null && status >= 500),
+      });
     }
-    return new VercelSandboxHandle({ sandbox, readinessProbe: this.readinessProbe });
-  }
-
-  async resume(name: string): Promise<BackendSandboxHandle> {
-    let sandbox: Sandbox;
-    try {
-      sandbox = await this.sandboxSdk.get({ name, resume: true });
-    } catch (error) {
-      if (isVercelSnapshotLostError(error)) {
-        throw new ProviderError('SNAPSHOT_NOT_FOUND', 'Sandbox snapshot is no longer available', {
-          cause: error,
-          status: 410,
-        });
-      }
-      if (isVercelNotFoundError(error)) {
-        throw new ProviderError('SANDBOX_NOT_FOUND', 'Sandbox was not found during resume', {
-          cause: error,
-          status: 404,
-        });
-      }
-      throw wrapProviderError(error, 'Failed to resume Sandbox');
-    }
-    return new VercelSandboxHandle({ sandbox, readinessProbe: this.readinessProbe });
   }
 
   async listSnapshotsBySandboxName(name: string): Promise<readonly BackendSnapshotSummary[]> {
@@ -378,6 +342,11 @@ export class VercelRuntimeProvider extends RuntimeProviderCore implements Runtim
       ...(options.snapshotSdk === undefined ? {} : { snapshotSdk: options.snapshotSdk }),
     });
     super(backend, options.volumes, options);
+  }
+
+  override async ensureRunning(input: EnsureRuntimeInput): Promise<RuntimeHandle> {
+    requireImage(input.image);
+    return super.ensureRunning(input);
   }
 }
 

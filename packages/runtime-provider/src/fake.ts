@@ -63,21 +63,17 @@ export interface FakeSandboxRecord {
   mounts: Record<string, BackendMount>;
   status: SandboxSessionStatus;
   sessionId: string;
-  sessionCount: number;
   ports: number[];
   timeoutMs: number;
   createdAt: number;
   startedAt: number;
   expiresAt: number | null;
-  persistent: boolean;
   driveName: string | null;
-  hasRestorableSnapshot: boolean;
   agentRunning: boolean;
   opencodeReady: boolean;
   agentStarts: FakeBootstrapCall[];
   lastVolumeKind: 'fresh' | 'recovery' | null;
   createCount: number;
-  resumeCount: number;
   stopCount: number;
   deleteCount: number;
   extendCount: number;
@@ -133,17 +129,6 @@ export class FakeProviderState {
 
   getDrive(name: string): FakeDriveRecord | undefined {
     return this.drives.get(name);
-  }
-
-  /** Simulate automatic Sandbox snapshot expiry/loss for a named sandbox. */
-  loseSandboxSnapshot(name: string): void {
-    const record = this.sandboxes.get(name);
-    if (!record) throw new Error(`Unknown fake sandbox ${name}`);
-    record.hasRestorableSnapshot = false;
-    for (const snapshot of this.snapshots.get(name) ?? []) {
-      snapshot.status = 'deleted';
-      snapshot.pendingDeletion = false;
-    }
   }
 
   /** Complete asynchronous orphan snapshot deletion previously requested by delete. */
@@ -425,11 +410,6 @@ class FakeSandboxHandle implements BackendSandboxHandle {
     return `https://${this.record.name}-${this.record.sessionId}-${String(port)}.sandbox.fake.test`;
   }
 
-  async updateTags(tags: Record<string, string>): Promise<void> {
-    this.state.recordCall('runtime', 'updateTags', this.record.name);
-    this.record.tags = { ...tags };
-  }
-
   async stop(): Promise<void> {
     this.state.recordCall('runtime', 'stop', this.record.name);
     const behavior = this.state.stopBehavior;
@@ -458,14 +438,6 @@ class FakeSandboxHandle implements BackendSandboxHandle {
     this.record.opencodeReady = false;
     this.record.expiresAt = null;
     this.releaseDrive();
-    if (this.record.persistent) {
-      for (const snapshot of this.state.snapshots.get(this.record.name) ?? []) {
-        snapshot.status = 'deleted';
-        snapshot.pendingDeletion = false;
-      }
-      this.state.addSnapshot(this.record.name);
-      this.record.hasRestorableSnapshot = true;
-    }
   }
 
   async delete(opts: { deleteOrphanSnapshots: boolean }): Promise<void> {
@@ -622,21 +594,17 @@ export class FakeSandboxBackend implements RuntimeBackend {
       mounts,
       status: 'running',
       sessionId,
-      sessionCount: 1,
       ports: [...params.ports],
       timeoutMs: params.timeoutMs,
       createdAt: now,
       startedAt: now,
       expiresAt: now + params.timeoutMs,
-      persistent: params.persistent,
       driveName: drive ? drive.name : null,
-      hasRestorableSnapshot: false,
       agentRunning: false,
       opencodeReady: false,
       agentStarts: [],
       lastVolumeKind: null,
       createCount: 1,
-      resumeCount: 0,
       stopCount: 0,
       deleteCount: 0,
       extendCount: 0,
@@ -646,50 +614,6 @@ export class FakeSandboxBackend implements RuntimeBackend {
       drive.currentSessionId = sessionId;
       drive.currentSandboxName = params.name;
     }
-    return new FakeSandboxHandle(this.state, record);
-  }
-
-  async resume(name: string): Promise<BackendSandboxHandle> {
-    this.state.recordCall('runtime', 'resume', name);
-    const record = this.state.sandboxes.get(name);
-    if (!record) {
-      throw new ProviderError('SANDBOX_NOT_FOUND', `Sandbox ${name} does not exist`);
-    }
-    if (record.status === 'stopping' || record.status === 'snapshotting') {
-      throw new ProviderError('RUNTIME_STOP_NOT_CONFIRMED', 'Sandbox is still stopping', {
-        retryable: true,
-      });
-    }
-    if (record.status === 'running' || record.status === 'pending') {
-      return new FakeSandboxHandle(this.state, record);
-    }
-    if (!record.hasRestorableSnapshot) {
-      throw new ProviderError('SNAPSHOT_NOT_FOUND', 'Sandbox snapshot is missing');
-    }
-    if (record.driveName === null) {
-      throw new ProviderError('VOLUME_NOT_FOUND', 'Sandbox Drive mount is missing');
-    }
-    const drive = this.state.drives.get(record.driveName);
-    if (!drive || drive.deleted) {
-      throw new ProviderError('VOLUME_NOT_FOUND', `Drive ${record.driveName} does not exist`);
-    }
-    if (drive.region !== record.region) {
-      throw new ProviderError('VOLUME_REGION_MISMATCH', 'Drive region differs');
-    }
-    if (drive.currentSandboxName !== null || drive.currentSessionId !== null) {
-      throw new ProviderError('VOLUME_IN_USE', 'Drive already has a read-write mount');
-    }
-    const now = this.state.clock.now().getTime();
-    record.sessionId = this.state.allocateSessionId();
-    record.sessionCount += 1;
-    record.resumeCount += 1;
-    record.status = 'running';
-    record.startedAt = now;
-    record.expiresAt = now + record.timeoutMs;
-    record.agentRunning = false;
-    record.opencodeReady = false;
-    drive.currentSessionId = record.sessionId;
-    drive.currentSandboxName = record.name;
     return new FakeSandboxHandle(this.state, record);
   }
 
