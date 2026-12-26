@@ -2,7 +2,9 @@
 
 OpenCode を使い捨ての実行エンジンとして扱うセッション管理 API の PoC / MVP 実装です。設計は
 [docs/design-doc.md](docs/design-doc.md)、公開契約は [docs/openapi.yaml](docs/openapi.yaml)、作業分割は
-[docs/development-plan.md](docs/development-plan.md) を参照してください。
+[docs/development-plan.md](docs/development-plan.md) を参照してください。Vercel / Supabase の
+インフラ管理は [docs/terraform-design.md](docs/terraform-design.md) と
+[docs/terraform-plan.md](docs/terraform-plan.md) を参照してください。
 
 このリポジトリの T00〜T02 は次の基盤を提供します。
 
