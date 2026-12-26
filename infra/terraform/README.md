@@ -5,12 +5,12 @@
 
 ## 事前準備
 
-| 確認先 | 確認・設定する内容 |
-| --- | --- |
-| HCP Terraform | 組織内のプロジェクト `cloud-opencode` に workspace `cloud-opencode-prod` を作成し、Execution Mode を **Local** に設定する。CLI-driven で使い、操作者に workspace の state 読み取り・更新・ロックの権限を付ける |
-| CLI | Terraform 1.11 以上。CI は 1.11.4。`terraform login` または `TF_TOKEN_app_terraform_io` で認証する |
-| Vercel | 対象 team ID と両プロジェクトの ID、Git / ビルド設定、Production 環境変数の ID・対象・機密区分を確認する。`VERCEL_API_TOKEN` は対象 team にスコープし、作業に必要な project / environment variable の権限を持たせる |
-| Supabase | 本番の project ref、組織 slug、リージョン、API 設定と SSL 強制の現状を確認する。`SUPABASE_ACCESS_TOKEN` は本番プロジェクトを操作できる権限を持つアカウントのものを使う。既存 DB パスワードは運用者の secret manager から取得する |
+| 確認先        | 確認・設定する内容                                                                                                                                                                                                               |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| HCP Terraform | 組織内のプロジェクト `cloud-opencode` に workspace `cloud-opencode-prod` を作成し、Execution Mode を **Local** に設定する。CLI-driven で使い、操作者に workspace の state 読み取り・更新・ロックの権限を付ける                   |
+| CLI           | Terraform 1.11 以上。CI は 1.11.4。`terraform login` または `TF_TOKEN_app_terraform_io` で認証する                                                                                                                               |
+| Vercel        | 対象 team ID と両プロジェクトの ID、Git / ビルド設定、Production 環境変数の ID・対象・機密区分を確認する。`VERCEL_API_TOKEN` は対象 team にスコープし、作業に必要な project / environment variable の権限を持たせる              |
+| Supabase      | 本番の project ref、組織 slug、リージョン、API 設定と SSL 強制の現状を確認する。`SUPABASE_ACCESS_TOKEN` は本番プロジェクトを操作できる権限を持つアカウントのものを使う。既存 DB パスワードは運用者の secret manager から取得する |
 
 Vercel の `cloud-opencode-control-plane` / `cloud-opencode-console` と、Supabase の
 `cloud-opencode`（`ap-northeast-1`）が取り込み候補です。初回作業時に対象 ID と設定を照合してください。
