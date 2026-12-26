@@ -377,6 +377,13 @@ pnpm poc start --allow-remote --repository-url https://github.com/owner/repo --r
 `--json` で結果を JSON にできます。作成した Session は調査後に
 `pnpm poc delete --allow-remote --session ses_...` で削除します。
 
+新規 Session の ID を受け取った後に起動が失敗すると、`start` はその Session の削除を自動で依頼します。
+Sandbox と Drive は Control Plane が非同期で回収します。削除依頼に失敗した場合は、表示された
+`poc delete` コマンドで再試行できます。`start --session ses_...` は既存 Session と Drive を保持します。
+
+`Owner concurrent Runtime quota exceeded` は同じ owner の同時起動枠（既定は 1）に達したときに
+表示されます。その owner の不要な Runtime を停止し、停止完了後に起動を再試行します。
+
 ### メッセージを送り、調査後に Session を削除する
 
 ```bash

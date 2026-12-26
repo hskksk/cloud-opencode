@@ -2,8 +2,9 @@ import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { stripVTControlCharacters } from 'node:util';
-import { ProblemCodeSchema } from '../packages/contracts/src/errors.js';
+import { ProblemCodeSchema, type ProblemCode } from '../packages/contracts/src/errors.js';
 import {
   CreateSessionRequestSchema,
   RuntimeSchema,
@@ -51,6 +52,7 @@ Commands:
   start [--session <ses_...>]        Create a PoC Session or start an existing one; wait for Runtime
     [--title <title>] [--repository-url <url>] [--repository-ref <ref>]
     [--wait-ms <n>]                  Startup timeout in milliseconds (default 180000)
+                                    Delete a newly created Session if startup fails
   send --session <ses_...> --text <message>
     [--wait-ms <n>]                  Send a message and stream the assistant response (default 180000 ms)
   delete --session <ses_...>        Request asynchronous Session deletion through the public API
@@ -725,14 +727,68 @@ function jsonPost(payload: object): RequestInit {
 async function readApiJson(response: Response, operation: string): Promise<unknown> {
   const payload: unknown = await response.json().catch(() => undefined);
   if (!response.ok) {
-    const code = ProblemCodeSchema.safeParse(
-      typeof payload === 'object' && payload !== null && 'code' in payload ? payload.code : null,
-    );
-    throw new Error(
-      `${operation} returned HTTP ${response.status}${code.success ? ` (${code.data})` : ''}`,
-    );
+    const problem = typeof payload === 'object' && payload !== null ? payload : {};
+    const code = ProblemCodeSchema.safeParse('code' in problem ? problem.code : null);
+    const quotaExceeded =
+      response.status === 429 &&
+      code.data === 'RATE_LIMITED' &&
+      'detail' in problem &&
+      problem.detail === 'Owner concurrent Runtime quota exceeded';
+    throw new ApiRequestError(operation, response.status, code.data, quotaExceeded);
   }
   return payload;
+}
+
+class ApiRequestError extends Error {
+  constructor(
+    operation: string,
+    readonly status: number,
+    code?: ProblemCode,
+    quotaExceeded = false,
+  ) {
+    super(
+      `${operation} returned HTTP ${status}${code ? ` (${code})` : ''}${
+        quotaExceeded
+          ? '. Owner concurrent Runtime quota exceeded. Stop an existing Runtime for this owner and try again.'
+          : ''
+      }`,
+    );
+  }
+}
+
+async function rollbackStart(
+  api: ReturnType<typeof controlPlaneFetch>,
+  sessionId: string,
+): Promise<'accepted' | 'already gone'> {
+  const deadline = performance.now() + 75_000;
+  for (let attempt = 1; ; attempt++) {
+    let retryDelayMs = 500 * attempt;
+    try {
+      const response = await api(`/v1/sessions/${sessionId}`, {
+        method: 'DELETE',
+        signal: AbortSignal.timeout(Math.min(10_000, Math.ceil(deadline - performance.now()))),
+      });
+      if (response.status === 202 || response.status === 404) {
+        await response.body?.cancel().catch(() => {});
+        return response.status === 202 ? 'accepted' : 'already gone';
+      }
+      if (response.status === 429) {
+        const retryAfter = response.headers.get('retry-after');
+        if (retryAfter !== null && /^\d+$/.test(retryAfter)) {
+          retryDelayMs = Math.max(retryDelayMs, Number(retryAfter) * 1000);
+        }
+      }
+      await readApiJson(response, 'Delete Session');
+      throw new ApiRequestError('Delete Session', response.status);
+    } catch (error) {
+      const retryable =
+        error instanceof ApiRequestError
+          ? error.status === 429 || error.status >= 500
+          : error instanceof TypeError || (error instanceof Error && error.name === 'TimeoutError');
+      if (!retryable || attempt >= 3 || performance.now() + retryDelayMs >= deadline) throw error;
+      await delay(retryDelayMs);
+    }
+  }
 }
 
 async function runStart(
@@ -780,6 +836,8 @@ async function runStart(
   const deadline = performance.now() + waitMs;
   const remainingMs = () => Math.max(0, Math.ceil(deadline - performance.now()));
   const timeoutMessage = `Startup timed out after ${waitMs} ms`;
+  let sessionId = parsedSessionId.success ? parsedSessionId.data : undefined;
+  const created = sessionId === undefined;
   const request = async (path: string, body?: CreateSessionRequest): Promise<unknown> => {
     const remaining = remainingMs();
     if (remaining === 0) throw new Error(timeoutMessage);
@@ -791,13 +849,18 @@ async function runStart(
     }).catch(() => {
       throw new Error(remainingMs() === 0 ? timeoutMessage : `${method} ${path} failed to connect`);
     });
-    return readApiJson(response, `${method} ${path}`);
+    if (created && path === '/v1/sessions' && response.status === 201) {
+      const location = response.headers.get('location') ?? '';
+      const id = SessionSchema.shape.id.safeParse(location.slice('/v1/sessions/'.length));
+      if (location.startsWith('/v1/sessions/') && id.success) sessionId = id.data;
+    }
+    const payload = await readApiJson(response, `${method} ${path}`);
+    if (remainingMs() === 0) throw new Error(timeoutMessage);
+    return payload;
   };
   const pause = () =>
     new Promise<void>((resolve) => setTimeout(resolve, Math.min(500, remainingMs())));
 
-  let sessionId = parsedSessionId.success ? parsedSessionId.data : undefined;
-  const created = sessionId === undefined;
   try {
     let session = SessionSchema.safeParse(
       sessionId === undefined
@@ -841,6 +904,17 @@ async function runStart(
   } catch (error) {
     const message = error instanceof Error ? error.message : 'unknown error';
     stderr(`${sessionId ? `Session ${sessionId}: ` : ''}${message}\n`);
+    if (created && sessionId !== undefined) {
+      try {
+        const cleanup = await rollbackStart(api, sessionId);
+        stderr(`Session ${sessionId}: automatic cleanup ${cleanup}\n`);
+      } catch (cleanupError) {
+        const reason = cleanupError instanceof Error ? cleanupError.message : 'unknown error';
+        const remote = args.flags.has('--allow-remote') ? ' --allow-remote' : '';
+        stderr(`Session ${sessionId}: automatic cleanup failed (${reason})\n`);
+        stderr(`Retry with: pnpm poc delete${remote} --session ${sessionId}\n`);
+      }
+    }
     return 1;
   }
 }

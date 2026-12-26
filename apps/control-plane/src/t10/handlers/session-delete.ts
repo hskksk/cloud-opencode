@@ -1,6 +1,7 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import {
   abortTurnInTransaction,
+  operations,
   turns,
   withAppOwnerScope,
   type Db,
@@ -97,6 +98,30 @@ export class SessionDeleteHandler implements OperationHandler {
     }
     if (initial.session.deletingAt === null) {
       return { status: 'cancelled', error: 'session_not_deleting' };
+    }
+
+    // Workers that observed the Session before deletion may still be creating
+    // the named Drive or Sandbox. Wait before checking that it is gone.
+    const provisioning = await withAppOwnerScope(db, ownerId, (tx) =>
+      tx
+        .select({ id: operations.id })
+        .from(operations)
+        .where(
+          and(
+            eq(operations.ownerId, ownerId),
+            eq(operations.sessionId, sessionId),
+            eq(operations.state, 'running'),
+            inArray(operations.type, ['volume.provision', 'runtime.start']),
+          ),
+        )
+        .limit(1),
+    );
+    if (provisioning.length > 0) {
+      return {
+        status: 'retry',
+        delayMs: Math.max(this.config.workerRetryDelayMs, 15_000),
+        error: 'resource_provisioning',
+      };
     }
 
     let preparedRuntimeId: string | null = null;
