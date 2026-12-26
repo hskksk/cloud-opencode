@@ -791,6 +791,55 @@ describeIntegration('T10 lifecycle / abort / stop / delete / Reaper / fault inje
     });
   });
 
+  it('waits for in-flight Drive provisioning before deleting a Session', async () => {
+    await withT10({}, async ({ app, harness }) => {
+      const options = { token: harness.tokens.own_a };
+      const provider = harness.providers.volumes;
+      const createDrive = provider.create.bind(provider);
+      const creationStarted = Promise.withResolvers<void>();
+      const allowCreation = Promise.withResolvers<void>();
+      provider.create = async (input) => {
+        creationStarted.resolve();
+        await allowCreation.promise;
+        return createDrive(input);
+      };
+
+      const created = await api(app, 'POST', '/v1/sessions', options);
+      expect(created.status).toBe(201);
+      const sessionId = SessionSchema.parse(created.body).id;
+      const provision = harness.queue.accepted[0]!;
+      const provisioning = harness.container.worker.handleMessage(provision.payload);
+      let deletion: (typeof harness.queue.accepted)[number] | undefined;
+      try {
+        await Promise.race([
+          creationStarted.promise,
+          provisioning.then(() => {
+            throw new Error('Provisioning finished before reaching Drive creation');
+          }),
+        ]);
+        const accepted = await api(app, 'DELETE', `/v1/sessions/${sessionId}`, options);
+        expect(accepted.status).toBe(202);
+        deletion = harness.queue.accepted.at(-1)!;
+        expect(deletion.payload.operationId).not.toBe(provision.payload.operationId);
+        await expect(harness.container.worker.handleMessage(deletion.payload)).rejects.toThrow(
+          'resource_provisioning',
+        );
+      } finally {
+        allowCreation.resolve();
+        await provisioning;
+      }
+
+      expect(harness.providers.state.getDrive(`co-vol-${sessionId}`)?.deleted).toBe(false);
+      await harness.adminSql`
+        update control.operations set available_at = now() - interval '1 second'
+        where id = ${String(deletion!.payload.operationId)}
+      `;
+      const result = await harness.container.worker.handleMessage(deletion!.payload);
+      expect(result.outcome).toBe('succeeded');
+      expect(harness.providers.state.getDrive(`co-vol-${sessionId}`)?.deleted).toBe(true);
+    });
+  });
+
   it('Reaper recovers stale outbox, expired leases, TTL rows, idle runtimes, and stalled deleting sessions', async () => {
     await withT10({}, async (ctx) => {
       const workerId = ctx.harness.container.worker.workerId;
