@@ -1,6 +1,6 @@
 # Terraform 導入計画
 
-更新日: 2026-12-26 ／ 設計: [terraform-design.md](terraform-design.md) ／ 状態: 計画（未実施）
+更新日: 2026-12-26 ／ 設計: [terraform-design.md](terraform-design.md) ／ 手順: [Terraform 運用ガイド](../infra/terraform/README.md)
 
 ## 1. ゴールと完了条件
 
@@ -55,10 +55,10 @@
   ```bash
   terraform import vercel_project.control_plane <project_id>
   terraform import \
-    'write-only:<team_id>/<project_id>/<env_var_id>' \
-    vercel_project_environment_variable.control_plane_database_url
+    'vercel_project_environment_variable.control_plane_secret["DATABASE_URL"]' \
+    'write-only:<team_id>/<project_id>/<env_var_id>'
   ```
-  ID の形式と対象は import 前に provider のドキュメントで確認する。秘密値はコマンドライン引数に書かず、環境変数から渡す。
+  通常は `imports.tf` の import ブロックを使い、plan で import ID と差分を確認する。秘密値はコマンドライン引数に書かず、環境変数から渡す。
 
 ### TF-03: Vercel Console の import
 
@@ -78,7 +78,7 @@
   terraform import supabase_project.prod <project_ref>
   terraform import supabase_settings.prod <project_ref>
   ```
-  import 時のパスワード設定でローテーションが起きないよう、plan を確認してから適用する。
+  通常は `imports.tf` の import ブロックを使う。初回の version 登録は現行 DB パスワードの再送を伴うため、現行値を照合し、ローテーションを含まないことを確認してから適用する。
 
 ### TF-05: 秘密値の write-only 化とローテーション手順
 

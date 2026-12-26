@@ -1,6 +1,6 @@
 # Terraform によるインフラ管理設計
 
-更新日: 2026-12-26 ／ 対象: `apps/control-plane`、`apps/console`、`supabase/` の本番インフラ ／ 導入計画: [terraform-plan.md](terraform-plan.md)
+更新日: 2026-12-26 ／ 対象: `apps/control-plane`、`apps/console`、`supabase/` の本番インフラ ／ 導入計画: [terraform-plan.md](terraform-plan.md) ／ 手順: [Terraform 運用ガイド](../infra/terraform/README.md)
 
 ## 1. 目的と範囲
 
@@ -142,11 +142,11 @@ infra/terraform/
 
 `supabase_project` を既存の本番プロジェクト ref で import する。新規プロジェクトを作る場合だけ、設計 D-20 に従って東京リージョン（`ap-northeast-1`）を指定する。既存プロジェクトのリージョン、組織、名前は変更しない。
 
-データベースのパスワードは `database_password`（state に平文保存）ではなく、`database_password_wo` と `database_password_wo_version` を使い、ephemeral 変数から渡す。既存プロジェクトの import 時は現在のパスワードを設定して適用する。ここで別の値を設定するとパスワードがローテーションされ、既存の接続が壊れるため、plan でパスワード変更がないことを確認してから適用する。プロジェクトには `prevent_destroy = true` を付ける。
+データベースのパスワードは `database_password`（state に平文保存）ではなく、`database_password_wo` と `database_password_wo_version` を使い、ephemeral 変数から渡す。既存プロジェクトの import 時は現在のパスワードを設定して適用する。初回の version 登録では provider が設定値を API に再送する。現行パスワードを安全に照合し、ローテーションを含まないことを確認してから適用する。プロジェクトには `prevent_destroy = true` を付ける。
 
 ### 5.2 設定カテゴリ
 
-`supabase_settings` はカテゴリごとに JSON を丸ごと API へ送る。import すると全カテゴリが state に取り込まれるが、設定ファイルに書いたカテゴリだけを管理対象にできる。初回導入では次の範囲にする。
+`supabase_settings` はカテゴリごとに JSON を丸ごと API へ送る。import の plan では全カテゴリを読み込み、適用後はコードに記載したカテゴリを管理する。事前に API が返す設定に秘密値がないことを照合する。初回導入では次の範囲にする。
 
 | カテゴリ | 管理方針 | 注意点 |
 | --- | --- | --- |

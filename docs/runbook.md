@@ -27,7 +27,8 @@
 ### 1.1 環境変数と秘密配置
 
 `.env.example` を正とします。秘密は Vercel Secret（本番 / preview）と、migration 用の
-ローカル / CI 環境だけに置き、リポジトリや log に出しません。
+ローカル / CI 環境に置き、リポジトリや log に出しません。Terraform に取り込んだ Production 設定は
+[Terraform 運用ガイド](../infra/terraform/README.md) に従って更新します。
 
 | 変数 | 配置 | 用途 |
 | --- | --- | --- |
@@ -36,7 +37,7 @@
 | `API_KEY_PEPPER` / `API_KEY_PEPPER_PREVIOUS` | Vercel secret | API key HMAC の現行 / ローテーション前 pepper |
 | `RUNTIME_TOKEN_SECRET` | Vercel secret | Runtime token の HMAC 鍵 |
 | `CURSOR_SIGNING_SECRET` | Vercel secret | 一覧 cursor 署名（未指定時は `API_KEY_PEPPER`） |
-| `SUPABASE_URL` / `SUPABASE_SECRET_KEY` | Vercel secret | Realtime Broadcast（任意） |
+| `SUPABASE_URL` / `SUPABASE_SECRET_KEY` | Vercel 設定 / secret | Realtime Broadcast（任意） |
 | `OPENCODE_GO_API_KEY` / `GITHUB_TOKEN` | Vercel secret | egress brokering 元（Sandbox へ渡さない） |
 | `SANDBOX_IMAGE` | Vercel | 本番では GitHub Actions が公開した VCR イメージの `:latest` 参照 |
 | `RATE_LIMIT_PER_MINUTE` / `RATE_LIMIT_WRITE_PER_MINUTE` | Vercel | owner 単位 rate limit（既定 600 / 120、0 で無効） |
@@ -61,7 +62,8 @@ Sandbox へ出さないでください。
 2. GitHub Actions のリポジトリ変数に `VERCEL_TEAM_ID`（`team_...`）、`VCR_TEAM_SLUG`、
    `VCR_PROJECT`（Control Plane の Vercel プロジェクト名）を設定します。
 3. Vercel の Images で `latest` が Ready になったら、Workflow Summary の `SANDBOX_IMAGE` の値を
-   Production の環境変数に設定し、Control Plane を再デプロイします。以後は `main` にマージして
+   Production の環境変数に設定し、Control Plane を再デプロイします。Terraform 管理下では
+   `control_plane_config.SANDBOX_IMAGE` を更新してから再デプロイします。以後は `main` にマージして
    公開が完了すると、新しく作成される Sandbox が `latest` を使います。イメージ更新ごとの環境変数変更や
    Control Plane の再デプロイは不要です。`OPENCODE_VERSION` を明示する場合はイメージ内の固定版に合わせます。
    特定のビルドに固定する場合は、同じ Summary の `DIGEST_REFERENCE` を `SANDBOX_IMAGE` に設定します。
@@ -117,7 +119,8 @@ DIRECT_DATABASE_URL='postgresql://...' API_KEY_PEPPER='...' \
 previous pepper で一致したキーは、認証成功時に current pepper へ**自動 rehash**されます。
 
 1. Vercel の環境変数で `API_KEY_PEPPER` を新しい値に、`API_KEY_PEPPER_PREVIOUS` を旧値に
-   設定し、再デプロイします（両方を同時に切り替える）。
+   設定し、再デプロイします（両方を同時に切り替える）。Terraform 管理下では、両キーを
+   [Terraform のローテーション手順](../infra/terraform/README.md#秘密値のローテーション)で切り替えます。
 2. しばらくクライアントの通常認証を流し、previous pepper のキーが current pepper へ
    rehash されるのを待ちます。rehash 済みの確認例:
 
@@ -642,6 +645,9 @@ docker rm -f cloud-opencode-restore-pg
   PR / 変更記録に残して実施します。
 
 ## 8. Secret rotation
+
+Terraform 管理下の Production では、以下の発行・切り替え・失効の順序と
+[Terraform のローテーション手順](../infra/terraform/README.md#秘密値のローテーション)を組み合わせます。
 
 | Secret | 影響 | 手順の要点 |
 | --- | --- | --- |

@@ -1,0 +1,34 @@
+# Copy to production.local.tfvars and replace examples with verified Production metadata.
+# Supply secret values only through the ephemeral TF_VAR_* environment variables.
+vercel_team_id           = "team_example"
+control_plane_project_id = "prj_controlplane"
+console_project_id       = "prj_console"
+
+control_plane_config = {
+  LOG_LEVEL = { value = "info", import_id = "controlPlaneLogLevelId" }
+}
+control_plane_secrets = {
+  DATABASE_URL = { import_id = "controlPlaneDatabaseUrlId", version = 1 }
+}
+console_config = {
+  AUTH_URL                  = { value = "https://console.example.com", import_id = "consoleAuthUrlId" }
+  AUTH_GITHUB_ID            = { value = "exampleClientId", import_id = "consoleAuthGitHubId" }
+  CONSOLE_GITHUB_USER_IDS   = { value = "123456", import_id = "consoleGitHubUserIdsId" }
+  CONSOLE_CONTROL_PLANE_URL = { value = "https://control-plane.example.com", import_id = "consoleControlPlaneUrlId" }
+}
+console_secrets = {
+  AUTH_SECRET                   = { import_id = "consoleAuthSecretId", version = 1 }
+  AUTH_GITHUB_SECRET            = { import_id = "consoleAuthGitHubSecretId", version = 1 }
+  CONSOLE_CONTROL_PLANE_API_KEY = { import_id = "consoleControlPlaneApiKeyId", version = 1 }
+}
+
+supabase_project_ref               = "abcdefghijklmnopqrst"
+supabase_organization_slug         = "example-org"
+supabase_project_name              = "cloud-opencode"
+supabase_region                    = "ap-northeast-1"
+supabase_database_password_version = 1
+supabase_api = {
+  schemas           = ["public", "graphql_public"]
+  extra_search_path = ["public", "extensions"]
+  max_rows          = 1000
+}
