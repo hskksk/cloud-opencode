@@ -357,6 +357,28 @@ pnpm poc preflight --allow-remote
 
 ## B.3 PoC 検証手順
 
+### Turn を送らずに Runtime を起動する
+
+`CONTROL_PLANE_URL` と `POC_API_KEY` を設定してから実行します。手元でデバッグするために
+Session を作成し、Drive の準備と Runtime の起動完了を待ちます。
+
+```bash
+# 新しい Session を作成して起動
+pnpm poc start --allow-remote
+
+# 既存 Session を起動
+pnpm poc start --allow-remote --session ses_...
+
+# GitHub のリポジトリを指定して新しい Session を作成
+pnpm poc start --allow-remote --repository-url https://github.com/owner/repo --repository-ref main
+```
+
+出力に Session ID と Sandbox Session ID が表示されます。`--wait-ms` で待ち時間を変更でき、
+`--json` で結果を JSON にできます。作成した Session は調査後に
+`pnpm poc cleanup --allow-remote --session ses_...` で削除します。
+
+### 自動検証を実行する
+
 ```bash
 # 1. credential なしの preflight / self-test
 pnpm poc:verify --self-test

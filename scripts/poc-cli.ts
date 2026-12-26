@@ -1,5 +1,13 @@
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { ProblemCodeSchema } from '../packages/contracts/src/errors.js';
+import {
+  CreateSessionRequestSchema,
+  RuntimeSchema,
+  SessionSchema,
+  type CreateSessionRequest,
+} from '../packages/contracts/src/public-api.js';
 import { createDb, type DbHandle } from '../packages/db/src/client.js';
 import { loadEnvFiles } from '../apps/control-plane/src/dev-server.js';
 import { runManageApiKeyCli } from './manage-api-key.js';
@@ -12,6 +20,7 @@ import { runManageApiKeyCli } from './manage-api-key.js';
  * Commands:
  *   health
  *   preflight
+ *   start [--session <ses_...>] ...
  *   key <create|rotate|revoke|list> ...
  *   db <check|sessions|turns|runtimes|operations|outbox|events|keys> ...
  *   cleanup --session <ses_...> [--revoke-key <keyId>]
@@ -29,6 +38,9 @@ const USAGE = `Usage: poc <command> [options]
 Commands:
   health                             Check GET /v1/health on CONTROL_PLANE_URL (no API key needed)
   preflight                          Check PoC environment variables, Control Plane health, DB schema
+  start [--session <ses_...>]        Create a PoC Session or start an existing one; wait for Runtime
+    [--title <title>] [--repository-url <url>] [--repository-ref <ref>]
+    [--wait-ms <n>]                  Startup timeout in milliseconds (default 180000)
   key <subcommand> [...]             API key operations (delegates to scripts/manage-api-key.ts)
                                      create --owner <id> --name <name> [--expires-at <iso>]
                                      rotate --key-id <id> [--expires-at <iso>] [--no-revoke-old]
@@ -51,7 +63,7 @@ Commands:
 
 Global options:
   --json                             Machine-readable output
-  --allow-remote                     Permit health/preflight/cleanup calls against a non-loopback URL
+  --allow-remote                     Permit health/preflight/start/cleanup calls against a non-loopback URL
 
 Environment (values are never printed):
   CONTROL_PLANE_URL, POC_API_KEY, DIRECT_DATABASE_URL / DATABASE_URL, API_KEY_PEPPER,
@@ -73,6 +85,9 @@ const VALUE_FLAGS = new Set([
   '--turn',
   '--owner',
   '--limit',
+  '--title',
+  '--repository-url',
+  '--repository-ref',
   '--state',
   '--key-id',
   '--wait-ms',
@@ -612,6 +627,142 @@ async function runDbView(
   });
 }
 
+async function runStart(
+  args: ParsedArgs,
+  env: NodeJS.ProcessEnv,
+  stdout: (text: string) => void,
+  stderr: (text: string) => void,
+): Promise<number> {
+  const apiKey = env.POC_API_KEY?.trim();
+  const rawBaseUrl = env.CONTROL_PLANE_URL?.trim();
+  if (!apiKey) throw new CliError('POC_API_KEY is required');
+  if (!rawBaseUrl) throw new CliError('CONTROL_PLANE_URL is required');
+  const baseUrl = normalizeBaseUrl(rawBaseUrl, 'CONTROL_PLANE_URL');
+  if (!isLoopbackUrl(baseUrl) && !args.flags.has('--allow-remote')) {
+    throw new CliError('CONTROL_PLANE_URL is non-loopback; pass --allow-remote');
+  }
+  const waitMs = Number(args.values['--wait-ms'] ?? 180_000);
+  if (!Number.isInteger(waitMs) || waitMs < 1 || waitMs > 600_000) {
+    throw new CliError('--wait-ms must be an integer between 1 and 600000');
+  }
+
+  const title = args.values['--title']?.trim();
+  const repositoryUrl = args.values['--repository-url']?.trim();
+  const repositoryRef = args.values['--repository-ref']?.trim();
+  const rawSessionId = args.values['--session'];
+  const parsedSessionId = SessionSchema.shape.id.safeParse(rawSessionId?.trim());
+  if (rawSessionId !== undefined && !parsedSessionId.success) {
+    throw new CliError('--session must be a cloud-opencode session ID (ses_...)');
+  }
+  if (
+    parsedSessionId.success &&
+    (title !== undefined || repositoryUrl !== undefined || repositoryRef !== undefined)
+  ) {
+    throw new CliError('--title and repository options are only available for new Sessions');
+  }
+  if (repositoryRef !== undefined && !repositoryUrl) {
+    throw new CliError('--repository-ref requires --repository-url');
+  }
+  const createBody = CreateSessionRequestSchema.safeParse({
+    title: title || 'PoC Sandbox',
+    ...(repositoryUrl === undefined
+      ? {}
+      : {
+          source: {
+            type: 'git',
+            url: repositoryUrl,
+            ...(repositoryRef === undefined ? {} : { ref: repositoryRef }),
+          },
+        }),
+  });
+  if (!createBody.success) {
+    throw new CliError('Invalid Session options; check the title and GitHub repository URL/ref');
+  }
+
+  const deadline = performance.now() + waitMs;
+  const remainingMs = () => Math.max(0, Math.ceil(deadline - performance.now()));
+  const timeoutMessage = `Startup timed out after ${waitMs} ms`;
+  const request = async (path: string, body?: CreateSessionRequest): Promise<unknown> => {
+    const remaining = remainingMs();
+    if (remaining === 0) throw new Error(timeoutMessage);
+    const method = body === undefined ? 'GET' : 'POST';
+    const response = await fetch(`${baseUrl}${path}`, {
+      method,
+      headers: {
+        authorization: `Bearer ${apiKey}`,
+        ...(body === undefined
+          ? {}
+          : { 'content-type': 'application/json', 'idempotency-key': randomUUID() }),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(Math.min(15_000, remaining)),
+    }).catch(() => {
+      throw new Error(remainingMs() === 0 ? timeoutMessage : `${method} ${path} failed to connect`);
+    });
+    const payload: unknown = await response.json().catch(() => undefined);
+    if (!response.ok) {
+      const code = ProblemCodeSchema.safeParse(
+        typeof payload === 'object' && payload !== null && 'code' in payload ? payload.code : null,
+      );
+      throw new Error(
+        `${method} ${path} returned HTTP ${response.status}${code.success ? ` (${code.data})` : ''}`,
+      );
+    }
+    return payload;
+  };
+  const pause = () =>
+    new Promise<void>((resolve) => setTimeout(resolve, Math.min(500, remainingMs())));
+
+  let sessionId = parsedSessionId.success ? parsedSessionId.data : undefined;
+  const created = sessionId === undefined;
+  try {
+    let session = SessionSchema.safeParse(
+      sessionId === undefined
+        ? await request('/v1/sessions', createBody.data)
+        : await request(`/v1/sessions/${sessionId}`),
+    );
+    if (!session.success || (sessionId !== undefined && session.data.id !== sessionId)) {
+      throw new Error('Control Plane returned an invalid Session');
+    }
+    sessionId = session.data.id;
+    if (created) stderr(`Session created: ${sessionId}\n`);
+    const sessionPath = `/v1/sessions/${sessionId}`;
+
+    // Let the Drive provision before enqueueing Runtime startup.
+    while (session.data.phase === 'provisioning') {
+      await pause();
+      session = SessionSchema.safeParse(await request(sessionPath));
+      if (!session.success || session.data.id !== sessionId) {
+        throw new Error('Control Plane returned an invalid Session');
+      }
+    }
+
+    const runtimePath = `${sessionPath}/runtime`;
+    let runtime = RuntimeSchema.safeParse(await request(`${runtimePath}/start`, {}));
+    if (!runtime.success) throw new Error('Control Plane returned an invalid Runtime');
+    while (runtime.data.state === 'starting') {
+      await pause();
+      runtime = RuntimeSchema.safeParse(await request(runtimePath));
+      if (!runtime.success) throw new Error('Control Plane returned an invalid Runtime');
+    }
+
+    const state = runtime.data.state;
+    if ((state !== 'ready' && state !== 'busy') || runtime.data.sandboxSessionId === null) {
+      throw new Error(`Runtime did not become ready (state=${state})`);
+    }
+    const result = { sessionId, created, runtime: runtime.data };
+    emit(args, stdout, result, () => {
+      stdout(`Session ${sessionId}: Runtime ${state} (${runtime.data.sandboxSessionId})\n`);
+    });
+    return 0;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'unknown error';
+    stderr(`${sessionId ? `Session ${sessionId}: ` : ''}${message}\n`);
+    return 1;
+  }
+}
+
 interface SessionPoll {
   readonly outcome: 'gone' | 'tombstone' | 'unexpected';
   readonly lastStatus: number | null;
@@ -877,6 +1028,8 @@ export async function runPocCli(options: PocCliOptions): Promise<number> {
         return await runHealth(args, env, stdout);
       case 'preflight':
         return await runPreflight(args, env, stdout);
+      case 'start':
+        return await runStart(args, env, stdout, stderr);
       case 'db':
         return await runDbView(args, env, stdout);
       case 'cleanup':
