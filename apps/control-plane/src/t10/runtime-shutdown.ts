@@ -1,14 +1,19 @@
 import { and, desc, eq, sql } from 'drizzle-orm';
-import type { SessionId } from '@cloud-opencode/contracts';
+import type { RuntimeStateCheck, SessionId } from '@cloud-opencode/contracts';
 import {
+  lockRuntimeForUpdate,
+  lockSessionForUpdate,
   managedSessions,
+  operations,
   runtimes,
+  turns,
   volumes,
   withAppOwnerScope,
   type Db,
   type DbTransaction,
   type ManagedSessionRow,
   type RuntimeRow,
+  type SessionDetail,
   type VolumeRow,
 } from '@cloud-opencode/db';
 import {
@@ -19,7 +24,10 @@ import {
   type VolumeRef,
 } from '@cloud-opencode/runtime-provider';
 import type { ControlPlaneConfig } from '../config.js';
+import { ApiProblemError } from '../errors.js';
 import { buildRuntimeRef, buildVolumeRef } from '../services/runtime-bootstrap.js';
+import { toRuntimeDto } from '../services/session-dto.js';
+import { sandboxNameForSession } from '../services/runtime-service.js';
 import { errorCode, type Logger } from '../util/errors.js';
 import { withOperationLease } from '../workers/lease.js';
 import { RuntimeAgentHttpClient } from './runtime-agent-client.js';
@@ -189,7 +197,6 @@ export class RuntimeShutdownService {
     if (input.runtime.state !== 'stopped') {
       await this.runtimes.stop(ref);
     }
-    const now = new Date();
     const runtime = await this.runScoped(input.lease, input.ownerId, async (tx) => {
       const sessionRows = await tx
         .select()
@@ -207,44 +214,138 @@ export class RuntimeShutdownService {
         .from(runtimes)
         .where(and(eq(runtimes.id, input.runtime.id), eq(runtimes.ownerId, input.ownerId)))
         .for('update');
-      const current = runtimeRows[0] ?? input.runtime;
-      const stoppedRows =
-        current.state === 'stopped'
-          ? [current]
-          : await tx
-              .update(runtimes)
-              .set({
-                state: 'stopped',
-                endedAt: now,
-                idleDeadline: null,
-                leaseOwner: null,
-                leaseExpiresAt: null,
-                updatedAt: now,
-              })
-              .where(and(eq(runtimes.id, current.id), eq(runtimes.ownerId, input.ownerId)))
-              .returning();
-      const stopped = stoppedRows[0] ?? current;
-      if (session.currentRuntimeId === current.id) {
-        await tx
-          .update(managedSessions)
-          .set({
-            currentRuntimeId: null,
-            version: sql`${managedSessions.version} + 1`,
-            updatedAt: now,
-          })
-          .where(
-            and(
-              eq(managedSessions.id, input.sessionId),
-              eq(managedSessions.ownerId, input.ownerId),
-              eq(managedSessions.currentRuntimeId, current.id),
-            ),
-          );
-      }
-      return stopped;
+      return this.recordStopped(tx, session, runtimeRows[0] ?? input.runtime);
     });
     return input.runtime.state === 'stopped'
       ? { status: 'already_stopped', runtime }
       : { status: 'stopped', runtime };
+  }
+
+  private async recordStopped(tx: DbTransaction, session: ManagedSessionRow, runtime: RuntimeRow) {
+    const now = new Date();
+    const stoppedRows =
+      runtime.state === 'stopped'
+        ? [runtime]
+        : await tx
+            .update(runtimes)
+            .set({
+              state: 'stopped',
+              endedAt: now,
+              idleDeadline: null,
+              leaseOwner: null,
+              leaseExpiresAt: null,
+              updatedAt: now,
+            })
+            .where(and(eq(runtimes.id, runtime.id), eq(runtimes.ownerId, runtime.ownerId)))
+            .returning();
+    if (session.currentRuntimeId === runtime.id) {
+      await tx
+        .update(managedSessions)
+        .set({
+          currentRuntimeId: null,
+          version: sql`${managedSessions.version} + 1`,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(managedSessions.id, session.id),
+            eq(managedSessions.ownerId, session.ownerId),
+            eq(managedSessions.currentRuntimeId, runtime.id),
+          ),
+        );
+    }
+    return stoppedRows[0] ?? runtime;
+  }
+
+  async ensureState(ownerId: string, detail: SessionDetail): Promise<RuntimeStateCheck> {
+    const { session, runtime } = detail;
+    if (session.deletingAt !== null) throw new ApiProblemError('SESSION_DELETING');
+    const observed = await this.runtimes.describe({
+      sandboxName: runtime?.sandboxName ?? sandboxNameForSession(session.id),
+      agentPort: this.config.agentPort,
+    });
+    const sandbox = { state: observed.state, sessionId: observed.sandboxSessionId };
+    const result = (
+      outcome: RuntimeStateCheck['outcome'],
+      reason: RuntimeStateCheck['reason'] = null,
+      row: RuntimeRow | null = runtime,
+    ): RuntimeStateCheck => ({ outcome, reason, runtime: toRuntimeDto(row), sandbox });
+    const inactive = !observed.exists || sandbox.state === 'stopped' || sandbox.state === 'error';
+    if (!runtime) return inactive ? result('aligned') : result('blocked', 'sandbox_mismatch');
+    if (runtime.state === 'starting') return result('pending', 'transition_in_progress');
+    if (
+      observed.exists &&
+      ((observed.runtimeId !== null && observed.runtimeId !== runtime.id) ||
+        (observed.runtimeGeneration !== null &&
+          observed.runtimeGeneration !== runtime.generation) ||
+        (sandbox.sessionId !== null &&
+          runtime.sandboxSessionId !== null &&
+          sandbox.sessionId !== runtime.sandboxSessionId))
+    )
+      return result('blocked', 'sandbox_mismatch');
+    if (!inactive) {
+      if (
+        runtime.state === 'stopping' ||
+        sandbox.state === 'stopping' ||
+        sandbox.state === 'starting'
+      ) {
+        return result('pending', 'transition_in_progress');
+      }
+      return sandbox.state === 'running' &&
+        sandbox.sessionId !== null &&
+        sandbox.sessionId === runtime.sandboxSessionId &&
+        (runtime.state === 'ready' || runtime.state === 'busy')
+        ? result('aligned')
+        : result('blocked', 'sandbox_mismatch');
+    }
+
+    return withAppOwnerScope(this.db, ownerId, async (tx) => {
+      // Vercel was queried outside the transaction. Recheck the current Runtime
+      // before recording its stop, since a new generation may have started.
+      const currentSession = await lockSessionForUpdate(tx, ownerId, session.id);
+      if (currentSession.deletingAt !== null) throw new ApiProblemError('SESSION_DELETING');
+      if (currentSession.currentRuntimeId !== runtime.id)
+        return result('pending', 'runtime_changed');
+      const current = await lockRuntimeForUpdate(tx, ownerId, runtime.id);
+      if (
+        current === null ||
+        current.state !== runtime.state ||
+        current.sandboxSessionId !== runtime.sandboxSessionId
+      ) {
+        return result('pending', 'runtime_changed', current);
+      }
+      const active = await tx
+        .select({ id: turns.id })
+        .from(turns)
+        .where(
+          and(
+            eq(turns.sessionId, session.id),
+            eq(turns.ownerId, ownerId),
+            sql`${turns.status} in ('pending', 'running', 'aborting')`,
+          ),
+        )
+        .limit(1);
+      if (currentSession.activeTurnId !== null || active.length > 0)
+        return result('blocked', 'active_turn', current);
+      if (current.state === 'stopping') {
+        const stop = await tx
+          .select({ id: operations.id })
+          .from(operations)
+          .where(
+            and(
+              eq(operations.sessionId, session.id),
+              eq(operations.ownerId, ownerId),
+              eq(operations.runtimeGeneration, current.generation),
+              eq(operations.type, 'runtime.stop'),
+              sql`${operations.state} in ('queued', 'running')`,
+            ),
+          )
+          .limit(1);
+        if (stop.length > 0) return result('pending', 'transition_in_progress', current);
+      }
+      const stopped = await this.recordStopped(tx, currentSession, current);
+      return result('reconciled', null, stopped);
+    });
   }
 
   async deleteRuntimeResources(input: {

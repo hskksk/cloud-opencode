@@ -332,7 +332,7 @@ export class RuntimeProviderCore implements RuntimeProvider {
     return this.createAndBootstrap(input, 'recreated');
   }
 
-  async describe(ref: RuntimeRef): Promise<RuntimeStatus> {
+  async describe(ref: Pick<RuntimeRef, 'sandboxName' | 'agentPort'>): Promise<RuntimeStatus> {
     const handle = await this.backend.get(ref.sandboxName);
     if (handle === null) {
       return {

@@ -27,7 +27,16 @@ async function send(...options: string[]) {
 
 afterEach(() => vi.unstubAllGlobals());
 
-it('sends the selected model and reports the provider limit from SSE without exposing raw details', async () => {
+it.each([
+  {
+    error: { type: 'provider.free-limit', status: 429, retryAfterMs: 3735000 },
+    message: 'Provider free usage limit reached, HTTP 429, retry after 3735s',
+  },
+  {
+    error: { type: 'provider.no-route' },
+    message: 'Model unavailable (provider.no-route)',
+  },
+])('reports $error.type without raw details', async ({ error, message }) => {
   const frames = [
     serializeSseEvent({
       event: 'turn.accepted',
@@ -43,9 +52,7 @@ it('sends the selected model and reports the provider limit from SSE without exp
         type: 'session.execution.failed',
         data: {
           error: {
-            type: 'provider.free-limit',
-            status: 429,
-            retryAfterMs: 3735000,
+            ...error,
             message: 'raw-provider-message',
             response: { body: 'raw-provider-response' },
           },
@@ -96,7 +103,7 @@ it('sends the selected model and reports the provider limit from SSE without exp
     lastSeq: 2,
     text: '',
   });
-  expect(result.stderr).toContain('Provider free usage limit reached, HTTP 429, retry after 3735s');
+  expect(result.stderr).toContain(message);
   expect(result.stderr).not.toContain('raw-provider-');
 });
 

@@ -554,6 +554,34 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /v1/sessions/{sessionId}/runtime/ensure-state:
+    parameters:
+      - $ref: '#/components/parameters/SessionId'
+    post:
+      tags: [Runtime]
+      operationId: ensureRuntimeState
+      summary: Sandbox と Runtime の状態を照合する
+      description: |
+        Sandbox の停止が確認できた場合、その generation の Runtime を停止済みとして記録する。
+        遷移中、実行中の Turn がある場合、または異なる Sandbox が見つかった場合は状態と理由を返す。
+      responses:
+        '200':
+          description: Vercel と Control Plane の状態、および照合結果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeStateCheck'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/SessionNotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /v1/sessions/{sessionId}/runtime/start:
     parameters:
       - $ref: '#/components/parameters/SessionId'
@@ -997,6 +1025,30 @@ components:
           lastActivityAt: null
           idleDeadline: null
           opencodeVersion: null
+
+    RuntimeStateCheck:
+      type: object
+      additionalProperties: false
+      required: [outcome, reason, runtime, sandbox]
+      properties:
+        outcome:
+          type: string
+          enum: [aligned, reconciled, pending, blocked]
+        reason:
+          type: [string, 'null']
+          enum: [runtime_changed, transition_in_progress, active_turn, sandbox_mismatch, null]
+        runtime:
+          $ref: '#/components/schemas/Runtime'
+        sandbox:
+          type: object
+          additionalProperties: false
+          required: [state, sessionId]
+          properties:
+            state:
+              type: string
+              enum: [missing, starting, running, stopping, stopped, error]
+            sessionId:
+              type: [string, 'null']
 
     CreateSessionRequest:
       type: object

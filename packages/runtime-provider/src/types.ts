@@ -125,7 +125,7 @@ export interface RuntimeStatus {
 
 export interface RuntimeProvider {
   ensureRunning(input: EnsureRuntimeInput): Promise<RuntimeHandle>;
-  describe(ref: RuntimeRef): Promise<RuntimeStatus>;
+  describe(ref: Pick<RuntimeRef, 'sandboxName' | 'agentPort'>): Promise<RuntimeStatus>;
   extendTimeout(ref: RuntimeRef, ms: number): Promise<void>;
   /** Idempotent stop. Rejects with RUNTIME_STOP_NOT_CONFIRMED if the stop cannot be confirmed. */
   stop(ref: RuntimeRef): Promise<void>;
