@@ -38,3 +38,13 @@ playwright-report/
 # Local OpenCode credential exports (secrets)
 auth-export*.json
 .vercel
+
+# Terraform local metadata, state and plans (commit .terraform.lock.hcl)
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+crash.*.log
+/infra/terraform/**/*.local.tfvars
+/infra/terraform/**/*.local.tfvars.json
