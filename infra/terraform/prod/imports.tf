@@ -31,3 +31,13 @@ import {
   to       = vercel_project_environment_variable.console_secret[each.key]
   id       = "write-only:${var.vercel_team_id}/${var.console_project_id}/${each.value}"
 }
+
+import {
+  to = supabase_project.prod
+  id = var.supabase_project_ref
+}
+
+import {
+  to = supabase_settings.prod
+  id = var.supabase_project_ref
+}

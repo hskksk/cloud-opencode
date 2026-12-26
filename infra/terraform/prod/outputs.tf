@@ -7,3 +7,8 @@ output "console_project_id" {
   description = "ID of the Production Vercel console project."
   value       = vercel_project.console.id
 }
+
+output "supabase_project_ref" {
+  description = "Reference ID of the Production Supabase project."
+  value       = supabase_project.prod.id
+}
