@@ -44,6 +44,7 @@ export interface BackendCreateSandboxParams {
   tags: Record<string, string>;
   timeoutMs: number;
   ports: number[];
+  allowedDomains?: readonly string[];
   image?: string;
 }
 
@@ -535,6 +536,9 @@ export class RuntimeProviderCore implements RuntimeProvider {
         tags: buildSandboxTags(ref),
         timeoutMs: input.timeoutMs,
         ports: [ref.agentPort],
+        ...(input.allowedDomains === undefined || input.allowedDomains.length === 0
+          ? {}
+          : { allowedDomains: input.allowedDomains }),
         ...(input.image === undefined ? {} : { image: input.image }),
       });
     } catch (error) {

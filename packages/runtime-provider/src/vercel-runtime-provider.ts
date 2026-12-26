@@ -1,4 +1,11 @@
-import { Sandbox, Snapshot, type SandboxMounts, type SandboxRegion } from '@vercel/sandbox';
+import {
+  Sandbox,
+  Snapshot,
+  type NetworkPolicy,
+  type NetworkPolicyRule,
+  type SandboxMounts,
+  type SandboxRegion,
+} from '@vercel/sandbox';
 import { DRIVE_META_PATH, DRIVE_RUNTIME_AGENT_DIR } from './bootstrap.js';
 import { runRuntimeBootstrap, type BootstrapFileSystem } from './bootstrap.js';
 import type { RuntimeClock } from './clock.js';
@@ -45,6 +52,42 @@ function isFsNotFoundError(error: unknown): boolean {
     'code' in error &&
     (error as { code?: unknown }).code === 'ENOENT'
   );
+}
+
+export const OPENCODE_AI_DOMAIN = 'opencode.ai';
+export const OPENCODE_BROKERED_INFERENCE_PATHS = ['/inference/openai/', '/inference/go/'] as const;
+
+export function buildVercelNetworkPolicy(options: {
+  allowedDomains: readonly string[];
+  opencodeGoApiKey?: string | null;
+}): NetworkPolicy {
+  const allow: Record<string, NetworkPolicyRule[]> = {};
+  const domains = [
+    ...new Set(
+      options.allowedDomains
+        .map((domain) => domain.trim().toLowerCase())
+        .filter((domain) => domain.length > 0),
+    ),
+  ];
+  for (const domain of domains) {
+    if (domain !== OPENCODE_AI_DOMAIN) {
+      allow[domain] = [];
+      continue;
+    }
+    const rules: NetworkPolicyRule[] = [];
+    if (options.opencodeGoApiKey) {
+      for (const path of OPENCODE_BROKERED_INFERENCE_PATHS) {
+        rules.push({
+          match: { path: { startsWith: path } },
+          transform: [{ headers: { authorization: `Bearer ${options.opencodeGoApiKey}` } }],
+        });
+      }
+    }
+    // Do not pass through unmatched paths on an allowed domain without a credential.
+    rules.push({ response: { statusCode: 403 } });
+    allow[domain] = rules;
+  }
+  return { allow };
 }
 
 function mapVercelMounts(mounts: Readonly<Record<string, BackendMount>>): SandboxMounts {
@@ -221,6 +264,8 @@ class VercelSandboxHandle implements BackendSandboxHandle {
 export interface VercelSandboxBackendOptions {
   clock?: RuntimeClock;
   readinessProbe?: AgentReadinessProbe;
+  /** Secret injected by the Sandbox firewall for brokered OpenCode inference requests. */
+  opencodeGoApiKey?: string | null;
   /** Injectable factories for tests; defaults use the pinned SDK. */
   sandboxSdk?: {
     get(params: { name: string; resume?: boolean }): Promise<Sandbox>;
@@ -250,12 +295,15 @@ const defaultSnapshotSdk: NonNullable<VercelSandboxBackendOptions['snapshotSdk']
 export class VercelSandboxBackend implements RuntimeBackend {
   readonly clock: RuntimeClock | undefined;
   private readonly readinessProbe: AgentReadinessProbe;
+  private readonly opencodeGoApiKey: string | undefined;
   private readonly sandboxSdk: NonNullable<VercelSandboxBackendOptions['sandboxSdk']>;
   private readonly snapshotSdk: NonNullable<VercelSandboxBackendOptions['snapshotSdk']>;
 
   constructor(options: VercelSandboxBackendOptions = {}) {
     this.clock = options.clock;
     this.readinessProbe = options.readinessProbe ?? httpAgentReadinessProbe;
+    const key = options.opencodeGoApiKey?.trim();
+    this.opencodeGoApiKey = key && key.length > 0 ? key : undefined;
     this.sandboxSdk = options.sandboxSdk ?? defaultSandboxSdk;
     this.snapshotSdk = options.snapshotSdk ?? defaultSnapshotSdk;
   }
@@ -273,6 +321,13 @@ export class VercelSandboxBackend implements RuntimeBackend {
 
   async create(params: BackendCreateSandboxParams): Promise<BackendSandboxHandle> {
     const image = requireImage(params.image);
+    const networkPolicy =
+      params.allowedDomains === undefined || params.allowedDomains.length === 0
+        ? undefined
+        : buildVercelNetworkPolicy({
+            allowedDomains: params.allowedDomains,
+            opencodeGoApiKey: this.opencodeGoApiKey,
+          });
     try {
       const sandbox = await this.sandboxSdk.create({
         name: params.name,
@@ -283,6 +338,7 @@ export class VercelSandboxBackend implements RuntimeBackend {
         ports: params.ports,
         persistent: false,
         image,
+        ...(networkPolicy === undefined ? {} : { networkPolicy }),
       });
       return new VercelSandboxHandle({ sandbox, readinessProbe: this.readinessProbe });
     } catch (error) {
@@ -329,6 +385,7 @@ export class VercelSandboxBackend implements RuntimeBackend {
 export interface VercelRuntimeProviderOptions extends RuntimeProviderCoreOptions {
   volumes: VolumeProvider;
   readinessProbe?: AgentReadinessProbe;
+  opencodeGoApiKey?: string | null;
   sandboxSdk?: VercelSandboxBackendOptions['sandboxSdk'];
   snapshotSdk?: VercelSandboxBackendOptions['snapshotSdk'];
 }
@@ -338,6 +395,9 @@ export class VercelRuntimeProvider extends RuntimeProviderCore implements Runtim
     const backend = new VercelSandboxBackend({
       ...(options.clock === undefined ? {} : { clock: options.clock }),
       ...(options.readinessProbe === undefined ? {} : { readinessProbe: options.readinessProbe }),
+      ...(options.opencodeGoApiKey === undefined
+        ? {}
+        : { opencodeGoApiKey: options.opencodeGoApiKey }),
       ...(options.sandboxSdk === undefined ? {} : { sandboxSdk: options.sandboxSdk }),
       ...(options.snapshotSdk === undefined ? {} : { snapshotSdk: options.snapshotSdk }),
     });

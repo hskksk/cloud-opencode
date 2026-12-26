@@ -73,6 +73,8 @@ export interface EnsureRuntimeInput {
   volume: VolumeRef;
   /** Session timeout in milliseconds for the Sandbox runtime. Clamped by Vercel plan limits. */
   timeoutMs: number;
+  /** Exact egress hosts allowed for the Sandbox, when configured. */
+  allowedDomains?: readonly string[];
   bootstrap: RuntimeBootstrapConfig;
   /** Git source used only when initializing metadata on a fresh Drive. */
   source?: GitSource | null;

@@ -214,7 +214,7 @@ DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres' \
 - **ローカルで OpenCode Go を検証する手順（確定）**:
   1. `opencode auth login opencode-go` で認証する
   2. `--opencode real` で実行する（ローカル auth ストアを一時 DB へ自動 import します）
-- **Sandbox 側**: 実トークンは置かず、Vercel の egress firewall が対象 domain / path の `Authorization` header に注入します。provider の有効化に非空キーが必要な場合は非秘密の placeholder を使い、成立するかを PoC-1 で確認します（設計 §13.2）。
+- **Sandbox 側**: 実トークンは置かず、Control Plane が `OPENCODE_GO_API_KEY` を `OPENCODE_API_KEY` の placeholder (`brokered-by-egress`) として渡し、Vercel の egress firewall が `opencode.ai` の `/inference/openai/` と `/inference/go/` に対する `Authorization: Bearer` header に実キーを注入します。provider の有効化と実機での brokering 成立は PoC-1 で確認します（設計 §13.2）。
 
 ```bash
 # 4. PoC-4 の集計（実測値を用意できた場合）

@@ -65,7 +65,12 @@ export function createDefaultControlPlane(
   const logger =
     options.logger ?? createJsonLogger({ level: parseLogLevel(env.LOG_LEVEL) ?? 'info' });
   const volumes = options.providers?.volumes ?? new VercelVolumeProvider();
-  const runtimes = options.providers?.runtimes ?? new VercelRuntimeProvider({ volumes });
+  const runtimes =
+    options.providers?.runtimes ??
+    new VercelRuntimeProvider({
+      volumes,
+      ...(config.opencodeGoApiKey ? { opencodeGoApiKey: config.opencodeGoApiKey } : {}),
+    });
   const queue =
     options.queue ??
     new VercelQueuePublisher({

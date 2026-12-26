@@ -165,17 +165,17 @@ delete は stop に加え、Sandbox を `deleteOrphanSnapshots: true` で削除�
 
 ### 13.2 Credential brokering
 
-GitHub token と OpenCode Go API キーは Vercel の secret 環境変数に置き、Sandbox の network policy が egress request の `Authorization` header に注入する。Sandbox 内の command から実キーを読めないようにする。token 注入は domain 全体には行わず、GitHub は対象 repository の `info/refs` / `git-upload-pack` だけに一致する anchored path regex、OpenCode Go は `/inference/go/` の path prefix に match させる。各 domain の rule には許可 path の transform を先に、matcher なしの `403` direct-response を最後に置き、非対象 path が credential なしで素通しになることも防ぐ。transform では Host header も許可 domain に固定する。
+GitHub token と OpenCode Go API キーは Vercel の secret 環境変数に置き、Sandbox の network policy が egress request の `Authorization` header に注入する。Sandbox 内の command から実キーを読めないようにする。Control Plane は `OPENCODE_GO_API_KEY` を OpenCode の `OPENCODE_API_KEY` としても使う。token 注入は domain 全体には行わず、GitHub は対象 repository の `info/refs` / `git-upload-pack` だけに一致する anchored path regex、OpenCode は `opencode.ai` の `/inference/openai/`（OpenCode Models）と `/inference/go/`（OpenCode Go）の path prefix に `Authorization: Bearer <OPENCODE_GO_API_KEY>` を注入する。各 domain の rule には許可 path の transform を先に、matcher なしの `403` direct-response を最後に置き、非対象 path が credential なしで素通しになることも防ぐ。
 
 | 通信 | 認証方式 | Sandbox 内の値 |
 | --- | --- | --- |
-| OpenCode → OpenCode Go | `opencode.ai` への credential brokering | provider 有効化用の dummy / 非秘密設定のみ。実キーは置かない |
+| OpenCode → OpenCode Models / OpenCode Go | `opencode.ai/inference/{openai,go}/` への credential brokering | provider 有効化用の非秘密 placeholder (`OPENCODE_API_KEY`) のみ。実キーは置かない |
 | agent → GitHub clone | `github.com` への read-only token brokering | token なし |
 | agent → CP callback | Runtime 固有 Bearer token | 当該 generation だけの scoped token |
 | agent → OpenCode | loopback Basic | 当該 process のみの random password |
 | CP → Supabase | DB connection string / Supabase secret | Sandbox には渡さない |
 
-OpenCode Go の provider 有効化に非空の key 設定が必要な場合は、非秘密の placeholder を使い、firewall が実際の Authorization を付与する構成を PoC で検証する。credential brokering が成立しない場合は一時的な server 側注入へ fallback せず、設計をレビューしてから扱いを決める。
+実装は `packages/runtime-provider/src/vercel-runtime-provider.ts` の `buildVercelNetworkPolicy` と `VercelSandboxBackend.create` が `Sandbox.create({ networkPolicy })` に渡す。Control Plane は `OPENCODE_GO_API_KEY` がある場合、runtime-agent 向けに `OPENCODE_API_KEY=brokered-by-egress` を placeholder として渡し、runtime-agent はそれを `opencode serve` の子プロセスへ渡す。実キーは Control Plane の Vercel secret にだけ存在する。credential brokering が成立しない場合は一時的な server 側注入へ fallback せず、設計をレビューしてから扱いを決める。
 
 GitHub token は必要 repository への内容 read に限定し、許可リストと network path matcher の両方で対象を制限する。OpenCode Go は Workspace の API キー / service account を使い、選択した Go plan がその key 種別を cover すること、利用上限、privacy 設定を確認する。clone 完了後に GitHub transform を削除する live policy 更新は、更新が live / saved で非原子的な点を検証したうえで MVP の追加 hardening とする。初版は対象 repository 以外を拒否する rule を必須とし、clone 後の fetch / pull の認証は保証しない。
 
