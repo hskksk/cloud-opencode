@@ -398,6 +398,8 @@ pnpm poc delete --allow-remote --session ses_...
 再接続します。`--wait-ms` で待ち時間を変更できます。スクリプトから使う場合は
 `pnpm --silent poc send ... --json` で、Turn の終端で状態と応答テキストを JSON に出力できます。
 Turn が失敗・中断した場合は終了コード 1 になります。
+`--model provider/model` でその Turn のモデルを指定できます。プロバイダーからエラーの HTTP
+ステータスや再試行までの時間が返された場合は、標準エラーに表示します。
 `delete` は Control Plane が削除を受理した時点で終了します。Sandbox と Drive の削除は非同期です。
 
 ### 自動検証を実行する

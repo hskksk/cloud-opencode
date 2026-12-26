@@ -2,13 +2,36 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { journalEvent, sseFrames } from '../packages/contracts/src/sse.js';
 import type { SseEvent, TurnTerminalData } from '../packages/contracts/src/public-api.js';
 
-type TextEvent = Extract<SseEvent, { event: 'opencode.event' }>['data'];
+type OpencodeEvent = Extract<SseEvent, { event: 'opencode.event' }>['data'];
+
+interface ProviderFailure {
+  readonly status: number | null;
+  readonly retryAfterMs: number | null;
+  readonly freeLimit: boolean;
+}
+
+function readProviderFailure(event: OpencodeEvent): ProviderFailure | null {
+  const error = event.data.error;
+  if (typeof error !== 'object' || error === null) return null;
+  const { status, retryAfterMs, type } = error as Record<string, unknown>;
+  const httpStatus =
+    typeof status === 'number' && Number.isInteger(status) && status >= 400 && status <= 599
+      ? status
+      : null;
+  const retryDelay =
+    typeof retryAfterMs === 'number' && Number.isSafeInteger(retryAfterMs) && retryAfterMs > 0
+      ? retryAfterMs
+      : null;
+  const freeLimit = type === 'provider.free-limit';
+  if (httpStatus === null && retryDelay === null && !freeLimit) return null;
+  return { status: httpStatus, retryAfterMs: retryDelay, freeLimit };
+}
 
 class TurnText {
   private readonly messages = new Map<string, Map<number, string>>();
   private activePart: string | null = null;
 
-  append(event: TextEvent, write: (text: string) => void): void {
+  append(event: OpencodeEvent, write: (text: string) => void): void {
     if (event.type !== 'session.text.delta' && event.type !== 'session.text.ended') return;
     const { assistantMessageID, ordinal } = event.data;
     const value = event.type === 'session.text.delta' ? event.data.delta : event.data.text;
@@ -50,8 +73,9 @@ export async function followTurn(
   open: (lastSeq: number | null) => Promise<Response>,
   signal: AbortSignal,
   write: (text: string) => void,
-): Promise<TurnTerminalData & { text: string }> {
+): Promise<TurnTerminalData & { text: string; providerFailure: ProviderFailure | null }> {
   let lastSeq: number | null = null;
+  let providerFailure: ProviderFailure | null = null;
   const text = new TurnText();
   while (!signal.aborted) {
     try {
@@ -77,12 +101,15 @@ export async function followTurn(
 
         switch (event?.event) {
           case 'opencode.event':
+            if (event.data.type === 'session.execution.failed') {
+              providerFailure = readProviderFailure(event.data);
+            }
             text.append(event.data, write);
             break;
           case 'turn.completed':
           case 'turn.failed':
           case 'turn.aborted':
-            return { ...event.data, text: text.toString() };
+            return { ...event.data, text: text.toString(), providerFailure };
         }
       }
     } catch (error) {
