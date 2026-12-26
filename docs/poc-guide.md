@@ -375,7 +375,23 @@ pnpm poc start --allow-remote --repository-url https://github.com/owner/repo --r
 
 出力に Session ID と Sandbox Session ID が表示されます。`--wait-ms` で待ち時間を変更でき、
 `--json` で結果を JSON にできます。作成した Session は調査後に
-`pnpm poc cleanup --allow-remote --session ses_...` で削除します。
+`pnpm poc delete --allow-remote --session ses_...` で削除します。
+
+### メッセージを送り、調査後に Session を削除する
+
+```bash
+# 起動時に表示された Session ID を指定
+pnpm poc send --allow-remote --session ses_... --text '短く自己紹介してください'
+
+# 調査が終わったら削除を依頼
+pnpm poc delete --allow-remote --session ses_...
+```
+
+`send` はアシスタントのテキストを SSE で表示し、切断後は最後に受信した位置から
+再接続します。`--wait-ms` で待ち時間を変更できます。スクリプトから使う場合は
+`pnpm --silent poc send ... --json` で、Turn の終端で状態と応答テキストを JSON に出力できます。
+Turn が失敗・中断した場合は終了コード 1 になります。
+`delete` は Control Plane が削除を受理した時点で終了します。Sandbox と Drive の削除は非同期です。
 
 ### 自動検証を実行する
 

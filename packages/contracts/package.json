@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     "./public-api": "./src/public-api.ts",
+    "./sse": "./src/sse.ts",
     "./errors": "./src/errors.ts",
     "./id-schemas": "./src/id-schemas.ts",
     ".": {

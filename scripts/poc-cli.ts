@@ -2,11 +2,14 @@ import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { stripVTControlCharacters } from 'node:util';
 import { ProblemCodeSchema } from '../packages/contracts/src/errors.js';
 import {
   CreateSessionRequestSchema,
   RuntimeSchema,
+  SendMessageRequestSchema,
   SessionSchema,
+  TurnSchema,
   type CreateSessionRequest,
 } from '../packages/contracts/src/public-api.js';
 import { createDb, type DbHandle } from '../packages/db/src/client.js';
@@ -14,6 +17,7 @@ import { loadEnvFiles } from '../apps/control-plane/src/dev-server.js';
 import { sandboxNameForSession } from '../apps/control-plane/src/services/runtime-service.js';
 import { SESSION_ID_PATTERN } from '../packages/contracts/src/id-schemas.js';
 import { runManageApiKeyCli } from './manage-api-key.js';
+import { followTurn } from './poc-turn-stream.js';
 
 /**
  * PoC operations CLI: wraps the repetitive manual steps from
@@ -24,6 +28,8 @@ import { runManageApiKeyCli } from './manage-api-key.js';
  *   health
  *   preflight
  *   start [--session <ses_...>] ...
+ *   send --session <ses_...> --text <message>
+ *   delete --session <ses_...>
  *   key <create|rotate|revoke|list> ...
  *   db <check|sessions|turns|runtimes|operations|outbox|events|keys> ...
  *   shell --session <ses_...> [--project <project>] [--scope <team>]
@@ -45,6 +51,9 @@ Commands:
   start [--session <ses_...>]        Create a PoC Session or start an existing one; wait for Runtime
     [--title <title>] [--repository-url <url>] [--repository-ref <ref>]
     [--wait-ms <n>]                  Startup timeout in milliseconds (default 180000)
+  send --session <ses_...> --text <message>
+    [--wait-ms <n>]                  Send a message and stream the assistant response (default 180000 ms)
+  delete --session <ses_...>        Request asynchronous Session deletion through the public API
   key <subcommand> [...]             API key operations (delegates to scripts/manage-api-key.ts)
                                      create --owner <id> --name <name> [--expires-at <iso>]
                                      rotate --key-id <id> [--expires-at <iso>] [--no-revoke-old]
@@ -69,7 +78,7 @@ Commands:
 
 Global options:
   --json                             Machine-readable output
-  --allow-remote                     Permit health/preflight/start/cleanup calls against a non-loopback URL
+  --allow-remote                     Permit calls against a non-loopback Control Plane URL
 
 Environment (values are never printed):
   CONTROL_PLANE_URL, POC_API_KEY, DIRECT_DATABASE_URL / DATABASE_URL, API_KEY_PEPPER,
@@ -92,6 +101,7 @@ const VALUE_FLAGS = new Set([
   '--owner',
   '--limit',
   '--title',
+  '--text',
   '--repository-url',
   '--repository-ref',
   '--state',
@@ -140,15 +150,20 @@ function requiredValue(args: ParsedArgs, name: string): string {
   return value;
 }
 
+function requiredSessionId(args: ParsedArgs): string {
+  const sessionId = requiredValue(args, '--session');
+  if (!SESSION_ID_PATTERN.test(sessionId)) {
+    throw new CliError('--session must be a cloud-opencode session ID (ses_...)');
+  }
+  return sessionId;
+}
+
 function runSandboxShell(
   args: ParsedArgs,
   env: NodeJS.ProcessEnv,
   stderr: (text: string) => void,
 ): Promise<number> {
-  const sessionId = requiredValue(args, '--session');
-  if (!SESSION_ID_PATTERN.test(sessionId)) {
-    throw new CliError('--session must be a cloud-opencode session ID (ses_...)');
-  }
+  const sessionId = requiredSessionId(args);
   const project = args.values['--project']?.trim();
   const scope = args.values['--scope']?.trim();
   const command = [
@@ -671,12 +686,7 @@ async function runDbView(
   });
 }
 
-async function runStart(
-  args: ParsedArgs,
-  env: NodeJS.ProcessEnv,
-  stdout: (text: string) => void,
-  stderr: (text: string) => void,
-): Promise<number> {
+function controlPlaneFetch(args: ParsedArgs, env: NodeJS.ProcessEnv) {
   const apiKey = env.POC_API_KEY?.trim();
   const rawBaseUrl = env.CONTROL_PLANE_URL?.trim();
   if (!apiKey) throw new CliError('POC_API_KEY is required');
@@ -685,10 +695,54 @@ async function runStart(
   if (!isLoopbackUrl(baseUrl) && !args.flags.has('--allow-remote')) {
     throw new CliError('CONTROL_PLANE_URL is non-loopback; pass --allow-remote');
   }
+  return (path: string, init: RequestInit = {}) => {
+    const headers = new Headers(init.headers);
+    headers.set('authorization', `Bearer ${apiKey}`);
+    return fetch(`${baseUrl}${path}`, { ...init, headers, redirect: 'error' });
+  };
+}
+
+function readOperationWaitMs(args: ParsedArgs): number {
   const waitMs = Number(args.values['--wait-ms'] ?? 180_000);
   if (!Number.isInteger(waitMs) || waitMs < 1 || waitMs > 600_000) {
     throw new CliError('--wait-ms must be an integer between 1 and 600000');
   }
+  return waitMs;
+}
+
+function jsonPost(payload: object): RequestInit {
+  return {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+      'idempotency-key': randomUUID(),
+    },
+    body: JSON.stringify(payload),
+  };
+}
+
+async function readApiJson(response: Response, operation: string): Promise<unknown> {
+  const payload: unknown = await response.json().catch(() => undefined);
+  if (!response.ok) {
+    const code = ProblemCodeSchema.safeParse(
+      typeof payload === 'object' && payload !== null && 'code' in payload ? payload.code : null,
+    );
+    throw new Error(
+      `${operation} returned HTTP ${response.status}${code.success ? ` (${code.data})` : ''}`,
+    );
+  }
+  return payload;
+}
+
+async function runStart(
+  args: ParsedArgs,
+  env: NodeJS.ProcessEnv,
+  stdout: (text: string) => void,
+  stderr: (text: string) => void,
+): Promise<number> {
+  const api = controlPlaneFetch(args, env);
+  const waitMs = readOperationWaitMs(args);
 
   const title = args.values['--title']?.trim();
   const repositoryUrl = args.values['--repository-url']?.trim();
@@ -730,30 +784,14 @@ async function runStart(
     const remaining = remainingMs();
     if (remaining === 0) throw new Error(timeoutMessage);
     const method = body === undefined ? 'GET' : 'POST';
-    const response = await fetch(`${baseUrl}${path}`, {
+    const response = await api(path, {
       method,
-      headers: {
-        authorization: `Bearer ${apiKey}`,
-        ...(body === undefined
-          ? {}
-          : { 'content-type': 'application/json', 'idempotency-key': randomUUID() }),
-      },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      redirect: 'error',
+      ...(body === undefined ? {} : jsonPost(body)),
       signal: AbortSignal.timeout(Math.min(15_000, remaining)),
     }).catch(() => {
       throw new Error(remainingMs() === 0 ? timeoutMessage : `${method} ${path} failed to connect`);
     });
-    const payload: unknown = await response.json().catch(() => undefined);
-    if (!response.ok) {
-      const code = ProblemCodeSchema.safeParse(
-        typeof payload === 'object' && payload !== null && 'code' in payload ? payload.code : null,
-      );
-      throw new Error(
-        `${method} ${path} returned HTTP ${response.status}${code.success ? ` (${code.data})` : ''}`,
-      );
-    }
-    return payload;
+    return readApiJson(response, `${method} ${path}`);
   };
   const pause = () =>
     new Promise<void>((resolve) => setTimeout(resolve, Math.min(500, remainingMs())));
@@ -803,6 +841,106 @@ async function runStart(
   } catch (error) {
     const message = error instanceof Error ? error.message : 'unknown error';
     stderr(`${sessionId ? `Session ${sessionId}: ` : ''}${message}\n`);
+    return 1;
+  }
+}
+
+async function runSend(
+  args: ParsedArgs,
+  env: NodeJS.ProcessEnv,
+  stdout: (text: string) => void,
+  stderr: (text: string) => void,
+): Promise<number> {
+  const sessionId = requiredSessionId(args);
+  const text = args.values['--text'];
+  if (!text?.trim()) throw new CliError('--text is required');
+  const message = SendMessageRequestSchema.safeParse({ text });
+  if (!message.success) throw new CliError('--text must be at most 32000 characters');
+  const api = controlPlaneFetch(args, env);
+  const waitMs = readOperationWaitMs(args);
+  const signal = AbortSignal.timeout(waitMs);
+  const sessionPath = `/v1/sessions/${sessionId}`;
+  let turnId: string | null = null;
+  let wroteText = false;
+
+  try {
+    const response = await api(`${sessionPath}/messages`, {
+      ...jsonPost(message.data),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+    });
+    const turn = TurnSchema.safeParse(await readApiJson(response, 'Send message'));
+    if (!turn.success || turn.data.sessionId !== sessionId) {
+      throw new Error('Control Plane returned an invalid Turn');
+    }
+    turnId = turn.data.id;
+    stderr(`Turn accepted: ${turnId}\n`);
+    const eventsPath = `${sessionPath}/turns/${turnId}/events`;
+    const terminal = await followTurn(
+      async (after) => {
+        const events = await api(eventsPath, {
+          headers: {
+            accept: 'text/event-stream',
+            ...(after === null ? {} : { 'Last-Event-ID': String(after) }),
+          },
+          signal,
+        });
+        if (!events.ok) await readApiJson(events, 'Read Turn events');
+        return events;
+      },
+      signal,
+      (fragment) => {
+        if (args.json) return;
+        const printable = [...stripVTControlCharacters(fragment)]
+          .filter((character) => {
+            const code = character.charCodeAt(0);
+            return code === 9 || code === 10 || (code >= 32 && (code < 127 || code > 159));
+          })
+          .join('');
+        stdout(printable);
+        wroteText ||= printable.length > 0;
+      },
+    );
+    emit(args, stdout, { sessionId, turnId, ...terminal }, () => {
+      if (wroteText) stdout('\n');
+    });
+    const reason = terminal.reason === null ? '' : ` (${terminal.reason})`;
+    stderr(`Turn ${turnId}: ${terminal.status}${reason}\n`);
+    return terminal.status === 'completed' ? 0 : 1;
+  } catch (error) {
+    if (wroteText) stdout('\n');
+    const failure = signal.aborted
+      ? `Timed out after ${waitMs} ms while waiting for the Turn`
+      : error instanceof Error
+        ? error.message
+        : 'unknown error';
+    stderr(`${turnId ? `Turn ${turnId}: ` : ''}${failure}\n`);
+    return 1;
+  }
+}
+
+async function runDelete(
+  args: ParsedArgs,
+  env: NodeJS.ProcessEnv,
+  stdout: (text: string) => void,
+  stderr: (text: string) => void,
+): Promise<number> {
+  const sessionId = requiredSessionId(args);
+  const api = controlPlaneFetch(args, env);
+  try {
+    const response = await api(`/v1/sessions/${sessionId}`, {
+      method: 'DELETE',
+      signal: AbortSignal.timeout(15_000),
+    });
+    await readApiJson(response, 'Delete Session');
+    if (response.status !== 202) {
+      throw new Error(`Unexpected deletion response HTTP ${response.status}`);
+    }
+    emit(args, stdout, { sessionId, status: 'accepted' }, () => {
+      stdout(`Session ${sessionId}: deletion accepted\n`);
+    });
+    return 0;
+  } catch (error) {
+    stderr(`Session ${sessionId}: ${error instanceof Error ? error.message : 'unknown error'}\n`);
     return 1;
   }
 }
@@ -1075,6 +1213,10 @@ export async function runPocCli(options: PocCliOptions): Promise<number> {
         return await runPreflight(args, env, stdout);
       case 'start':
         return await runStart(args, env, stdout, stderr);
+      case 'send':
+        return await runSend(args, env, stdout, stderr);
+      case 'delete':
+        return await runDelete(args, env, stdout, stderr);
       case 'db':
         return await runDbView(args, env, stdout);
       case 'shell':
