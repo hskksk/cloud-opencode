@@ -13,15 +13,6 @@ on:
       - 'pnpm-*.yaml'
   push:
     branches: [main]
-    paths:
-      - '.github/workflows/runtime-image.yml'
-      - 'runtime-image/**'
-      - 'apps/runtime-agent/**'
-      - 'packages/contracts/**'
-      - 'packages/opencode-adapter/**'
-      - 'packages/runtime-provider/**'
-      - 'package.json'
-      - 'pnpm-*.yaml'
   workflow_dispatch:
 
 permissions:
@@ -43,6 +34,9 @@ jobs:
 
   publish:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    concurrency:
+      group: runtime-image-publish-main
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -52,12 +46,25 @@ jobs:
       IMAGE_NAME: vcr.vercel.com/${{ vars.VCR_TEAM_SLUG }}/${{ vars.VCR_PROJECT }}/cloud-opencode-runtime
     steps:
       - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
+      - name: Check the current main commit
+        id: main
+        shell: bash
+        run: |
+          main_sha="$(git ls-remote --exit-code origin refs/heads/main | cut -f1)"
+          if [[ "$main_sha" == "$GITHUB_SHA" ]]; then
+            printf 'publish=true\n' >> "$GITHUB_OUTPUT"
+          else
+            echo '::notice::Skipping publish because this commit is no longer the tip of main.'
+          fi
+      - if: steps.main.outputs.publish == 'true'
+        uses: docker/setup-buildx-action@v3
       - name: Log in to Vercel Container Registry
+        if: steps.main.outputs.publish == 'true'
         uses: vercel/vcr-action/login@v1
         with:
           team: ${{ vars.VERCEL_TEAM_ID }}
       - name: Build and publish
+        if: steps.main.outputs.publish == 'true'
         id: image
         uses: docker/build-push-action@v6
         with:
@@ -66,9 +73,14 @@ jobs:
           platforms: linux/amd64
           provenance: false
           sbom: false
-          tags: ${{ env.IMAGE_NAME }}:${{ github.sha }}
+          tags: |
+            ${{ env.IMAGE_NAME }}:${{ github.sha }}
+            ${{ env.IMAGE_NAME }}:latest
           outputs: type=image,push=true,oci-mediatypes=true,compression=zstd,compression-level=3,force-compression=true
-      - name: Report the image reference
+      - name: Report the image references
+        if: steps.main.outputs.publish == 'true'
         env:
           IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
-        run: printf 'SANDBOX_IMAGE=%s@%s\n' "$IMAGE_NAME" "$IMAGE_DIGEST" >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          printf 'SANDBOX_IMAGE=%s:latest\n' "$IMAGE_NAME" >> "$GITHUB_STEP_SUMMARY"
+          printf 'DIGEST_REFERENCE=%s@%s\n' "$IMAGE_NAME" "$IMAGE_DIGEST" >> "$GITHUB_STEP_SUMMARY"
