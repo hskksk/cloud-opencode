@@ -31,3 +31,41 @@ terraform -chdir=infra/terraform/prod validate
 `TF_WORKSPACE` を unset してから `terraform -chdir=infra/terraform/prod init` を実行します。
 接続先が `cloud-opencode-prod` であることを確認してください。state とロックは HCP Terraform で管理し、
 `.terraform.lock.hcl` を Git にコミットします。トークン、Terraform state、保存した plan は Git に含めません。
+
+## Vercel の取り込み
+
+`prod/imports.tf` の import ブロックは plan で既存 ID と差分を確認してから apply します。
+Control Plane の `control_plane_project_id` は Vercel の Project Settings で確認します。
+`control_plane_config` に Production の非秘密値と既存 ID、`control_plane_secrets` に
+秘密変数の名前・既存 ID・バージョンを設定します。`variables.tf` に各区分の許可キーがあります。
+
+同じキーに対して **Production のみ**が対象のエントリを選んでください。複数環境で共有する
+エントリは、既存の各 target と値を保って Vercel 側で分離し、分離後の ID を使います。
+秘密の設定が Vercel で Sensitive として登録されていることを確認します。
+Provider は Sensitive 区分が変わると置換するため、既存の型が異なる場合は、取り込み前に
+Vercel 側で移行を計画します。キー、ID、区分、target を照合する際は値を出力しません。
+
+例（`prod/production.local.tfvars` に非秘密値だけを記録）
+
+```hcl
+vercel_team_id           = "team_example"
+control_plane_project_id = "prj_example"
+
+control_plane_config = {
+  LOG_LEVEL = { value = "info", import_id = "configEnvironmentId" }
+}
+
+control_plane_secrets = {
+  DATABASE_URL = { import_id = "secretEnvironmentId", version = 1 }
+}
+```
+
+`TF_VAR_control_plane_secret_values` に、管理中のすべてのキーを含む JSON オブジェクトを
+secret manager から注入します。既存の秘密値は `write-only:<team_id>/<project_id>/<env_id>`
+形式で取り込みます。初回の version 設定で既存値を再送するため、現行値を用意してから適用します。
+既存エントリの `import_id` は維持します。未設定の任意キーは map から省き、未作成のキーを意図的に
+新設するときだけ `import_id` を省きます。`CONTROL_PLANE_URL` と Vercel system 変数は個別に登録しません。
+
+差分に再作成、意図しないプロジェクト設定変更、Git の再リンク、別環境の target 削除があれば適用せず、
+取り込み対象と既存設定を照合します。適用後は Control Plane を再デプロイし、`/v1/health`、
+Queue consumer、reaper / outbox cron、Realtime の購読を確認します。
