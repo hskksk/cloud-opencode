@@ -3,7 +3,7 @@
 本書は `scripts/verify-poc.ts` と `scripts/poc-cli.ts` を使って、`docs/design/operations.md` §21 の PoC-1〜PoC-4 と §23 の残リスクを再現可能に検証するための手順書です。
 
 - 検証 CLI: `pnpm poc:verify ...`（`scripts/verify-poc.ts`）
-- 運用 CLI: `pnpm poc ...`（`scripts/poc-cli.ts`。health / preflight / key 管理 / DB 調査 / cleanup）
+- 運用 CLI: `pnpm poc ...`（`scripts/poc-cli.ts`。health / preflight / key 管理 / DB 調査 / Sandbox シェル / cleanup）
 - 既定モード: **dry-run / preflight**（ネットワーク接続なし）
 - 実接続: `--execute` を明示した場合のみ。**本番環境では絶対に実行しないでください。**
 - Node.js 24 系（リポジトリの `engines` は `>=24 <25`）
@@ -390,6 +390,24 @@ pnpm poc cleanup --allow-remote --session ses_... --purge-rows
 ```
 
 `--create-test-session` を付けない場合、Session 依存の自動チェックは skip になります。`--keep-resources` を付けると CLI は Session を削除しません（手動 cleanup 対象としてレポートに残ります）。
+
+### 稼働中の Sandbox にシェルで接続する
+
+ローカルで Vercel の [Sandbox CLI](https://vercel.com/docs/sandbox/sdk/cli) を用意し、対象の
+Control Plane プロジェクトにアクセスできるアカウントでログインします。セッション ID は
+PoC レポートの `common.session-access` で確認できます。
+
+```bash
+npm install -g sandbox
+sandbox login
+pnpm poc shell --session ses_... \
+  --project cloud-opencode-control-plane --scope hskksk-6496s-projects
+```
+
+シェルは稼働中の Sandbox の `/vol` から始まります。リポジトリ初期化後の作業ディレクトリは
+`/vol/workspace` です。`exit` で切断でき、接続時に Sandbox のタイムアウトは延長しません。
+停止中なら Control Plane から Runtime を起動し、CLI の自動 cleanup で削除済みなら別の
+検証用セッションを使います。
 
 ## B.4 Vercel デプロイ設定（PoC は Control Plane のみ / Console は任意）
 

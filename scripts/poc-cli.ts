@@ -1,7 +1,10 @@
+import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { createDb, type DbHandle } from '../packages/db/src/client.js';
 import { loadEnvFiles } from '../apps/control-plane/src/dev-server.js';
+import { sandboxNameForSession } from '../apps/control-plane/src/services/runtime-service.js';
+import { SESSION_ID_PATTERN } from '../packages/contracts/src/id-schemas.js';
 import { runManageApiKeyCli } from './manage-api-key.js';
 
 /**
@@ -14,6 +17,7 @@ import { runManageApiKeyCli } from './manage-api-key.js';
  *   preflight
  *   key <create|rotate|revoke|list> ...
  *   db <check|sessions|turns|runtimes|operations|outbox|events|keys> ...
+ *   shell --session <ses_...> [--project <project>] [--scope <team>]
  *   cleanup --session <ses_...> [--revoke-key <keyId>]
  */
 
@@ -43,6 +47,8 @@ Commands:
     outbox [--limit <n>]
     events --turn <trn_...>
     keys --owner <id>
+  shell --session <ses_...>          Open a shell in the running Vercel Sandbox at /vol
+        [--project <project>] [--scope <team>]
   cleanup --session <ses_...>      DELETE a PoC Session via the API and report remaining rows
           [--purge-rows]            Also delete leftover DB rows (FK order) when the API
                                     cannot see the Session (other owner / already gone)
@@ -76,6 +82,8 @@ const VALUE_FLAGS = new Set([
   '--state',
   '--key-id',
   '--wait-ms',
+  '--project',
+  '--scope',
 ]);
 const BOOLEAN_FLAGS = new Set(['--json', '--allow-remote', '--purge-rows', '--help', '-h']);
 
@@ -115,6 +123,42 @@ function requiredValue(args: ParsedArgs, name: string): string {
   const value = args.values[name]?.trim();
   if (!value) throw new CliError(`${name} is required`);
   return value;
+}
+
+function runSandboxShell(
+  args: ParsedArgs,
+  env: NodeJS.ProcessEnv,
+  stderr: (text: string) => void,
+): Promise<number> {
+  const sessionId = requiredValue(args, '--session');
+  if (!SESSION_ID_PATTERN.test(sessionId)) {
+    throw new CliError('--session must be a cloud-opencode session ID (ses_...)');
+  }
+  const project = args.values['--project']?.trim();
+  const scope = args.values['--scope']?.trim();
+  const command = [
+    'connect',
+    '--no-extend-timeout',
+    '--workdir',
+    '/vol',
+    ...(project ? ['--project', project] : []),
+    ...(scope ? ['--scope', scope] : []),
+    sandboxNameForSession(sessionId),
+  ];
+  return new Promise((resolve, reject) => {
+    const child = spawn('sandbox', command, { env, stdio: 'inherit' });
+    child.once('error', (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') {
+        stderr(
+          'Sandbox CLI not found. Install it with npm install -g sandbox and run sandbox login.\n',
+        );
+        resolve(1);
+      } else {
+        reject(error);
+      }
+    });
+    child.once('close', (code, signal) => resolve(code ?? (signal === 'SIGINT' ? 130 : 1)));
+  });
 }
 
 function optionalLimit(args: ParsedArgs, fallback: number, max: number): number {
@@ -851,7 +895,8 @@ export interface PocCliOptions {
 export async function runPocCli(options: PocCliOptions): Promise<number> {
   const stdout = options.stdout ?? ((text: string) => process.stdout.write(text));
   const stderr = options.stderr ?? ((text: string) => process.stderr.write(text));
-  if (options.env === undefined) {
+  // The shell uses the Sandbox CLI login without loading project secrets.
+  if (options.env === undefined && options.argv[0] !== 'shell') {
     loadEnvFiles(process.cwd());
   }
   const env = options.env ?? process.env;
@@ -879,6 +924,8 @@ export async function runPocCli(options: PocCliOptions): Promise<number> {
         return await runPreflight(args, env, stdout);
       case 'db':
         return await runDbView(args, env, stdout);
+      case 'shell':
+        return await runSandboxShell(args, env, stderr);
       case 'cleanup':
         return await runCleanup(args, env, stdout);
       default:
