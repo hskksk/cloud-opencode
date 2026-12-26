@@ -384,6 +384,18 @@ Sandbox と Drive は Control Plane が非同期で回収します。削除依�
 `Owner concurrent Runtime quota exceeded` は同じ owner の同時起動枠（既定は 1）に達したときに
 表示されます。その owner の不要な Runtime を停止し、停止完了後に起動を再試行します。
 
+### Sandbox と Runtime の状態を照合する
+
+```bash
+pnpm poc ensure-state --allow-remote --session ses_...
+```
+
+Vercel 上の Sandbox と DB の Runtime を確認し、Sandbox の停止を確認できた場合は
+同じ Runtime を `stopped` に更新します。Drive と会話は保持されます。
+遷移中は `--wait-ms` の時間まで待ちます（既定 15000 ms）。実行中の Turn や異なる Sandbox が
+ある場合は `blocked`、待ち時間内に遷移が終わらない場合は `pending` を返し、終了コードは 1 です。
+`--json` で結果を取得できます。`stopped` から起動する場合は同じ Session ID で `poc start` を実行します。
+
 ### メッセージを送り、調査後に Session を削除する
 
 ```bash
@@ -400,6 +412,7 @@ pnpm poc delete --allow-remote --session ses_...
 Turn が失敗・中断した場合は終了コード 1 になります。
 `--model provider/model` でその Turn のモデルを指定できます。プロバイダーからエラーの HTTP
 ステータスや再試行までの時間が返された場合は、標準エラーに表示します。
+`Model unavailable (provider.no-route)` は OpenCode がそのモデルの推論先を解決できなかった状態です。
 `delete` は Control Plane が削除を受理した時点で終了します。Sandbox と Drive の削除は非同期です。
 
 ### 自動検証を実行する

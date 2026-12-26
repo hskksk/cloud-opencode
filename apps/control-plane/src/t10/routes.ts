@@ -89,6 +89,14 @@ export function registerT10Routes(
     });
     return jsonResponse(result.runtime, { status: 202 });
   });
+
+  app.post('/v1/sessions/:sessionId/runtime/ensure-state', async (c: Context<AppEnv>) => {
+    const { ownerId } = c.get('auth');
+    const detail = await container.sessions.getDetail(ownerId, c.req.param('sessionId') ?? '');
+    return jsonResponse(await container.runtimeShutdown.ensureState(ownerId, detail), {
+      status: 200,
+    });
+  });
 }
 
 export function createT10RouteExtensions(

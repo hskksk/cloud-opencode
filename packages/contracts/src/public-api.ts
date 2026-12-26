@@ -108,6 +108,19 @@ export const RuntimeSchema = z
   });
 export type Runtime = z.infer<typeof RuntimeSchema>;
 
+export const RuntimeStateCheckSchema = z.strictObject({
+  outcome: z.enum(['aligned', 'reconciled', 'pending', 'blocked']),
+  reason: z
+    .enum(['runtime_changed', 'transition_in_progress', 'active_turn', 'sandbox_mismatch'])
+    .nullable(),
+  runtime: RuntimeSchema,
+  sandbox: z.strictObject({
+    state: z.enum(['missing', 'starting', 'running', 'stopping', 'stopped', 'error']),
+    sessionId: z.string().nullable(),
+  }),
+});
+export type RuntimeStateCheck = z.infer<typeof RuntimeStateCheckSchema>;
+
 export const SessionSchema = z.strictObject({
   id: SessionIdSchema,
   ownerId: z.string(),

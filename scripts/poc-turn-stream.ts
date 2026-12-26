@@ -7,7 +7,7 @@ type OpencodeEvent = Extract<SseEvent, { event: 'opencode.event' }>['data'];
 interface ProviderFailure {
   readonly status: number | null;
   readonly retryAfterMs: number | null;
-  readonly freeLimit: boolean;
+  readonly kind: 'free_limit' | 'no_route' | 'request_failed';
 }
 
 function readProviderFailure(event: OpencodeEvent): ProviderFailure | null {
@@ -22,9 +22,14 @@ function readProviderFailure(event: OpencodeEvent): ProviderFailure | null {
     typeof retryAfterMs === 'number' && Number.isSafeInteger(retryAfterMs) && retryAfterMs > 0
       ? retryAfterMs
       : null;
-  const freeLimit = type === 'provider.free-limit';
-  if (httpStatus === null && retryDelay === null && !freeLimit) return null;
-  return { status: httpStatus, retryAfterMs: retryDelay, freeLimit };
+  const kind =
+    type === 'provider.free-limit'
+      ? 'free_limit'
+      : type === 'provider.no-route'
+        ? 'no_route'
+        : 'request_failed';
+  if (httpStatus === null && retryDelay === null && kind === 'request_failed') return null;
+  return { status: httpStatus, retryAfterMs: retryDelay, kind };
 }
 
 class TurnText {

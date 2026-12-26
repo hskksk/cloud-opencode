@@ -5,6 +5,7 @@ import {
   ProblemSchema,
   PromptAcceptedRequestSchema,
   RuntimeSchema,
+  RuntimeStateCheckSchema,
   SessionSchema,
   TurnSchema,
   type EventBatchRequest,
@@ -788,6 +789,74 @@ describeIntegration('T10 lifecycle / abort / stop / delete / Reaper / fault inje
         where session_id = ${sessionId} and type = 'session.delete'
       `;
       expect(opsAfterAgain[0]?.count).toBe(1);
+    });
+  });
+
+  it('reconciles a Sandbox that stopped outside the Control Plane and preserves its Drive', async () => {
+    await withT10({}, async (ctx) => {
+      const { app, harness } = ctx;
+      const sessionId = await ctx.createReadySession();
+      await ctx.setupRuntime(sessionId);
+      const path = `/v1/sessions/${sessionId}/runtime/ensure-state`;
+      const token = harness.tokens.own_a;
+      const sandbox = harness.providers.state.getSandbox(`co-sbx-${sessionId}`)!;
+      const drive = harness.providers.state.getDrive(`co-vol-${sessionId}`)!;
+
+      expect((await api(app, 'POST', path, { token: harness.tokens.own_b })).status).toBe(404);
+      const running = await api(app, 'POST', path, { token });
+      expect(RuntimeStateCheckSchema.parse(running.body)).toMatchObject({
+        outcome: 'aligned',
+        runtime: { state: 'ready' },
+        sandbox: { state: 'running' },
+      });
+      const sessionIdBefore = sandbox.sessionId;
+      sandbox.sessionId = 'sbx_untracked';
+      expect(
+        RuntimeStateCheckSchema.parse((await api(app, 'POST', path, { token })).body),
+      ).toMatchObject({
+        outcome: 'blocked',
+        reason: 'sandbox_mismatch',
+        runtime: { state: 'ready' },
+      });
+      sandbox.sessionId = sessionIdBefore;
+      sandbox.status = 'stopped';
+      const stopped = await api(app, 'POST', path, { token });
+      expect(stopped.status).toBe(200);
+      expect(RuntimeStateCheckSchema.parse(stopped.body)).toMatchObject({
+        outcome: 'reconciled',
+        runtime: { state: 'stopped', generation: null },
+        sandbox: { state: 'stopped', sessionId: sandbox.sessionId },
+      });
+      expect(
+        RuntimeStateCheckSchema.parse((await api(app, 'POST', path, { token })).body),
+      ).toMatchObject({
+        outcome: 'aligned',
+        runtime: { state: 'stopped' },
+      });
+      const restarted = await ctx.setupRuntime(sessionId);
+      expect(restarted.generation).toBe(2);
+      expect(drive.deleted).toBe(false);
+      expect(drive.createCount).toBe(1);
+      expect(sandbox.stopCount).toBe(0);
+    });
+  });
+
+  it('reports a stopped Sandbox with an active Turn without modifying Runtime state', async () => {
+    await withT10({}, async (ctx) => {
+      const sessionId = await ctx.createReadySession();
+      await ctx.setupRuntime(sessionId);
+      await ctx.acceptMessage(sessionId, 'in flight');
+      ctx.harness.providers.state.getSandbox(`co-sbx-${sessionId}`)!.status = 'stopped';
+      const checked = await api(ctx.app, 'POST', `/v1/sessions/${sessionId}/runtime/ensure-state`, {
+        token: ctx.harness.tokens.own_a,
+      });
+      expect(checked.status).toBe(200);
+      expect(RuntimeStateCheckSchema.parse(checked.body)).toMatchObject({
+        outcome: 'blocked',
+        reason: 'active_turn',
+        runtime: { generation: 1 },
+        sandbox: { state: 'stopped' },
+      });
     });
   });
 

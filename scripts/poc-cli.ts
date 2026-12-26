@@ -9,6 +9,7 @@ import { ProblemCodeSchema, type ProblemCode } from '../packages/contracts/src/e
 import {
   CreateSessionRequestSchema,
   RuntimeSchema,
+  RuntimeStateCheckSchema,
   SendMessageRequestSchema,
   SessionSchema,
   TurnSchema,
@@ -54,6 +55,8 @@ Commands:
     [--title <title>] [--repository-url <url>] [--repository-ref <ref>]
     [--wait-ms <n>]                  Startup timeout in milliseconds (default 180000)
                                     Delete a newly created Session if startup fails
+  ensure-state --session <ses_...>  Compare Sandbox with its Runtime and record a confirmed stop
+    [--wait-ms <n>]                  Time to wait for an ongoing transition (default 15000 ms)
   send --session <ses_...> --text <message>
     [--model <provider/model>]      Model for this Turn
     [--wait-ms <n>]                  Send a message and stream the assistant response (default 180000 ms)
@@ -707,8 +710,8 @@ function controlPlaneFetch(args: ParsedArgs, env: NodeJS.ProcessEnv) {
   };
 }
 
-function readOperationWaitMs(args: ParsedArgs): number {
-  const waitMs = Number(args.values['--wait-ms'] ?? 180_000);
+function readOperationWaitMs(args: ParsedArgs, defaultWaitMs = 180_000): number {
+  const waitMs = Number(args.values['--wait-ms'] ?? defaultWaitMs);
   if (!Number.isInteger(waitMs) || waitMs < 1 || waitMs > 600_000) {
     throw new CliError('--wait-ms must be an integer between 1 and 600000');
   }
@@ -987,8 +990,14 @@ async function runSend(
     const reason = terminal.reason === null ? '' : ` (${terminal.reason})`;
     stderr(`Turn ${turnId}: ${terminal.status}${reason}\n`);
     if (terminal.status === 'failed' && providerFailure) {
-      const { status, freeLimit, retryAfterMs } = providerFailure;
-      const details = [freeLimit ? 'Provider free usage limit reached' : 'Provider request failed'];
+      const { status, kind, retryAfterMs } = providerFailure;
+      const details = [
+        {
+          free_limit: 'Provider free usage limit reached',
+          no_route: 'Model unavailable (provider.no-route)',
+          request_failed: 'Provider request failed',
+        }[kind],
+      ];
       if (status !== null) details.push(`HTTP ${status}`);
       if (retryAfterMs !== null) details.push(`retry after ${Math.ceil(retryAfterMs / 1000)}s`);
       stderr(`${details.join(', ')}\n`);
@@ -1002,6 +1011,50 @@ async function runSend(
         ? error.message
         : 'unknown error';
     stderr(`${turnId ? `Turn ${turnId}: ` : ''}${failure}\n`);
+    return 1;
+  }
+}
+
+async function runEnsureState(
+  args: ParsedArgs,
+  env: NodeJS.ProcessEnv,
+  stdout: (text: string) => void,
+  stderr: (text: string) => void,
+): Promise<number> {
+  const sessionId = requiredSessionId(args);
+  const api = controlPlaneFetch(args, env);
+  const waitMs = readOperationWaitMs(args, 15_000);
+  const signal = AbortSignal.timeout(waitMs);
+  const path = `/v1/sessions/${sessionId}/runtime/ensure-state`;
+  try {
+    let result;
+    do {
+      const response = await api(path, { method: 'POST', signal });
+      const parsed = RuntimeStateCheckSchema.safeParse(
+        await readApiJson(response, 'Ensure Runtime state'),
+      );
+      if (!parsed.success) throw new Error('Control Plane returned an invalid Runtime state check');
+      result = parsed.data;
+      if (result.outcome !== 'pending') break;
+      await delay(1000, undefined, { signal }).catch((error: unknown) => {
+        if (!signal.aborted) throw error;
+      });
+    } while (!signal.aborted);
+    emit(args, stdout, { sessionId, ...result }, () => {
+      const sandbox = result.sandbox.sessionId === null ? '' : ` (${result.sandbox.sessionId})`;
+      const reason = result.reason === null ? '' : ` (${result.reason})`;
+      stdout(
+        `Session ${sessionId}: ${result.outcome}${reason}, Sandbox ${result.sandbox.state}${sandbox}, Runtime ${result.runtime.state}\n`,
+      );
+    });
+    return result.outcome === 'aligned' || result.outcome === 'reconciled' ? 0 : 1;
+  } catch (error) {
+    const reason = signal.aborted
+      ? `Runtime state check timed out after ${waitMs} ms`
+      : error instanceof Error
+        ? error.message
+        : 'unknown error';
+    stderr(`Session ${sessionId}: ${reason}\n`);
     return 1;
   }
 }
@@ -1301,6 +1354,8 @@ export async function runPocCli(options: PocCliOptions): Promise<number> {
         return await runPreflight(args, env, stdout);
       case 'start':
         return await runStart(args, env, stdout, stderr);
+      case 'ensure-state':
+        return await runEnsureState(args, env, stdout, stderr);
       case 'send':
         return await runSend(args, env, stdout, stderr);
       case 'delete':
