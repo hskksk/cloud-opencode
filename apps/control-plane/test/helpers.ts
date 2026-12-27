@@ -23,6 +23,7 @@ export function makeTestConfig(overrides: Partial<ControlPlaneConfig> = {}): Con
     controlPlaneUrl: 'https://control-plane.test',
     queueTopic: 'control-operations',
     sandboxRegion: 'hnd1',
+    sandboxMode: 'legacy',
     sandboxTimeoutMs: 60_000,
     agentPort: 8080,
     opencodeVersion: '2.6.7',
