@@ -14,10 +14,10 @@ import {
 } from '@cloud-opencode/db';
 import { ApiProblemError } from '../errors.js';
 import { SessionService } from './session-service.js';
-import { toSessionDto } from './session-dto.js';
+import type { SessionResponse } from '@cloud-opencode/contracts';
 
 export interface RequestDeleteResult {
-  readonly session: ReturnType<typeof toSessionDto>;
+  readonly session: SessionResponse;
   readonly outbox: OutboxEventRow | null;
   readonly replayed: boolean;
 }
@@ -58,6 +58,7 @@ export class DefaultSessionDeletionService implements SessionDeletionService {
             deletingAt: now,
             historyGeneration: null,
             historyExpiresAt: null,
+            nextProbeAt: now,
             version: sql`${managedSessions.version} + 1`,
             updatedAt: now,
           })
@@ -121,9 +122,9 @@ export class DefaultSessionDeletionService implements SessionDeletionService {
       return { session: updated, outbox, replayed };
     });
 
-    const detail = await this.sessions.getDetail(input.ownerId, input.sessionId);
+    const session = await this.sessions.get(input.ownerId, input.sessionId);
     return {
-      session: toSessionDto(detail),
+      session,
       outbox: outcome.outbox,
       replayed: outcome.replayed,
     };

@@ -79,6 +79,7 @@ export function registerT10Routes(
   });
 
   app.post('/v1/sessions/:sessionId/runtime/stop', async (c: Context<AppEnv>) => {
+    if (container.config.sandboxMode === 'scoped') throw new ApiProblemError('RUNTIME_API_GONE');
     const auth = c.get('auth');
     await readJsonObject(c, { required: false });
     const idempotencyKey = parseIdempotencyKey(c);
@@ -91,6 +92,7 @@ export function registerT10Routes(
   });
 
   app.post('/v1/sessions/:sessionId/runtime/ensure-state', async (c: Context<AppEnv>) => {
+    if (container.config.sandboxMode === 'scoped') throw new ApiProblemError('RUNTIME_API_GONE');
     const { ownerId } = c.get('auth');
     const detail = await container.sessions.getDetail(ownerId, c.req.param('sessionId') ?? '');
     return jsonResponse(await container.runtimeShutdown.ensureState(ownerId, detail), {

@@ -247,12 +247,14 @@ export function createApp(
   });
 
   app.get('/v1/sessions/:sessionId/runtime', async (c) => {
+    if (container.config.sandboxMode === 'scoped') throw new ApiProblemError('RUNTIME_API_GONE');
     const auth = c.get('auth');
     const runtime = await container.runtime.getRuntime(auth.ownerId, c.req.param('sessionId'));
     return jsonResponse(runtime, { status: 200 });
   });
 
   app.post('/v1/sessions/:sessionId/runtime/start', async (c) => {
+    if (container.config.sandboxMode === 'scoped') throw new ApiProblemError('RUNTIME_API_GONE');
     const auth = c.get('auth');
     await readJsonObject(c, { required: false });
     const idempotencyKey = parseIdempotencyKey(c);
