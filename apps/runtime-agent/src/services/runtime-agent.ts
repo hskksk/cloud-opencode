@@ -2151,6 +2151,11 @@ export class RuntimeAgentService {
       this.phase === 'stopped'
     ) {
       // History is empty before OpenCode has been started/ready for this Runtime.
+      if (this.config.scopedTurn)
+        throw new RuntimeAgentError(
+          'RUNTIME_NOT_READY',
+          'Scoped conversation history is unavailable',
+        );
       return empty();
     }
 

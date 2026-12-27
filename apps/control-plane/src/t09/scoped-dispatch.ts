@@ -5,6 +5,7 @@ import {
   appendJournalEventInTransaction,
   claimBootstrap,
   claimCreate,
+  managedSessions,
   requestFinish,
   reserveTurnRuntime,
   runtimes,
@@ -296,6 +297,14 @@ export async function dispatchScopedTurn(
           ),
         )
         .returning({ id: turns.id });
+      if (updated)
+        await tx
+          .update(managedSessions)
+          .set({
+            historyGeneration: null,
+            historyExpiresAt: null,
+          })
+          .where(eq(managedSessions.id, sessionId));
       if (updated)
         await appendJournalEventInTransaction(tx, {
           ...target,

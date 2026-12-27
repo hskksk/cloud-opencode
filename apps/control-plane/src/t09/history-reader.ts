@@ -80,13 +80,17 @@ export class RuntimeAgentConversationHistoryReader implements ConversationHistor
     const base = `${input.agentEndpoint.replace(/\/+$/, '')}${this.pathForSession(input.opencodeSessionId)}`;
     const collected: unknown[] = [];
     let cursor: string | null = null;
+    const seen = new Set<string>();
+    const deadline = Date.now() + (input.timeoutMs ?? this.timeoutMs * 100);
     for (let page = 0; page < 100; page += 1) {
+      if (Date.now() >= deadline) throw new ApiProblemError('HISTORY_UNAVAILABLE');
       const url = new URL(base);
       url.searchParams.set('limit', '200');
       url.searchParams.set('order', 'asc');
       if (cursor !== null) url.searchParams.set('cursor', cursor);
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+      const signal = AbortSignal.timeout(
+        Math.max(1, Math.min(this.timeoutMs, deadline - Date.now())),
+      );
       let response: Response;
       try {
         response = await this.fetchImpl(url.toString(), {
@@ -95,14 +99,12 @@ export class RuntimeAgentConversationHistoryReader implements ConversationHistor
             authorization: `Bearer ${token}`,
             accept: 'application/json',
           },
-          signal: controller.signal,
+          signal,
         });
       } catch {
         throw new ApiProblemError('RUNTIME_START_FAILED', {
           detail: 'Conversation history reader request failed',
         });
-      } finally {
-        clearTimeout(timer);
       }
       if (!response.ok) {
         throw new ApiProblemError('RUNTIME_START_FAILED', {
@@ -126,10 +128,15 @@ export class RuntimeAgentConversationHistoryReader implements ConversationHistor
         });
       }
       collected.push(...historyPage.items);
-      if (historyPage.nextCursor === null) break;
-      if (historyPage.nextCursor === cursor) break;
+      if (historyPage.nextCursor === null) return collected;
+      if (seen.has(historyPage.nextCursor)) {
+        if (input.strict) throw new ApiProblemError('HISTORY_UNAVAILABLE');
+        break;
+      }
+      seen.add(historyPage.nextCursor);
       cursor = historyPage.nextCursor;
     }
+    if (input.strict) throw new ApiProblemError('HISTORY_UNAVAILABLE');
     return collected;
   }
 }

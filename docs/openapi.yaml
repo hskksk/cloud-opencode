@@ -332,11 +332,11 @@ paths:
       operationId: listMessages
       summary: 会話履歴の取得
       description: |
-        履歴は OpenCode V2 のセッションから取得する（本 API は履歴を複製しない）。
+        履歴は OpenCode V2 のセッションから取得する。scoped モードの停止中は最長 24 時間の読み取り用コピーを返す。
         user / assistant メッセージを安定した最小 canonical 形に変換して返す。
         初回の指示より前（`opencodeSessionId` が `null`）は Runtime を起こさず空で返す。
-        それ以外で Runtime が停止中の場合は、同期読み取りのために起動する。
-        この起動に失敗した場合は Turn 受理フローではないため `503 RUNTIME_START_FAILED` を返すことがある。
+        scoped モードは履歴 GET から Runtime を起動せず、完全な履歴が取得できない場合は `503 HISTORY_UNAVAILABLE` を返す。
+        移行中の legacy モードでは停止中の同期読み取りで Runtime を起動し、失敗時は `503 RUNTIME_START_FAILED` を返す。
       parameters:
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Cursor'
@@ -805,7 +805,7 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
     RuntimeStartFailed:
-      description: 同期処理のために Runtime を起動できない（`RUNTIME_START_FAILED`）
+      description: 同期処理のために Runtime を起動できない（`RUNTIME_START_FAILED`）、または完全な履歴を取得できない（`HISTORY_UNAVAILABLE`）
       content:
         application/problem+json:
           schema:
@@ -1479,6 +1479,7 @@ components:
         - VOLUME_EXPIRED
         - RATE_LIMITED
         - RUNTIME_START_FAILED
+        - HISTORY_UNAVAILABLE
         - INTERNAL_ERROR
 
     Problem:

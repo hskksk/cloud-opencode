@@ -4,6 +4,7 @@ import {
   enqueueOperationInTransaction,
   lockSessionForUpdate,
   managedSessions,
+  messageCache,
   operations,
   outboxEvents,
   withAppOwnerScope,
@@ -55,6 +56,8 @@ export class DefaultSessionDeletionService implements SessionDeletionService {
           .update(managedSessions)
           .set({
             deletingAt: now,
+            historyGeneration: null,
+            historyExpiresAt: null,
             version: sql`${managedSessions.version} + 1`,
             updatedAt: now,
           })
@@ -70,6 +73,7 @@ export class DefaultSessionDeletionService implements SessionDeletionService {
         if (!row) {
           throw new ApiProblemError('SESSION_NOT_FOUND');
         }
+        await tx.delete(messageCache).where(eq(messageCache.sessionId, session.id));
         updated = row;
         replayed = false;
       }

@@ -1,9 +1,11 @@
+import { MessageSchema } from '@cloud-opencode/contracts';
 import { eq, sql } from 'drizzle-orm';
 import {
   acquireJournalLocks,
   finalizeScopedTurn,
   managedSessions,
   requestFinish,
+  replaceMessageCache,
   runtimes,
   turns,
   volumes,
@@ -17,6 +19,7 @@ import {
 } from '@cloud-opencode/runtime-provider';
 import type { ControlPlaneConfig } from '../../config.js';
 import { buildScopedRuntimeInput } from '../../services/runtime-bootstrap.js';
+import type { ConversationHistoryReader } from '../../services/history-service.js';
 import type { RealtimeWakeService } from '../../t09/realtime.js';
 import type {
   OperationHandler,
@@ -36,6 +39,7 @@ export class TurnFinishHandler implements OperationHandler {
       runtimes: RuntimeProvider;
       volumes: VolumeProvider;
       realtime: RealtimeWakeService;
+      historyReader?: ConversationHistoryReader;
       fetch?: typeof fetch;
     },
   ) {
@@ -274,6 +278,52 @@ export class TurnFinishHandler implements OperationHandler {
     if (step === 'shutdown') {
       let clean = false;
       if (agentTarget) {
+        const reserveMs = config.sandboxTimeoutMs - (config.turnTimeoutMs ?? 1_500_000);
+        const budgetMs = Math.min(
+          10_000,
+          Math.floor(
+            (Math.min(
+              (turn.deadlineAt?.getTime() ?? snapshot.now.getTime()) + reserveMs,
+              (session.cleanupSince?.getTime() ?? snapshot.now.getTime()) + reserveMs,
+            ) -
+              snapshot.now.getTime()) /
+              4,
+          ),
+        );
+        if (
+          budgetMs > 0 &&
+          this.options.historyReader &&
+          session.opencodeSessionId &&
+          !session.deletingAt &&
+          turn.resultCursor
+        ) {
+          try {
+            const startedAt = new Date();
+            const messages = (
+              await this.options.historyReader.listMessages({
+                ownerId: target.ownerId,
+                sessionId: session.id,
+                opencodeSessionId: session.opencodeSessionId,
+                runtimeId: runtime.id,
+                runtimeGeneration: runtime.generation,
+                agentEndpoint: agentTarget.agentEndpoint,
+                strict: true,
+                timeoutMs: budgetMs,
+              })
+            ).map((item) => MessageSchema.parse(item));
+            await withOperationLease(db, lease, (tx) =>
+              replaceMessageCache(tx, {
+                ...target,
+                runtimeId: runtime.id,
+                generation: runtime.generation,
+                startedAt,
+                messages,
+              }),
+            );
+          } catch {
+            // History capture is independent of Sandbox shutdown.
+          }
+        }
         try {
           await this.agent.prepareShutdown(agentTarget, operation.id);
           const proof = await this.agent.finalizeScopedShutdown(
