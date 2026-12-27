@@ -374,7 +374,17 @@ export class InternalIngestServiceImpl implements InternalIngestService {
           { journalTtlHours: this.config.journalTtlHours },
         );
         let outbox: OutboxEventRow | null = null;
-        if (result.action === 'interrupt') {
+        if (result.turn.executionMode === 'scoped' && result.action === 'interrupt') {
+          const finish = await requestFinish(tx, {
+            ownerId: authenticated.ownerId,
+            sessionId: body.sessionId,
+            turnId,
+            runtimeId: authenticated.id,
+            runtimeGeneration: body.runtimeGeneration,
+            cause: 'abort',
+          });
+          outbox = finish?.finish.outbox ?? null;
+        } else if (result.action === 'interrupt') {
           const existing = await tx
             .select({ id: operations.id })
             .from(operations)
@@ -398,7 +408,7 @@ export class InternalIngestServiceImpl implements InternalIngestService {
             });
             outbox = enqueued.outbox;
           }
-        } else if (result.action === 'drain_only') {
+        } else if (result.action === 'drain_only' && result.turn.executionMode === 'legacy') {
           await beginReconciliationInTransaction(tx, {
             ownerId: authenticated.ownerId,
             turnId,

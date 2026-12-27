@@ -35,6 +35,8 @@ export class TurnReconcileHandler implements OperationHandler {
       return { status: 'failed', error: 'turn_or_session_not_found' };
     }
     const turn = snapshot.turn;
+    if (turn.executionMode === 'scoped')
+      return { status: 'cancelled', error: 'handled_by_scoped_finish' };
     const runtime = snapshot.runtime;
     if (isTerminalTurnStatus(turn.status)) {
       return { status: 'succeeded' };

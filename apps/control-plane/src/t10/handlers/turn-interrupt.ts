@@ -71,6 +71,8 @@ export class TurnInterruptHandler implements OperationHandler {
     }
     const { runtime } = snapshot;
     const turn = snapshot.turn;
+    if (turn.executionMode === 'scoped')
+      return { status: 'cancelled', error: 'handled_by_scoped_finish' };
     if (isTerminalTurnStatus(turn.status)) {
       return { status: 'succeeded' };
     }

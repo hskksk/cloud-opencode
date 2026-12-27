@@ -1,4 +1,12 @@
-import { requestFinish, type Db } from '@cloud-opencode/db';
+import { eq, sql } from 'drizzle-orm';
+import {
+  acquireJournalLocks,
+  lockRuntimeForUpdate,
+  lockSessionForUpdate,
+  managedSessions,
+  requestFinish,
+  type Db,
+} from '@cloud-opencode/db';
 import type { RuntimeProvider, VolumeProvider } from '@cloud-opencode/runtime-provider';
 import { validateScopedTurnLimits, type ControlPlaneConfig } from './config.js';
 import { DbApiKeyService, type ApiKeyService } from './services/api-keys.js';
@@ -29,6 +37,8 @@ import { RuntimeShutdownService } from './t10/runtime-shutdown.js';
 import { TurnLifecycleService } from './t10/turn-lifecycle.js';
 import { SessionDeleteHandler } from './t10/handlers/session-delete.js';
 import { RuntimeStopHandler } from './t10/handlers/runtime-stop.js';
+import { SandboxCleanupHandler } from './t10/handlers/sandbox-cleanup.js';
+import { TurnFinishHandler } from './t10/handlers/turn-finish.js';
 import { TurnInterruptHandler } from './t10/handlers/turn-interrupt.js';
 import { TurnReconcileHandler } from './t10/handlers/turn-reconcile.js';
 import type { OperationHandler } from './workers/handlers/types.js';
@@ -172,6 +182,17 @@ export function createControlPlane(options: CreateControlPlaneOptions): ControlP
       realtime,
       logger,
     }),
+    new SandboxCleanupHandler({
+      config: options.config,
+      runtimes: options.providers.runtimes,
+      volumes: options.providers.volumes,
+    }),
+    new TurnFinishHandler({
+      config: options.config,
+      runtimes: options.providers.runtimes,
+      volumes: options.providers.volumes,
+      realtime,
+    }),
     new TurnInterruptHandler({
       config: options.config,
       turnLifecycle,
@@ -224,6 +245,50 @@ export function createControlPlane(options: CreateControlPlaneOptions): ControlP
     retryDelayMs: options.config.workerRetryDelayMs,
     reaperRunner: reaper,
     async onExhausted(tx, operation) {
+      if (operation.type === 'sandbox.cleanup' && operation.sessionId) {
+        const session = await lockSessionForUpdate(tx, operation.ownerId, operation.sessionId);
+        const runtime =
+          session.currentRuntimeId &&
+          (await lockRuntimeForUpdate(tx, operation.ownerId, session.currentRuntimeId));
+        if (
+          runtime &&
+          runtime.generation === operation.runtimeGeneration &&
+          session.activeTurnId === null
+        ) {
+          await tx
+            .update(managedSessions)
+            .set({
+              cleanupStep: 'blocked',
+              cleanupError: 'scoped_orphan_unconfirmed',
+              version: sql`version + 1`,
+              updatedAt: sql`clock_timestamp()`,
+            })
+            .where(eq(managedSessions.id, operation.sessionId));
+        }
+        return;
+      }
+      if (operation.type === 'turn.finish' && operation.sessionId && operation.turnId) {
+        const locks = await acquireJournalLocks(tx, {
+          ownerId: operation.ownerId,
+          sessionId: operation.sessionId,
+          turnId: operation.turnId,
+        });
+        if (
+          locks.turn.executionMode === 'scoped' &&
+          locks.session.activeTurnId === operation.turnId
+        ) {
+          await tx
+            .update(managedSessions)
+            .set({
+              cleanupStep: 'blocked',
+              cleanupError: 'scoped_finish_unconfirmed',
+              version: sql`version + 1`,
+              updatedAt: sql`clock_timestamp()`,
+            })
+            .where(eq(managedSessions.id, operation.sessionId));
+        }
+        return;
+      }
       if (
         options.config.sandboxMode === 'scoped' &&
         operation.type === 'turn.dispatch' &&

@@ -202,6 +202,7 @@ export const turns = controlSchema.table(
     resultCursor: jsonb('result_cursor').$type<DurableCursor>(),
     recoveryReceipt: jsonb('recovery_receipt').$type<ScopedRecoverySuccess>(),
     interruptRequestedAt: timestamptz('interrupt_requested_at'),
+    promptNotSentAt: timestamptz('prompt_not_sent_at'),
     flushConfirmedAt: timestamptz('flush_confirmed_at'),
     stopRequestedAt: timestamptz('stop_requested_at'),
     stopAckAt: timestamptz('stop_ack_at'),
