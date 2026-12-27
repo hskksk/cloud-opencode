@@ -4,6 +4,7 @@ import { OpenCodeV2Adapter } from '@cloud-opencode/opencode-adapter';
 import { loadRuntimeAgentConfigFromEnv, type RuntimeAgentConfig } from './config.js';
 import { ControlPlaneHttpClient } from './cp/client.js';
 import { NodeDriveStore } from './drive.js';
+import { opencodeDatabasePath } from './opencode/database.js';
 import { OpenCodeProcessManager } from './opencode/process.js';
 import { createDrivePaths, type DrivePaths } from './paths.js';
 import { createInternalApp } from './routes/internal.js';
@@ -21,7 +22,7 @@ export function buildOpencodeServeEnv(
     XDG_CONFIG_HOME: `${paths.driveRoot}/home/.config`,
     XDG_STATE_HOME: `${paths.driveRoot}/home/.local/state`,
     XDG_CACHE_HOME: `${paths.driveRoot}/home/.cache`,
-    OPENCODE_DB: `${paths.driveRoot}/home/.local/share/opencode/opencode.db`,
+    OPENCODE_DB: opencodeDatabasePath(paths.driveRoot),
     ...(baseEnv.LANG === undefined ? {} : { LANG: baseEnv.LANG }),
     ...(baseEnv.TMPDIR === undefined ? {} : { TMPDIR: baseEnv.TMPDIR }),
     // Non-secret placeholder that enables paid providers; the Sandbox egress
@@ -85,10 +86,9 @@ export async function runRuntimeAgentMain(env: NodeJS.ProcessEnv = process.env):
     if (closing) return;
     closing = true;
     closeAgentServer = null;
-    const timer = setTimeout(() => {
-      server.close(() => process.exit(0));
-    }, 50);
-    timer.unref?.();
+    // Stop accepting connections after the handler returns. Node drains the
+    // in-flight finalize response before invoking the close callback.
+    setImmediate(() => server.close(() => process.exit(0)));
   };
   closeAgentServer = shutdownProcess;
 

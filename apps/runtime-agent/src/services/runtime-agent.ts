@@ -15,6 +15,7 @@ import {
   type OpencodeEventEnvelope,
   type PromptAcceptedAction,
   type PromptAcceptedResponse,
+  type ScopedFinalizeResponse,
 } from '@cloud-opencode/contracts';
 import {
   OpenCodeAdapterError,
@@ -39,6 +40,7 @@ import type { RuntimeAgentConfig } from '../config.js';
 import type { AgentCursor, AgentTerminalCursor } from '../cursor.js';
 import type { DriveStore } from '../drive.js';
 import { RuntimeAgentError, isRuntimeAgentError } from '../errors.js';
+import { opencodeDatabasePath, verifyOpencodeDatabase } from '../opencode/database.js';
 import {
   NodeGitCommandRunner,
   ensureWorkspaceFromMeta,
@@ -308,7 +310,7 @@ export class RuntimeAgentService {
   private readyRetryCount = 0;
   private idleNotified = false;
   private lastHeartbeatAt: Date | null = null;
-  private finalizePromise: Promise<void> | null = null;
+  private finalizePromise: Promise<ScopedFinalizeResponse | { ok: true }> | null = null;
 
   constructor(config: RuntimeAgentConfig, deps: RuntimeAgentDeps) {
     this.config = config;
@@ -466,6 +468,23 @@ export class RuntimeAgentService {
         'OPENCODE_SESSION_MISMATCH',
         'meta.json OpenCode session ID differs from session state',
       );
+    }
+
+    const scopedTurn = this.config.scopedTurn;
+    if (scopedTurn?.dbDirty) {
+      try {
+        await verifyOpencodeDatabase(
+          opencodeDatabasePath(this.paths.driveRoot),
+          scopedTurn.expectedCursor === null &&
+            !scopedTurn.recoveryTarget &&
+            this.meta.opencodeSessionId === null &&
+            this.sessionState.opencodeSessionId === null,
+        );
+      } catch (error) {
+        throw new RuntimeAgentError('SESSION_RECOVERY_REQUIRED', 'OpenCode database check failed', {
+          cause: error,
+        });
+      }
     }
 
     this.deps.opencodeProcess.setUnexpectedExitListener((info) => {
@@ -737,7 +756,7 @@ export class RuntimeAgentService {
     return this.getStatus();
   }
 
-  async finalizeShutdown(): Promise<void> {
+  async finalizeShutdown(): Promise<ScopedFinalizeResponse | { ok: true }> {
     if (this.finalizePromise !== null) {
       return this.finalizePromise;
     }
@@ -752,6 +771,17 @@ export class RuntimeAgentService {
         clearTimeout(this.readyRetryTimer);
         this.readyRetryTimer = null;
       }
+      const scoped = this.config.scopedTurn;
+      const scopedContext = scoped ? this.contexts.get(scoped.turnId) : undefined;
+      const senderUnsettled = Boolean(
+        scopedContext &&
+        (scopedContext.senderRunning ||
+          scopedContext.promptInFlight ||
+          scopedContext.terminalSyncPromise ||
+          scopedContext.quarantineDrainPromise ||
+          scopedContext.awaitingAcceptedPromise),
+      );
+      const bootstrapped = this.bootstrapped;
       for (const ctx of this.contexts.values()) {
         this.clearSenderTimer(ctx);
         ctx.senderAbort.abort();
@@ -764,7 +794,15 @@ export class RuntimeAgentService {
       if (this.subscription !== null) {
         await this.subscription.stop();
       }
-      await this.deps.opencodeProcess.stop();
+      const stopped = await this.deps.opencodeProcess.stop();
+      const proof = scoped
+        ? await this.buildScopedFinalizeProof(
+            scoped.turnId,
+            scopedContext,
+            bootstrapped && !senderUnsettled,
+            stopped,
+          )
+        : { ok: true as const };
       this.opencodeReady = false;
       this.phase = 'stopped';
       if (!this.bootstrapped) {
@@ -772,8 +810,60 @@ export class RuntimeAgentService {
         this.resolveBootstrapGate();
       }
       await this.deps.onFinalize?.();
+      return proof;
     })();
     return this.finalizePromise;
+  }
+
+  private async buildScopedFinalizeProof(
+    turnId: ScopedFinalizeResponse['turnId'],
+    ctx: TurnContext | undefined,
+    senderSettled: boolean,
+    stopped: { processExited: boolean; forced: boolean },
+  ): Promise<ScopedFinalizeResponse> {
+    const lastAgentSeq = ctx ? lastAgentSeqOf(ctx.spool) : -1;
+    let dbChecked = false;
+    if (stopped.processExited) {
+      try {
+        await verifyOpencodeDatabase(
+          opencodeDatabasePath(this.paths.driveRoot),
+          !ctx?.state.sendStarted && this.meta?.opencodeSessionId === null,
+        );
+        dbChecked = true;
+      } catch {
+        // A failed database check cannot produce affirmative flush evidence.
+      }
+    }
+    let spoolSynced = false;
+    if (senderSettled && (ctx?.ackAgentSeq ?? -1) === lastAgentSeq) {
+      try {
+        await this.deps.store.sync(this.paths.eventsPath(turnId), lastAgentSeq === -1);
+        await this.deps.store.sync(this.paths.ackPath(turnId), lastAgentSeq === -1);
+        await this.deps.store.sync(this.paths.turnStatePath(turnId), ctx === undefined);
+        await this.deps.store.sync(this.paths.turnDir(turnId), ctx === undefined);
+        for (const path of [
+          this.paths.metaPath,
+          this.paths.sessionStatePath,
+          this.paths.ackDir,
+          this.paths.turnsDir,
+          this.paths.runtimeAgentDir,
+        ]) {
+          await this.deps.store.sync(path);
+        }
+        spoolSynced = true;
+      } catch {
+        // A failed file or directory sync makes the proof incomplete.
+      }
+    }
+    return {
+      ok: stopped.processExited && !stopped.forced && dbChecked && spoolSynced,
+      turnId,
+      runtimeGeneration: this.config.runtimeGeneration,
+      ...stopped,
+      dbChecked,
+      spoolSynced,
+      lastAgentSeq,
+    };
   }
 
   // ---------------------------------------------------------------------------

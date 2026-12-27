@@ -160,9 +160,10 @@ describe('OpenCode serve process manager', () => {
       killTimeoutMs: 10,
     });
     manager.start();
-    await manager.stop();
-    expect(spawner.child.signals).toContain('SIGTERM');
-    expect(spawner.child.signals).toContain('SIGKILL');
+    const [first, second] = await Promise.all([manager.stop(), manager.stop()]);
+    expect(first).toEqual({ processExited: true, forced: true });
+    expect(second).toEqual(first);
+    expect(spawner.child.signals).toEqual(['SIGTERM', 'SIGKILL']);
     expect(manager.isRunning()).toBe(false);
   });
 
