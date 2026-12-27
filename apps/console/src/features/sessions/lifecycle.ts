@@ -3,7 +3,7 @@
 import { useRef, useState } from 'react';
 import type {
   Runtime,
-  Session,
+  SessionResponse as Session,
   Turn,
   UpdateSessionRequest,
 } from '@cloud-opencode/contracts/public-api';

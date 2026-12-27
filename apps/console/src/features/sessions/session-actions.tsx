@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import type { Session } from '@cloud-opencode/contracts/public-api';
+import type { SessionResponse as Session } from '@cloud-opencode/contracts/public-api';
 import { errorText } from '../api';
 import { Field, Modal } from './dialog';
 import { updateInput } from './forms';
@@ -22,13 +22,15 @@ export function SessionActions({
   const [validation, setValidation] = useState<unknown>();
   const deleting = session.phase === 'deleting';
   const pending = Boolean(lifecycle.pending);
+  const runtime = 'runtime' in session ? session.runtime : null;
   const canStart =
     !active &&
     !deleting &&
     session.phase !== 'provisioning' &&
-    (session.runtime.state === 'stopped' || session.runtime.state === 'error');
-  const canStop =
-    !active && !deleting && ['ready', 'starting', 'error'].includes(session.runtime.state);
+    (runtime?.state === 'stopped' || runtime?.state === 'error');
+  const canStop = Boolean(
+    runtime && !active && !deleting && ['ready', 'starting', 'error'].includes(runtime.state),
+  );
 
   function close() {
     setDialog(undefined);
@@ -56,30 +58,32 @@ export function SessionActions({
 
   return (
     <>
-      <section>
-        <h3>実行環境の操作</h3>
-        <div className="action-row">
-          <button
-            className="button"
-            disabled={!canStart || pending}
-            onClick={() => void lifecycle.runtime('start')}
-          >
-            起動
-          </button>
-          <button
-            className="button"
-            disabled={!canStop || pending}
-            onClick={() => void lifecycle.runtime('stop')}
-          >
-            停止
-          </button>
-        </div>
-        <p className="small">
-          {active
-            ? '停止するには Turn を終了してください。'
-            : '停止しても Drive と会話は保持されます。'}
-        </p>
-      </section>
+      {runtime && (
+        <section>
+          <h3>実行環境の操作</h3>
+          <div className="action-row">
+            <button
+              className="button"
+              disabled={!canStart || pending}
+              onClick={() => void lifecycle.runtime('start')}
+            >
+              起動
+            </button>
+            <button
+              className="button"
+              disabled={!canStop || pending}
+              onClick={() => void lifecycle.runtime('stop')}
+            >
+              停止
+            </button>
+          </div>
+          <p className="small">
+            {active
+              ? '停止するには Turn を終了してください。'
+              : '停止しても Drive と会話は保持されます。'}
+          </p>
+        </section>
+      )}
       <section>
         <h3>セッションの操作</h3>
         <div className="action-row">
