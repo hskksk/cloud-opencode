@@ -409,7 +409,7 @@ async function main(): Promise<number> {
       });
       opencodeProcess = {
         start: () => undefined,
-        stop: async () => undefined,
+        stop: async () => ({ processExited: true, forced: false }),
         isRunning: () => true,
         getPid: () => undefined,
         setUnexpectedExitListener: () => undefined,

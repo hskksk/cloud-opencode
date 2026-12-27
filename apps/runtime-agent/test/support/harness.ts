@@ -49,11 +49,12 @@ export class FakeOpencodeProcess implements OpenCodeProcessController {
     this.order.push('opencode.start');
   }
 
-  async stop(): Promise<void> {
+  async stop() {
     this.running = false;
     this.stoppedCount += 1;
     this.onStop?.();
     this.order.push('opencode.stop');
+    return { processExited: true, forced: false };
   }
 
   isRunning(): boolean {

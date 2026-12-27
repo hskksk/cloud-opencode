@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import {
+  ScopedFinalizeResponseSchema,
+  type ScopedFinalizeResponse,
+} from '@cloud-opencode/contracts';
 import type { RuntimeRow } from '@cloud-opencode/db';
 import { deriveRuntimeToken, type ControlPlaneConfig } from '../config.js';
 
@@ -199,6 +203,25 @@ export class RuntimeAgentHttpClient {
       throw this.errorFromResponse(response, text);
     }
     return this.parseObject(text, response.status);
+  }
+
+  async finalizeScopedShutdown(
+    runtime: RuntimeRow,
+    expectedTurnId: string,
+    lastAgentSeq: number,
+    operationId?: string | null,
+  ): Promise<ScopedFinalizeResponse> {
+    const body = await this.finalizeShutdown(runtime, operationId);
+    const proof = ScopedFinalizeResponseSchema.safeParse(body);
+    if (
+      !proof.success ||
+      proof.data.turnId !== expectedTurnId ||
+      proof.data.runtimeGeneration !== runtime.generation ||
+      proof.data.lastAgentSeq !== lastAgentSeq
+    ) {
+      throw new AgentHttpError('INVALID_FINALIZE_PROOF', 502, false);
+    }
+    return proof.data;
   }
 
   async status(runtime: RuntimeRow): Promise<Record<string, unknown>> {

@@ -46,6 +46,19 @@ export const TurnTimeoutRequestSchema = z.strictObject({
 
 export type TurnTimeoutRequest = z.infer<typeof TurnTimeoutRequestSchema>;
 
+export const ScopedFinalizeResponseSchema = z.strictObject({
+  ok: z.boolean(),
+  turnId: TurnIdSchema,
+  runtimeGeneration: RuntimeGenerationSchema,
+  processExited: z.boolean(),
+  forced: z.boolean(),
+  dbChecked: z.boolean(),
+  spoolSynced: z.boolean(),
+  lastAgentSeq: z.number().int().min(-1),
+});
+
+export type ScopedFinalizeResponse = z.infer<typeof ScopedFinalizeResponseSchema>;
+
 export const AgentSeqSchema = z.number().int().min(0);
 export type AgentSeq = z.infer<typeof AgentSeqSchema>;
 
