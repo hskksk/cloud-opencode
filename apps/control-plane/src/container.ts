@@ -165,6 +165,7 @@ export function createControlPlane(options: CreateControlPlaneOptions): ControlP
       runtimes: options.providers.runtimes,
     }),
     new TurnDispatchHandler({
+      volumes: options.providers.volumes,
       db: options.db,
       config: options.config,
       runtimes: options.providers.runtimes,

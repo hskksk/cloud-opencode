@@ -506,6 +506,10 @@ class FakeSandboxHandle implements BackendSandboxHandle {
               throw this.state.agentStartFailure;
             }
             this.record.agentRunning = true;
+            if (options.bootstrap.scopedTurn) {
+              this.record.opencodeReady =
+                this.state.readiness.agentReady && this.state.readiness.opencodeReady;
+            }
             this.record.agentStarts.push({
               generation: options.ref.generation,
               runtimeId: options.ref.runtimeId,

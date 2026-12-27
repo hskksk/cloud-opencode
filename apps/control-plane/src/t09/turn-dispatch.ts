@@ -14,7 +14,11 @@ import {
   type Db,
 } from '@cloud-opencode/db';
 import { transitionRuntime } from '@cloud-opencode/domain';
-import { isProviderError, type RuntimeProvider } from '@cloud-opencode/runtime-provider';
+import {
+  isProviderError,
+  type RuntimeProvider,
+  type VolumeProvider,
+} from '@cloud-opencode/runtime-provider';
 import type { ControlPlaneConfig } from '../config.js';
 import { deriveRuntimeToken } from '../config.js';
 import { assertOwnerRuntimeQuotaInTransaction } from '../services/quota.js';
@@ -27,12 +31,14 @@ import type {
   OperationHandlerOutcome,
 } from '../workers/handlers/types.js';
 import type { RealtimeWakeService } from './realtime.js';
+import { dispatchScopedTurn } from './scoped-dispatch.js';
 import { NoopRealtimeWakeService } from './realtime.js';
 
 export interface TurnDispatchHandlerOptions {
   readonly db: Db;
   readonly config: ControlPlaneConfig;
   readonly runtimes: RuntimeProvider;
+  readonly volumes?: VolumeProvider;
   readonly realtime?: RealtimeWakeService;
   readonly logger?: Logger;
   readonly fetch?: typeof globalThis.fetch;
@@ -83,6 +89,7 @@ export class TurnDispatchHandler implements OperationHandler {
   private readonly db: Db;
   private readonly config: ControlPlaneConfig;
   private readonly runtimes: RuntimeProvider;
+  private readonly volumeProvider?: VolumeProvider;
   private readonly realtime: RealtimeWakeService;
   private readonly logger: Logger;
   private readonly fetchImpl: typeof globalThis.fetch;
@@ -93,6 +100,7 @@ export class TurnDispatchHandler implements OperationHandler {
     this.db = options.db;
     this.config = options.config;
     this.runtimes = options.runtimes;
+    this.volumeProvider = options.volumes;
     this.realtime = options.realtime ?? new NoopRealtimeWakeService();
     this.logger = options.logger ?? {};
     this.fetchImpl = options.fetch ?? globalThis.fetch;
@@ -252,6 +260,22 @@ export class TurnDispatchHandler implements OperationHandler {
     const { session, turn, volume } = snapshot;
     if (!session || !turn) {
       return { status: 'failed', error: 'turn_or_session_not_found' };
+    }
+    if (turn.executionMode === 'scoped') {
+      if (!this.volumeProvider)
+        return { status: 'needs_attention', error: 'volume_provider_missing' };
+      return dispatchScopedTurn(
+        context,
+        {
+          config: this.config,
+          runtimes: this.runtimes,
+          volumes: this.volumeProvider,
+          fetch: this.fetchImpl,
+          commandTimeoutMs: this.commandTimeoutMs,
+        },
+        sessionId,
+        turnId,
+      );
     }
     if (isTerminal(turn.status)) {
       return { status: 'cancelled', error: 'turn_terminal' };

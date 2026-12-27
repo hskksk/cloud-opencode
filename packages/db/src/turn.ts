@@ -779,7 +779,7 @@ export async function markPromptAcceptedInTransaction(
     updatedSession = sessionRows[0];
   }
 
-  if (runtime.state === 'ready') {
+  if (turn.executionMode === 'legacy' && runtime.state === 'ready') {
     const runtimeTransition = transitionRuntime(runtime.state as RuntimeState, {
       type: 'prompt_accepted',
     });

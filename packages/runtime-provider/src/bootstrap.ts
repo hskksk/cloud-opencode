@@ -418,6 +418,8 @@ export async function runRuntimeBootstrap(
     });
   }
 
+  if (options.bootstrap.scopedTurn) return outcome;
+
   try {
     await io.waitForReady({
       endpoint,
