@@ -103,6 +103,7 @@ Idempotency-Key と同じ入力の再取得は新規送信判定より先に行�
 | 同上 | `cleanup_step text` = NULL / `drain` / `shutdown` / `stop` / `verify` / `blocked`、`cleanup_since`、`cleanup_error text` | CP の次の作業。blocked は自動継続できない理由コードを必須にする。対象は current、active は任意 |
 | 同上 | `db_dirty boolean NOT NULL DEFAULT false`、`recover_turn_id text` | SQLite 要検査と旧 Turn の照合要求を区別。後者ありなら dirty 必須。`(recover_turn_id,id) → turns(id,session_id)` を RESTRICT |
 | 同上 | `next_probe_at` | Reaper が次に確認する CP 時刻。到来順の部分 index `(next_probe_at,id) WHERE next_probe_at IS NOT NULL` |
+| `volumes` | `provision_operation_id text`、`provision_requested_at`、`provision_result text` = NULL / `created` / `not_created` | Drive 作成の送信権と結果。要求時刻あり・結果 NULL は未確定。Turn 作成前から存在し、lease や削除状態とは独立 |
 | `turns` | `execution_mode text NOT NULL DEFAULT 'legacy'` = `legacy` / `scoped`、`deadline_at`、`create_requested_at`、`bootstrap_requested_at` | 旧データと区別。scoped は期限必須。後二者は外部要求の送信権を一度だけ消費した証跡 |
 | 同上 | `finish_cause text`、`result_status text`、`result_reason text`、`result_cursor jsonb`、`interrupt_requested_at`、`flush_confirmed_at`、`stop_requested_at`、`stop_ack_at` | 終了契機、候補、外部処理の証跡。公開 status / failure_reason / ended_at は確定まで書き換えない（中断時の aborting を除く） |
 | `runtimes` | 既存 id、owner、session、generation、provider、sandbox_name、sandbox_session_id、opencode_version、作成・終了時刻 | 対応履歴。名前と session ID は一度固定したら差し替えない。終了時刻は監査専用 |
@@ -183,7 +184,7 @@ metadata の確認でコマンドを実行しない。停止時に `currentSessi
 | stopping / snapshotting、片側だけ切断、`VOLUME_IN_USE`、429、5xx、取得 timeout | 作成・解放せず再確認。create 前の競合は同じ予約で待機 |
 | 別世代の既知の所有個体が生存 | 新規起動を保留。対象世代に限定した回収へ。別の active Turn の個体を止めない |
 | 所有タグ・ID 不一致、未知の接続先 | 接続・停止・削除を禁止して blocked。正しい対応が判明するまで通知を継続 |
-| Drive が 404 | 通常は Volume error。再作成しない。明示 DELETE の不在確認時だけ削除成功 |
+| Drive が 404 | 通常は Volume error。再作成しない。作成結果が未確定なら §6 に従い DELETE 中でも待機 |
 
 create 送信後の通信断や lease 切れは特別扱いする。作成済みの可能性があるので、
 同じ名前と tags で照会するだけにする。**単発の 404 で送信権を戻さない**。
@@ -207,6 +208,28 @@ DB の CAS 単独で外部 API の exactly-once は保証できない。
   aborting にして以降の起動と prompt を抑止し、送信の可能性があれば interrupt を実行する。
   DELETE、期限到来、遅延 callback にも同じ規則を使う。
 
+### agent 内で中断と送信開始の順序を決める
+
+CP が `POST /internal/turns` を送った後も、agent は Session とモデルを準備している。
+この間に V2 interrupt が「実行なし」を返しても、待機中の `startTurn` は残る。
+そこで agent は bootstrap で指定された Turn と世代ごとに `cancelRequested` と `sendStarted` を
+一度だけ false から true にできるようにする。予約前に届いた中断も同じ対象に記録し、予約時に初期化し直さない。
+
+1. `interruptTurn`（abort / DELETE）、`prepareShutdown`、期限 timer、送信開始は
+   同じ `turnStartMutex` を通す。認証と対象確認後、まず中断要求または `prepareRequested` を記録する。
+   実行前なら待機をキャンセルする。通常の `ctx.mutex` も必要な場合はこの順に取り、逆順に入らない。
+2. `prepareOpenCodeSessionAndCursor` と `waitForModelCatalog` はロック外で待つ。
+   準備完了だけで `prompting` に進めず、準備の遅延結果で中断記録を消さない。
+   送信意図を Drive に保存した後、排他区間内で対象、未送信、
+   中断なし、prepare なし、phase が running、現在時刻が期限前であることを再確認する。
+   全て満たせば `sendStarted=true` と `promptInFlight=true` を設定し、**途中に await を挟まず**
+   `adapter.prompt` を呼ぶ。Promise はオブジェクトに包んで mutex から返し、応答はロック外で待つ。
+3. 中断が先なら待機の成功・例外のどちらでも送信しない。対象と未送信を Drive に記録してから
+   `promptSent:false` を中断応答に含める。CP はこれを未送信の証拠として finish へ進め、
+   abort / DELETE は aborted、期限なら turn_timeout とする。prepare 単独では終了理由を変更しない。
+   送信開始が先なら interrupt と inbox cancel、受理照合へ進む。中断の記録失敗や応答喪失の場合も
+   未送信と断定せず照合する。既に送信した可能性がある prompt を再実行しない。
+
 ## 4. 終了処理と journal
 
 ### 操作の分担
@@ -216,7 +239,7 @@ DB の CAS 単独で外部 API の exactly-once は保証できない。
 
 | operation / 対象 | 登録する契機 | 終了条件と後続 |
 | --- | --- | --- |
-| `volume.provision` / Session | Session 作成 | Drive ready。削除と競合したら作成結果を回収へ引き渡す |
+| `volume.provision` / Session | Session 作成 | Drive ready。削除と競合したら §6 の作成記録を残し、session.delete に照合を引き渡す |
 | `turn.dispatch` / Turn | 受理 | 受理確認、照合への引き渡し、または終了要求 |
 | `turn.interrupt` / Turn | abort、DELETE、timeout | V2 interrupt と必要な inbox cancel。応答だけで中断確定せず、照合か finish へ |
 | `turn.reconcile` / Turn | 受理不明、欠落、稼働確認、期限 | 証拠を照合し、実行継続または終了要求。旧 Turn の再実行は禁止 |
@@ -345,7 +368,7 @@ stop の意図だけ残り応答も根拠もない場合は `failed(runtime_cras
 | 保存状態 | 新規受理 | prompt の条件 |
 | --- | --- | --- |
 | clean、未完了照合なし | 可 | 通常の ID・readiness 確認 |
-| dirty、`recover_turn_id` なし | 可 | DB 検査と既存 Session の確認。例は flush ACK の消失だけで cursor 確認済みの場合 |
+| dirty、`recover_turn_id` なし | 可 | DB 検査、既存 Session と V2 log の確定位置の照合、回収 commit。flush ACK 消失だけの場合も必須 |
 | dirty、`recover_turn_id` あり | 条件付きで可 | 対象が同一 Session の終了済み Turn で、未完了照合がその 1 行の pending のみ。以下の回収 commit 必須 |
 | `recovery_required`、複数未解決または照合 error | 不可 | 管理者が復旧と証拠を確認するか DELETE |
 
@@ -365,23 +388,40 @@ stop の意図だけ残り応答も根拠もない場合は `failed(runtime_cras
    lock 競合、容量不足、破損時は自動上書き禁止。退避版を別パスで検査し、
    管理者が同一 Session と確定 cursor までの連続性を確認できた場合だけ、単独 mount 下で
    ファイル一式を復元する。確認できなければ Error のまま保持する。
-4. DB を閉じてから serve を起動する。`recoverFromDrive` が旧 active を通常 sender に復元する経路を分ける。
+4. DB を閉じてから serve を起動する。**全ての dirty Session** で次の照合を行う。
+   CP は bootstrap 時点の `managed_sessions.opencode_durable_cursor` を `expectedCursor` として渡す。
+   agent は既存 Session の ID と場所を確認し、V2 log を `follow:false` で同期する。
+   `readDurableLog` の `items` から実際の `log.synced` を取り、明示された `aggregateID / seq` を
+   `observedCursor` とする。引数の `after` で補完された cursor や session.json は到達の証拠にしない。
+   同じ OpenCode Session に属し、確定位置がある場合は同一 aggregate で
+   `observedCursor.seq >= expectedCursor.seq` を必須とする。欠落・不一致・読取り失敗は回収失敗。
+   確定位置が NULL なら比較の下限はない。未作成が明確な初回も同じ ID で Session を作成後に log を確認する。
+
+   `recover_turn_id` がある場合だけ、さらに `recoverFromDrive` で旧 active を通常 sender から隔離する。
    CP から渡した旧 Turn の ID と generation、user message ID、start cursor、CP の最終 ACK を
    `turns/<id>/state.json`、`events.ndjson`、`ack/<id>.json`（すべて `/vol/.runtime-agent` 配下）と照合する。
    途中の欠番、別 Session、識別不能な末尾、進行中の旧 execution があれば prompt を保留する。
    V2 log を `after=startCursor` で読み、messages / inbox と照合し、残る旧 execution は interrupt して再照合する。
    volatile delta は再構成できたとみなさない。
 5. 新設 `POST /internal/v1/runtimes/{runtimeId}/recovery-complete` は現世代の token、
-   `sessionId, runtimeGeneration, turnId, recoverTurnId, oldGeneration, reconciledAgentSeq, endCursor` を検証する。
-   旧 Turn がないとき後半 4 項目は NULL。復旧失敗は同じパスの
+   `sessionId, runtimeGeneration, turnId, expectedCursor, observedCursor` と
+   `recoverTurnId, oldGeneration, reconciledAgentSeq, endCursor` を検証する。
+   旧 Turn がないときは後半 4 項目を NULL にする。この場合も `observedCursor` は必須。
+   旧 Turn を中断・再照合した場合は最後の同期結果を報告する。復旧失敗は同じパスの
    `{sessionId,runtimeGeneration,turnId,recoverTurnId,errorCode}` 分岐に送り、errorCode は
    `db_corrupt / session_mismatch / cursor_unconfirmed` に限定する。Session → 関係 Runtime の ID 順 → 関係 Turn の ID 順で lock。
-   旧対象、現 active、aggregateID、cursor 非後退、旧実行終了の証拠を確認し、旧 reconciliation を
-   complete、新 Turn の start cursor と Session の durable cursor を同時に更新して dirty と旧 ID を解除。
-   結果再送は同じ世代・対象・確定値に限り成功。旧 journal に追記せず旧 token でも ingest しない。
+   現 active、旧対象、DB の確定値と `expectedCursor` の一致を確認し、手順 4 の到達判定を CP でも行う。
+   旧対象なしなら確定値をそのまま新 Turn の start cursor に使う。観測が先でも自動的に進めない。
+   旧対象ありなら旧実行の終了と同じ aggregate 上の `確定位置 ≤ endCursor ≤ 観測位置` を確認し、
+   reconciliation を complete にして Session と新 Turn に endCursor を設定する。
+   どちらも成功時だけ同一 transaction で dirty と旧 ID を解除する。
+   commit 済みの再送は更新前の CAS と分け、同じ世代・対象・確定値に限り保存済みの結果を返す。
+   旧 journal に追記せず旧 token でも ingest しない。
 6. CP commit の確認後にだけ agent は session.json を同期して新 prompt を許す。
    CP commit 後に応答を失ったら CP の値を再読する。証拠不足や DB 破損なら旧 cursor を維持して
-   `recovery_required`、新 Turn を startup 失敗として必ず finish する。再起動ループにしない。
+   dirty を残し `recovery_required` にする。新 Turn は prompt を送らず startup 失敗として finish する。
+   この新 Turn の flush 成功で旧 dirty を解除しない。例えば旧対象なしで CP が 47、復旧した DB が
+   42 なら、SQLite が正常でも `cursor_unconfirmed` とする。
 
 **例**　旧 A は agentSeq 7 まで CP 保存済み、Drive に 8 と 9、cursor は 42 のまま外部停止。
 A は `turn.failed` で閉じる。B の起動中に 8、9 と旧実行の終了を確認し、同じ aggregate の
@@ -428,9 +468,10 @@ stopBy = min(deadline_at + reserve, ライブ expiresAt)
 
 | 呼出し | scoped での追加項目と応答 |
 | --- | --- |
-| bootstrap → agent | 既存 env に `RUNTIME_TURN_ID`、`TURN_DEADLINE_AT`（UTC の RFC 3339）、`DB_DIRTY`（0/1）を追加。旧 Turn があれば `RECOVERY_TARGET_JSON` に旧 ID、世代、user message ID、start cursor、最終 ACK だけを渡す。serve の env へ転送しない |
+| bootstrap → agent | 既存 env に `RUNTIME_TURN_ID`、`TURN_DEADLINE_AT`（UTC の RFC 3339）、`DB_DIRTY`（0/1）を追加。dirty 時は旧対象の有無を問わず `EXPECTED_CURSOR_JSON`（確定 cursor または JSON null）を渡す。旧 Turn があれば `RECOVERY_TARGET_JSON` に旧 ID、世代、user message ID、start cursor、最終 ACK だけを渡す。serve の env へ転送しない |
 | CP → `GET /internal/status` | 予約した `turnId`、`runtimeGeneration`、`opencodeReady`、`recoveryRequired` を検査する。回収前に ready を返さない |
 | CP → `POST /internal/turns` | 既存 command に `deadlineAt` を追加し bootstrap 時との早い方を採用。終了時刻を延ばす要求は無視する |
+| CP → `POST /internal/turns/{turnId}/interrupt` | 未送信の確定時だけ応答に `{turnId, runtimeGeneration, promptSent:false}` を追加。欠落時は受理照合を続ける |
 | agent → timeout | path の runtimeId / turnId と body の `sessionId / runtimeGeneration` を検証。重複を含め commit 後 200 `{ok:true}`。早すぎる通知は 409、agent は期限を再照合 |
 | agent → recovery-complete | §5 の成功・失敗を判別。200 で `{ok:true, action: "continue" または "drain_only", confirmedCursor}`。失敗または削除中は必ず drain_only |
 
@@ -475,6 +516,28 @@ agent の timer を待たず interrupt を送る。CP への callback は長い 
 `(type,payload.session.id)`、expiring はさらに `expiresAt` で重複排除する。
 旧世代・未知は変更なしで 2xx。有効な通知は重複記録と reconcile の outbox を同一 transaction で登録して
 30 秒以内に 2xx。逆順、欠落、起動失敗でイベントなしでも Provider の再取得だけで判断する。
+
+### Drive 作成と DELETE の競合
+
+[VolumeProvisionHandler](../../apps/control-plane/src/workers/handlers/volume-provision.ts) が
+`volumes.create` を呼ぶ時点で Turn はまだない。作成の証跡を Volume 行に持ち、
+`volume.provision` と `session.delete` で次の判定を共有する。
+
+1. 有効な lease の下で Session → Volume の順にロック。削除開始前かつ未要求のときだけ
+   `provider_ref` に決定済みの Drive 名を固定し、region・容量とともに `provision_operation_id`、
+   `provision_requested_at`、結果 NULL を一括 commit する。CAS に勝った呼出しだけがロック外で
+   create を一度送る。DELETE が先なら送信権を渡さない。
+2. 要求済みで結果 NULL なら、再配達時は create を送らず、固定名で `VolumeProvider.describe` する。
+   lease 失効、queued への復帰、キャンセル、試行上限、時間経過、**404 の反復でも未確定のまま**。
+   DELETE 中は delete worker が同じ照合を継続する。旧 worker の遅延応答では DB を更新しない。
+3. 現在の lease と保存した要求 ID、Session、Volume、未確定条件を再検査して結果を一度だけ確定する。
+   固定名・region・指定容量の一致を作成成功応答または Drive のライブ取得で確認できたら
+   `created`。`not_created` は当該要求が未作成で確定し、遅れて実行されない証拠があるときだけ
+   （送信前の確定失敗、Provider の明示的拒否または要求記録による確認）。通信断や一般的な例外だけでは不可。
+   判別できないまま試行上限に達した場合は `needs_attention` とし、Reaper が再照合と通知を続ける。
+4. `created` で削除中なら ready に戻さず、unmount 確認、Drive delete、削除後の再取得で 404 を
+   確認してから deleted にする。未要求または `not_created` でも固定名の不在を確認する。
+   未確定なら deleted と tombstone GC の両方を禁止する。旧形式の行は M2 で照合してから切り替える。
 
 ### DELETE
 
@@ -528,8 +591,22 @@ OpenCode DB が正であり、journal の delta をつなぎ直して履歴と�
   期限切れ、旧 Session の初回、クラッシュでコピー欠落時は 503。既存の履歴は Drive に残り、
   次の通常 Turn で再取得できる。GET から起動や自動送信をしない。
 - Console は履歴取得失敗と送信可否を分け、空会話と誤表示しない。Turn 一覧と SSE 再接続を使えるようにする。
-  送信は stopped のみ、中断は starting / busy、削除は deleting を除き可能。停止処理中はその旨を表示。
+  新規送信は下表に従う。中断は starting / busy、削除は deleting を除き可能。停止処理中はその旨を表示。
   start / stop ボタン、relay 許可ルート、mock も更新する。
 - `pnpm poc start` は Session 作成または確認と Volume 準備待ちまで。`send` だけが実行を開始する。
   `ensure-state` は GET Session と active Turn による読み取り専用の確認に変更し、表示は CP の phase に限る。
   `db check / runtimes`、削除スクリプト、ローカル E2E の直書き SQL も監査履歴に合わせる。
+
+### Console 先行配布中の新規送信
+
+S18a で定義した二つの strict schema で、取得した Session ごとに形式を判別する。
+履歴 GET、Turn 終了、切り戻しの後は Session を再取得して判定し直す。
+共通条件は active Turn なし、送信処理中・削除中・復旧待ちでないこと。同じキーの冪等な再送は別に扱う。
+
+| 検証できた Session 形式 | 新規送信を許す phase |
+| --- | --- |
+| 旧 CP（`runtime` 必須） | `stopped` または `idle`。履歴 GET で ready になった直後と前 Turn 終了直後も送信可能 |
+| scoped CP（`runtime` なし） | `stopped` のみ。`idle` を受理しない |
+| どちらにも合わない | 送信を保留し再取得。形式不一致を表示する |
+
+M3 で旧形式の利用がなくなってから旧 schema と `idle` の許可を一緒に外す。
