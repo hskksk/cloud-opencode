@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { OpencodeEventEnvelope } from '@cloud-opencode/contracts';
-import { deriveEventId } from '@cloud-opencode/contracts';
+import { deriveEventId, ScopedRecoveryRequestSchema } from '@cloud-opencode/contracts';
 import {
   DbError,
   JournalWriter,
@@ -224,7 +224,12 @@ describeIntegration(
       };
       const recover = (body = request) =>
         withAppOwnerScope(db, ownerId, (tx) =>
-          completeScopedRecovery(tx, ownerId, reserved.runtime.id, body),
+          completeScopedRecovery(
+            tx,
+            ownerId,
+            reserved.runtime.id,
+            ScopedRecoveryRequestSchema.parse(body),
+          ),
         );
       await expectDbError(
         recover({ ...request, observedCursor: { ...cursor, seq: 42 } }),
