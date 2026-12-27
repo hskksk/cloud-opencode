@@ -141,6 +141,20 @@ export const SessionSchema = z.strictObject({
 });
 export type Session = z.infer<typeof SessionSchema>;
 
+export const ScopedSessionPhaseSchema = SessionPhaseSchema.exclude(['idle']);
+export const ScopedSessionSchema = SessionSchema.omit({ runtime: true }).extend({
+  phase: ScopedSessionPhaseSchema,
+});
+export const SessionResponseSchema = z.union([SessionSchema, ScopedSessionSchema]);
+export type SessionResponse = z.infer<typeof SessionResponseSchema>;
+
+export function canSendSessionTurn(session: SessionResponse): boolean {
+  return (
+    session.activeTurnId === null &&
+    (session.phase === 'stopped' || ('runtime' in session && session.phase === 'idle'))
+  );
+}
+
 export const CreateSessionRequestSchema = z.strictObject({
   title: z.string().max(200).optional(),
   agent: z.string().min(1).optional(),
@@ -169,6 +183,11 @@ export const SessionListSchema = z.strictObject({
   nextCursor: z.string().nullable(),
 });
 export type SessionList = z.infer<typeof SessionListSchema>;
+
+export const SessionListResponseSchema = SessionListSchema.extend({
+  items: z.array(SessionResponseSchema),
+});
+export type SessionListResponse = z.infer<typeof SessionListResponseSchema>;
 
 export const SendMessageRequestSchema = z.strictObject({
   text: z.string().min(1).max(32000),

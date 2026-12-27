@@ -136,7 +136,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SessionList'
+                $ref: '#/components/schemas/SessionListResponse'
         '400':
           $ref: '#/components/responses/InvalidRequest'
         '401':
@@ -173,7 +173,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Session'
+                $ref: '#/components/schemas/SessionResponse'
         '400':
           $ref: '#/components/responses/InvalidRequest'
         '401':
@@ -200,7 +200,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Session'
+                $ref: '#/components/schemas/SessionResponse'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -229,7 +229,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Session'
+                $ref: '#/components/schemas/SessionResponse'
         '400':
           $ref: '#/components/responses/InvalidRequest'
         '401':
@@ -256,7 +256,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Session'
+                $ref: '#/components/schemas/SessionResponse'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -960,6 +960,88 @@ components:
           type: [string, 'null']
           format: date-time
 
+    ScopedSession:
+      type: object
+      required:
+        - id
+        - ownerId
+        - title
+        - phase
+        - opencodeSessionId
+        - activeTurnId
+        - agent
+        - model
+        - source
+        - network
+        - volume
+        - metadata
+        - createdAt
+        - updatedAt
+        - lastActivityAt
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/SessionId'
+        ownerId:
+          type: string
+          description: API キーから解決した所有者。リクエストでは指定しない
+        title:
+          type: [string, 'null']
+        phase:
+          type: string
+          enum: [provisioning, stopped, starting, busy, stopping, deleting, error]
+        opencodeSessionId:
+          type: [string, 'null']
+          description: 初回 Turn で紐付く OpenCode V2 セッション ID。一度紐付いたら変わらない
+        activeTurnId:
+          anyOf:
+            - $ref: '#/components/schemas/TurnId'
+            - type: 'null'
+          description: pending / running / aborting の Turn。終端 Turn は含まない
+        agent:
+          type: [string, 'null']
+          description: 使用する OpenCode のエージェント名。null はサービス既定値
+        model:
+          type: [string, 'null']
+          description: 使用するモデル（`provider/model` 形式）。null はサービス既定値
+        source:
+          anyOf:
+            - $ref: '#/components/schemas/GitSource'
+            - type: 'null'
+          description: 初回 clone 元。未指定なら null
+        network:
+          $ref: '#/components/schemas/NetworkPolicy'
+        volume:
+          $ref: '#/components/schemas/Volume'
+        metadata:
+          $ref: '#/components/schemas/Metadata'
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        lastActivityAt:
+          type: [string, 'null']
+          format: date-time
+
+    SessionResponse:
+      oneOf:
+        - $ref: '#/components/schemas/Session'
+        - $ref: '#/components/schemas/ScopedSession'
+
+    SessionListResponse:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SessionResponse'
+        nextCursor:
+          type: [string, 'null']
+
     Volume:
       type: object
       description: |
@@ -1477,6 +1559,7 @@ components:
         - IDEMPOTENCY_CONFLICT
         - JOURNAL_EXPIRED
         - VOLUME_EXPIRED
+        - RUNTIME_API_GONE
         - RATE_LIMITED
         - RUNTIME_START_FAILED
         - HISTORY_UNAVAILABLE
