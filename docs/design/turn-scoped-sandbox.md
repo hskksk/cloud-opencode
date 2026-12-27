@@ -1,6 +1,9 @@
 # Turn-scoped Sandbox 再設計 要件・設計方針（draft）
 
-Status: 検討中（要件・方針の合意用。詳細設計と移行計画は別セッションで作成する）
+Status: 検討中（要件・方針の合意用）
+
+後続の提案は [基本設計・詳細設計](turn-scoped-sandbox-design.md) と
+[実装手順・移行・受け入れ試験](turn-scoped-sandbox-plan.md) を参照する。
 
 本書は、現行の「常駐 Runtime を維持し、Control Plane（CP）が Runtime の状態機械を持つ」設計を、
 「1 Turn = 1 Sandbox session とし、Sandbox の状態管理は Vercel に任せ、CP は Turn と終了処理の
@@ -374,7 +377,7 @@ Hobby で 1 分間隔の Reaper が必要な場合は、Supabase Cron（pg_cron 
   ワークフロー状態に限定し、Sandbox 状態はライブ確認の入力とする。不一致検出は
   `Stopped → Finishing` や `Running → Finishing` などのトリガーとして扱う
 
-## 8. 次セッションで詳細設計する項目
+## 8. 詳細設計の対象
 
 1. **DB schema と移行**
    - `runtimes` の役割変更、`state` 系カラムの廃止、dirty フラグ、generation/fencing の保存
