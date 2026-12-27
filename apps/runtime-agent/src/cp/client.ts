@@ -10,6 +10,7 @@ import {
   type PromptAcceptedRequest,
   type PromptAcceptedResponse,
   type RuntimeReadyRequest,
+  type TurnTimeoutRequest,
 } from '@cloud-opencode/contracts';
 import { isRecord } from '../util/async.js';
 
@@ -21,6 +22,12 @@ export interface ControlPlaneClient {
   ready(
     runtimeId: string,
     body: RuntimeReadyRequest,
+    options?: ControlPlaneRequestOptions,
+  ): Promise<void>;
+  timeout(
+    runtimeId: string,
+    turnId: string,
+    body: TurnTimeoutRequest,
     options?: ControlPlaneRequestOptions,
   ): Promise<void>;
   heartbeat(
@@ -188,6 +195,19 @@ export class ControlPlaneHttpClient implements ControlPlaneClient {
     options?: ControlPlaneRequestOptions,
   ): Promise<void> {
     await this.request(this.runtimeUrl('/ready'), body, options);
+  }
+
+  async timeout(
+    _runtimeId: string,
+    turnId: string,
+    body: TurnTimeoutRequest,
+    options?: ControlPlaneRequestOptions,
+  ): Promise<void> {
+    await this.request(
+      this.runtimeUrl(`/turns/${encodeURIComponent(turnId)}/timeout`),
+      body,
+      options,
+    );
   }
 
   async heartbeat(
