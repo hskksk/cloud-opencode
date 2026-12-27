@@ -6,6 +6,7 @@ import {
   managedSessions,
   requestFinish,
   type Db,
+  type CompleteOperationInput,
 } from '@cloud-opencode/db';
 import type { RuntimeProvider, VolumeProvider } from '@cloud-opencode/runtime-provider';
 import { validateScopedTurnLimits, type ControlPlaneConfig } from './config.js';
@@ -230,10 +231,69 @@ export function createControlPlane(options: CreateControlPlaneOptions): ControlP
         limit: limit ?? options.outboxLimit ?? 20,
       }),
   };
+  const onExhausted: NonNullable<CompleteOperationInput['onExhausted']> = async (tx, operation) => {
+    if (operation.type === 'sandbox.cleanup' && operation.sessionId) {
+      const session = await lockSessionForUpdate(tx, operation.ownerId, operation.sessionId);
+      const runtime =
+        session.currentRuntimeId &&
+        (await lockRuntimeForUpdate(tx, operation.ownerId, session.currentRuntimeId));
+      if (
+        runtime &&
+        runtime.generation === operation.runtimeGeneration &&
+        session.activeTurnId === null
+      ) {
+        await tx
+          .update(managedSessions)
+          .set({
+            cleanupStep: 'blocked',
+            cleanupError: 'scoped_orphan_unconfirmed',
+            version: sql`version + 1`,
+            updatedAt: sql`clock_timestamp()`,
+          })
+          .where(eq(managedSessions.id, operation.sessionId));
+      }
+      return;
+    }
+    if (operation.type === 'turn.finish' && operation.sessionId && operation.turnId) {
+      const locks = await acquireJournalLocks(tx, {
+        ownerId: operation.ownerId,
+        sessionId: operation.sessionId,
+        turnId: operation.turnId,
+      });
+      if (
+        locks.turn.executionMode === 'scoped' &&
+        locks.session.activeTurnId === operation.turnId
+      ) {
+        await tx
+          .update(managedSessions)
+          .set({
+            cleanupStep: 'blocked',
+            cleanupError: 'scoped_finish_unconfirmed',
+            version: sql`version + 1`,
+            updatedAt: sql`clock_timestamp()`,
+          })
+          .where(eq(managedSessions.id, operation.sessionId));
+      }
+      return;
+    }
+    if (
+      options.config.sandboxMode === 'scoped' &&
+      operation.type === 'turn.dispatch' &&
+      operation.turnId !== null
+    ) {
+      await requestFinish(tx, {
+        ownerId: operation.ownerId,
+        turnId: operation.turnId,
+        cause: 'startup',
+        candidate: { status: 'failed', failureReason: 'runtime_start_failed' },
+      });
+    }
+  };
   const reaper = new DefaultReaperService({
     db: options.db,
     config: options.config,
     workerId,
+    onExhausted,
     outboxPublisher,
     runtimes: options.providers.runtimes,
     runtimeShutdown,
@@ -247,64 +307,7 @@ export function createControlPlane(options: CreateControlPlaneOptions): ControlP
     leaseSeconds: options.config.workerLeaseSeconds,
     retryDelayMs: options.config.workerRetryDelayMs,
     reaperRunner: reaper,
-    async onExhausted(tx, operation) {
-      if (operation.type === 'sandbox.cleanup' && operation.sessionId) {
-        const session = await lockSessionForUpdate(tx, operation.ownerId, operation.sessionId);
-        const runtime =
-          session.currentRuntimeId &&
-          (await lockRuntimeForUpdate(tx, operation.ownerId, session.currentRuntimeId));
-        if (
-          runtime &&
-          runtime.generation === operation.runtimeGeneration &&
-          session.activeTurnId === null
-        ) {
-          await tx
-            .update(managedSessions)
-            .set({
-              cleanupStep: 'blocked',
-              cleanupError: 'scoped_orphan_unconfirmed',
-              version: sql`version + 1`,
-              updatedAt: sql`clock_timestamp()`,
-            })
-            .where(eq(managedSessions.id, operation.sessionId));
-        }
-        return;
-      }
-      if (operation.type === 'turn.finish' && operation.sessionId && operation.turnId) {
-        const locks = await acquireJournalLocks(tx, {
-          ownerId: operation.ownerId,
-          sessionId: operation.sessionId,
-          turnId: operation.turnId,
-        });
-        if (
-          locks.turn.executionMode === 'scoped' &&
-          locks.session.activeTurnId === operation.turnId
-        ) {
-          await tx
-            .update(managedSessions)
-            .set({
-              cleanupStep: 'blocked',
-              cleanupError: 'scoped_finish_unconfirmed',
-              version: sql`version + 1`,
-              updatedAt: sql`clock_timestamp()`,
-            })
-            .where(eq(managedSessions.id, operation.sessionId));
-        }
-        return;
-      }
-      if (
-        options.config.sandboxMode === 'scoped' &&
-        operation.type === 'turn.dispatch' &&
-        operation.turnId !== null
-      ) {
-        await requestFinish(tx, {
-          ownerId: operation.ownerId,
-          turnId: operation.turnId,
-          cause: 'startup',
-          candidate: { status: 'failed', failureReason: 'runtime_start_failed' },
-        });
-      }
-    },
+    onExhausted,
     logger,
   });
   return {

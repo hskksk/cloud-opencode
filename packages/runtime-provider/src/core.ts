@@ -70,6 +70,10 @@ export interface BackendSandboxHandle {
 }
 
 export interface RuntimeBackend {
+  listManagedSandboxNames(input: { cursor: string | null; limit: number }): Promise<{
+    names: readonly string[];
+    nextCursor: string | null;
+  }>;
   readonly clock?: RuntimeClock;
   /** Retrieve an existing Sandbox without resuming it. Missing returns null. */
   get(name: string, expectedSessionId?: string): Promise<BackendSandboxHandle | null>;
@@ -273,6 +277,10 @@ export class RuntimeProviderCore implements RuntimeProvider {
     options: RuntimeProviderCoreOptions = {},
   ) {
     this.clock = options.clock ?? backend.clock ?? systemClock;
+  }
+
+  listManagedSandboxNames(input: { cursor: string | null; limit: number }) {
+    return this.backend.listManagedSandboxNames(input);
   }
 
   async ensureRunning(input: EnsureRuntimeInput): Promise<RuntimeHandle> {

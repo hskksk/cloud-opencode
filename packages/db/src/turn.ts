@@ -484,6 +484,7 @@ export async function acceptTurnInTransaction(
   const enqueued = await enqueueOperationInTransaction(tx, {
     ownerId: input.ownerId,
     type: 'turn.dispatch',
+    ...(input.scoped ? { dedupeKey: `turn.dispatch:${turnId}` } : {}),
     sessionId: input.sessionId,
     turnId,
     runtimeGeneration: runtime?.generation ?? null,

@@ -573,6 +573,16 @@ export class FakeSandboxBackend implements RuntimeBackend {
     this.clock = state.clock;
   }
 
+  async listManagedSandboxNames(input: { cursor: string | null; limit: number }) {
+    const available = [...this.state.sandboxes.values()]
+      .filter((sandbox) => sandbox.tags.managedBy === 'cloud-opencode')
+      .map((sandbox) => sandbox.name)
+      .sort()
+      .filter((name) => input.cursor === null || name > input.cursor);
+    const names = available.slice(0, input.limit);
+    return { names, nextCursor: available.length > input.limit ? (names.at(-1) ?? null) : null };
+  }
+
   async get(name: string): Promise<BackendSandboxHandle | null> {
     this.state.recordCall('runtime', 'get', name);
     const record = this.state.sandboxes.get(name);

@@ -12,6 +12,7 @@ import {
   withAppOwnerScope,
   withWorkerScope,
   type Db,
+  type RecoverExpiredLeasesOptions,
   type DbTransaction,
   type OutboxEventRow,
 } from '@cloud-opencode/db';
@@ -23,6 +24,8 @@ import { AgentHttpError } from './runtime-agent-client.js';
 import type { RuntimeShutdownService } from './runtime-shutdown.js';
 import type { TurnLifecycleService } from './turn-lifecycle.js';
 
+import { recoverScopedSessions, scanScopedOrphans } from './scoped-reaper.js';
+
 export interface ReaperOptions {
   readonly db: Db;
   readonly config: ControlPlaneConfig;
@@ -32,6 +35,7 @@ export interface ReaperOptions {
   readonly runtimeShutdown: RuntimeShutdownService;
   readonly turnLifecycle: TurnLifecycleService;
   readonly logger?: Logger;
+  readonly onExhausted?: RecoverExpiredLeasesOptions['onExhausted'];
 }
 
 export interface ReaperRunInput {
@@ -100,6 +104,7 @@ export class DefaultReaperService {
   private readonly workerId: string;
   private readonly outboxPublisher: OutboxPublisher;
   private readonly runtimes: RuntimeProvider;
+  private readonly onExhausted: ReaperOptions['onExhausted'];
   private readonly runtimeShutdown: RuntimeShutdownService;
   private readonly turnLifecycle: TurnLifecycleService;
   private readonly logger: Logger;
@@ -110,6 +115,7 @@ export class DefaultReaperService {
     this.workerId = options.workerId;
     this.outboxPublisher = options.outboxPublisher;
     this.runtimes = options.runtimes;
+    this.onExhausted = options.onExhausted;
     this.runtimeShutdown = options.runtimeShutdown;
     this.turnLifecycle = options.turnLifecycle;
     this.logger = options.logger ?? {};
@@ -149,6 +155,7 @@ export class DefaultReaperService {
         retryDelayMs: this.config.workerRetryDelayMs,
         headroomMs: this.jitterMs,
         error: 'lease_expired',
+        onExhausted: this.onExhausted,
       });
       recoveredLeases = recovered.length;
     } catch (error) {
@@ -195,24 +202,53 @@ export class DefaultReaperService {
     let recoveredTurns = 0;
     let recoveryRequiredTurns = 0;
     let observedAliveRuntimes = 0;
-    try {
-      const turnsResult = await this.recoverStalledTurns(workerId, now, limit);
-      recoveredTurns = turnsResult.recovered;
-      recoveryRequiredTurns = turnsResult.recoveryRequired;
-      observedAliveRuntimes += turnsResult.observedAlive;
-      if (turnsResult.errors.length > 0) errors.push(...turnsResult.errors);
-    } catch (error) {
-      errors.push(`recover_turns:${safeErrorSummary(error)}`);
-    }
-
     let scheduledRuntimeStops = 0;
-    try {
-      const runtimeResult = await this.recoverStalledRuntimes(workerId, now, limit);
-      scheduledRuntimeStops = runtimeResult.scheduled;
-      observedAliveRuntimes += runtimeResult.observedAlive;
-      if (runtimeResult.errors.length > 0) errors.push(...runtimeResult.errors);
-    } catch (error) {
-      errors.push(`recover_runtimes:${safeErrorSummary(error)}`);
+    if (this.config.sandboxMode === 'scoped') {
+      const publish = (outbox: OutboxEventRow) => this.outboxPublisher.publish(outbox);
+      try {
+        const result = await recoverScopedSessions({ db: this.db, workerId, now, limit, publish });
+        recoveredTurns = result.scheduled;
+        recoveryRequiredTurns = result.blocked;
+        this.logger.info?.('scoped_reaper_health', {
+          overdue: result.overdue,
+          blocked: result.blocked,
+          dirty: result.dirty,
+        });
+      } catch (error) {
+        errors.push(`recover_scoped_turns:${safeErrorSummary(error)}`);
+      }
+      try {
+        scheduledRuntimeStops = await scanScopedOrphans({
+          db: this.db,
+          workerId,
+          runtimeProvider: this.runtimes,
+          config: this.config,
+          now,
+          limit,
+          publish,
+        });
+      } catch (error) {
+        errors.push(`recover_scoped_orphans:${safeErrorSummary(error)}`);
+      }
+    } else {
+      try {
+        const turnsResult = await this.recoverStalledTurns(workerId, now, limit);
+        recoveredTurns = turnsResult.recovered;
+        recoveryRequiredTurns = turnsResult.recoveryRequired;
+        observedAliveRuntimes += turnsResult.observedAlive;
+        if (turnsResult.errors.length > 0) errors.push(...turnsResult.errors);
+      } catch (error) {
+        errors.push(`recover_turns:${safeErrorSummary(error)}`);
+      }
+
+      try {
+        const runtimeResult = await this.recoverStalledRuntimes(workerId, now, limit);
+        scheduledRuntimeStops = runtimeResult.scheduled;
+        observedAliveRuntimes += runtimeResult.observedAlive;
+        if (runtimeResult.errors.length > 0) errors.push(...runtimeResult.errors);
+      } catch (error) {
+        errors.push(`recover_runtimes:${safeErrorSummary(error)}`);
+      }
     }
 
     let scheduledDeletes = 0;
@@ -286,6 +322,7 @@ export class DefaultReaperService {
         workerId,
         operationId: row.operationId,
         error: 'stale_queued_message',
+        newDelivery: this.config.sandboxMode === 'scoped',
       });
       if (!reset) continue;
       try {

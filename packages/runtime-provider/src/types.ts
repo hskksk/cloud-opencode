@@ -149,6 +149,10 @@ export interface RuntimeStatus {
 export type RuntimeObservationRef = Pick<RuntimeRef, 'sandboxName' | 'agentPort' | 'ownership'>;
 
 export interface RuntimeProvider {
+  listManagedSandboxNames(input: { cursor: string | null; limit: number }): Promise<{
+    names: readonly string[];
+    nextCursor: string | null;
+  }>;
   ensureRunning(input: EnsureRuntimeInput): Promise<RuntimeHandle>;
   createOnce(input: CreateSandboxInput): Promise<RuntimeStatus>;
   bootstrapExisting(input: BootstrapExistingInput): Promise<RuntimeHandle>;

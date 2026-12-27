@@ -377,6 +377,7 @@ export const outboxEvents = controlSchema.table(
       .notNull()
       .default(emptyJsonbObject()),
     publishedAt: timestamptz('published_at'),
+    deliveryGeneration: integer('delivery_generation').notNull().default(0),
     publishAttempts: integer('publish_attempts').notNull().default(0),
     lastError: text('last_error'),
     createdAt: createdAt(),
@@ -412,11 +413,19 @@ export const messageCache = controlSchema.table(
   ],
 );
 
+export const reaperScan = controlSchema.table('reaper_scan', {
+  id: integer('id').primaryKey(),
+  providerCursor: text('provider_cursor'),
+  updatedAt: updatedAt(),
+  lastSuccessAt: timestamptz('last_success_at'),
+});
+
 export const schema = {
   owners,
   apiKeys,
   managedSessions,
   messageCache,
+  reaperScan,
   volumes,
   runtimes,
   turns,
@@ -432,6 +441,7 @@ export const schemaTables = [
   apiKeys,
   managedSessions,
   messageCache,
+  reaperScan,
   volumes,
   runtimes,
   turns,

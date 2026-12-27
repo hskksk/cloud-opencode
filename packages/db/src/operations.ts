@@ -443,6 +443,7 @@ export interface OutboxDispatchItem {
   topic: string;
   payload: Record<string, unknown>;
   publishAttempts: number;
+  deliveryGeneration: number;
   availableAt: Date;
 }
 
@@ -463,6 +464,7 @@ export async function listDueOutbox(
         oe.topic,
         oe.payload,
         oe.publish_attempts,
+        oe.delivery_generation,
         op.available_at
       from control.outbox_events as oe
       join control.operations as op on op.id = oe.operation_id
@@ -569,6 +571,7 @@ export async function republishStaleOutbox(
     workerId: string;
     operationId: string;
     error?: string;
+    newDelivery?: boolean;
   },
 ): Promise<OutboxEventRow | null> {
   requireOwnerScope(input.ownerId);
@@ -576,6 +579,7 @@ export async function republishStaleOutbox(
     const result = await tx.execute(sql`
       update control.outbox_events as oe
       set published_at = null,
+          delivery_generation = oe.delivery_generation + ${input.newDelivery ? 1 : 0}::integer,
           last_error = coalesce(oe.last_error, ${input.error ?? 'stale_published'})
       where oe.operation_id = ${input.operationId}
         and oe.published_at is not null

@@ -324,6 +324,22 @@ export class VercelSandboxBackend implements RuntimeBackend {
     this.snapshotSdk = options.snapshotSdk ?? defaultSnapshotSdk;
   }
 
+  async listManagedSandboxNames(input: { cursor: string | null; limit: number }) {
+    try {
+      const page = await Sandbox.list({
+        tags: { managedBy: 'cloud-opencode' },
+        limit: input.limit,
+        ...(input.cursor ? { cursor: input.cursor } : {}),
+      });
+      return {
+        names: page.sandboxes.map((sandbox) => sandbox.name),
+        nextCursor: page.pagination.next,
+      };
+    } catch (error) {
+      throw wrapProviderError(error, 'Failed to list managed Sandboxes');
+    }
+  }
+
   async get(name: string, expectedSessionId?: string): Promise<BackendSandboxHandle | null> {
     let sandbox: Sandbox;
     try {

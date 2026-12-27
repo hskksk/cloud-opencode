@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { SessionRepository, TurnRepository } from '@cloud-opencode/db';
 import type { Hono } from 'hono';
 import {
   EventBatchRequestSchema,
@@ -308,6 +309,36 @@ async function sessionOpcodes(
 }
 
 describeIntegration('T10 lifecycle / abort / stop / delete / Reaper / fault injection', () => {
+  it('scoped Reaper schedules one timeout finish under concurrent scans', async () => {
+    const harness = await createHarness({
+      configOverrides: { sandboxMode: 'scoped', sandboxTimeoutMs: 30_000, turnTimeoutMs: 25_000 },
+    });
+    try {
+      const ownerId = 'own_a';
+      const { session, volume } = await new SessionRepository(harness.db).create({ ownerId });
+      await harness.adminSql`update control.volumes set state = 'ready' where id = ${volume.id}`;
+      const { turn } = await new TurnRepository(harness.db).accept({
+        ownerId,
+        sessionId: session.id,
+        text: 'expired',
+        scoped: { deadlineAt: (now) => new Date(now.getTime() - 1_000) },
+      });
+      const summaries = await Promise.all([
+        harness.container.reaper.runOnce(),
+        harness.container.reaper.runOnce(),
+      ]);
+      expect(summaries.flatMap((summary) => summary.errors)).toEqual([]);
+      const finishes = await harness.adminSql`select state from control.operations
+        where turn_id = ${turn.id} and type = 'turn.finish'`;
+      expect(finishes).toHaveLength(1);
+      const [updated] =
+        await harness.adminSql`select result_reason from control.turns where id = ${turn.id}`;
+      expect(updated?.result_reason).toBe('turn_timeout');
+    } finally {
+      await harness.close();
+    }
+  });
+
   it('deduplicates send/send with the same Idempotency-Key into one Turn', async () => {
     await withT10({}, async (ctx) => {
       const sessionId = await ctx.createReadySession();
