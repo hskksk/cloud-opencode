@@ -10,6 +10,42 @@ import {
 export const RuntimeGenerationSchema = z.number().int().min(1);
 export type RuntimeGeneration = z.infer<typeof RuntimeGenerationSchema>;
 
+export const ScopedRecoveryTargetSchema = z.strictObject({
+  turnId: TurnIdSchema,
+  runtimeGeneration: RuntimeGenerationSchema,
+  opencodeUserMessageId: z.string().min(1),
+  startCursor: DurableCursorSchema.nullable(),
+  lastAcknowledgedAgentSeq: z.number().int().min(-1),
+});
+
+export const ScopedTurnBootstrapSchema = z
+  .strictObject({
+    turnId: TurnIdSchema,
+    deadlineAt: Rfc3339Schema,
+    dbDirty: z.boolean(),
+    expectedCursor: DurableCursorSchema.nullable().optional(),
+    recoveryTarget: ScopedRecoveryTargetSchema.optional(),
+  })
+  .refine(
+    (value) =>
+      value.dbDirty
+        ? value.expectedCursor !== undefined
+        : value.expectedCursor === undefined && value.recoveryTarget === undefined,
+    {
+      message:
+        'Dirty scoped bootstraps require an expected cursor and clean bootstraps cannot recover',
+    },
+  );
+
+export type ScopedTurnBootstrap = z.infer<typeof ScopedTurnBootstrapSchema>;
+
+export const TurnTimeoutRequestSchema = z.strictObject({
+  sessionId: SessionIdSchema,
+  runtimeGeneration: RuntimeGenerationSchema,
+});
+
+export type TurnTimeoutRequest = z.infer<typeof TurnTimeoutRequestSchema>;
+
 export const AgentSeqSchema = z.number().int().min(0);
 export type AgentSeq = z.infer<typeof AgentSeqSchema>;
 

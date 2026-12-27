@@ -23,6 +23,8 @@ const InterruptResponseSchema = z
     interrupted: z.boolean().optional(),
     alreadyTerminal: z.boolean().optional(),
     confirmedAborted: z.boolean().optional(),
+    runtimeGeneration: z.number().int().positive().optional(),
+    promptSent: z.literal(false).optional(),
     syntheticTerminal: z.boolean().optional(),
     unconfirmed: z.boolean().optional(),
   })
