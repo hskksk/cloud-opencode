@@ -51,7 +51,7 @@ const USAGE = `Usage: poc <command> [options]
 Commands:
   health                             Check GET /v1/health on CONTROL_PLANE_URL (no API key needed)
   preflight                          Check PoC environment variables, Control Plane health, DB schema
-  start [--session <ses_...>]        Create a PoC Session or start an existing one; wait for Runtime
+  start [--session <ses_...>]        Create or find a PoC Session and wait for provisioning
     [--title <title>] [--repository-url <url>] [--repository-ref <ref>]
     [--wait-ms <n>]                  Startup timeout in milliseconds (default 180000)
                                     Delete a newly created Session if startup fails

@@ -744,3 +744,25 @@ $$);
 ```
 
 202 は Queue への登録を示します。処理の完了は `control.reaper_scan.last_success_at` で確認します。停止時は `cron.unschedule('cloud-opencode-scoped-reaper')` を実行します。鍵更新時はスケジュールを停止し、Vault と Control Plane の値を揃え、認証済み POST が 202 を返してから再開します。旧 Vercel スケジュールを使う間は `CRON_SECRET` を設定します。scoped への切替時は旧スケジュールの停止も確認します。
+
+### scoped 切替の DB リハーサル
+
+旧 writer、Queue consumer、Cron を停止し、各 Drive と旧 Sandbox の停止・接続解除・削除をライブで照合してから実行します。検証環境では使い捨て DB と Drive を使います。既存 [移行手順](design/turn-scoped-sandbox-plan.md) のバックアップと照合一覧を保存します。
+
+同じ `psql` セッションで `BEGIN` し、次の一時表に照合済みデータを読み込みます。削除済み Drive の要求 ID は空欄で構いません。稼働済み Drive は対応する成功済み provision operation を記録します。
+
+```sql
+BEGIN;
+CREATE TEMP TABLE scoped_volume_evidence (
+  volume_id text PRIMARY KEY,
+  session_id text NOT NULL,
+  provider_ref text,
+  region text NOT NULL,
+  provider_state text NOT NULL CHECK (provider_state IN ('released', 'deleted')),
+  provision_operation_id text
+) ON COMMIT DROP;
+```
+
+`\copy scoped_volume_evidence FROM 'verified-volumes.csv' CSV HEADER` で記録を読み込み、`\i scripts/scoped-cutover.sql` を実行します。事前条件が成立すると、確定済み provision 記録と次世代番号を補完し、旧会話を DB 照合対象にします。リハーサルは `ROLLBACK` で終え、同じデータに対して再実行できることを確認します。本番の `COMMIT` は M2 の運用者が実行します。
+
+G1、障害注入、切替後の既定の保持期間を満たすまで、旧 API・worker・RLS の廃止は保留します。本番切替後に未解決の Drive 予約や dirty が残る場合は scoped 対応版に切り戻します。

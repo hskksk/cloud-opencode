@@ -188,3 +188,68 @@ test('authenticates, creates, retries, reconnects, reads, edits, aborts and dele
   expect((await context.request.get('/api/control/sessions')).status()).toBe(401);
   expect(errors).toEqual([]);
 });
+
+test('scoped history failure leaves stopped Sessions ready for a new Turn', async ({
+  page,
+  context,
+}) => {
+  const name = 'authjs.session-token';
+  const value = await encode({
+    secret: fixtureSecret,
+    salt: name,
+    maxAge: 600,
+    token: { githubId: '42', csrf: 'fixture-csrf', authorizedUntil: Date.now() + 600_000 },
+  });
+  await context.addCookies([{ name, value, url: consoleUrl, httpOnly: true, sameSite: 'Lax' }]);
+  const id = 'ses_SCOPEDbrowser';
+  let phase = 'stopping';
+  const session = {
+    id,
+    ownerId: 'own_fixture',
+    title: 'Scoped browser Session',
+    opencodeSessionId: 'ses_opencode',
+    activeTurnId: null,
+    agent: null,
+    model: null,
+    source: null,
+    network: { domains: [] },
+    volume: { id: 'vol_fixture', provider: 'vercel_drive', expiresAt: null, lastPersistedAt: null },
+    metadata: {},
+    createdAt: '2026-12-27T00:00:00Z',
+    updatedAt: '2026-12-27T00:00:00Z',
+    lastActivityAt: null,
+  };
+  await page.route(new RegExp(`/api/control/sessions/${id}(?:/|[?]|$)`), async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/turns')) return route.fulfill({ json: { items: [], nextCursor: null } });
+    if (path.endsWith('/messages'))
+      return route.fulfill({
+        status: 503,
+        json: {
+          type: 'about:blank',
+          title: 'HISTORY_UNAVAILABLE',
+          status: 503,
+          code: 'HISTORY_UNAVAILABLE',
+          requestId: 'req_history',
+        },
+      });
+    return route.fulfill({ json: { ...session, phase } });
+  });
+  await page.goto(`/sessions/${id}`);
+  await expect(page.getByRole('heading', { name: session.title })).toBeVisible();
+  const prompt = page.getByRole('textbox', { name: 'OpenCode への指示' });
+  const send = page.getByRole('button', { name: '送信 ↑', exact: true });
+  await prompt.fill('次の Turn');
+  await expect(send).toBeDisabled();
+  phase = 'stopped';
+  await page.reload();
+  await expect(prompt).toBeVisible();
+  await prompt.fill('次の Turn');
+  await expect(send).toBeEnabled();
+  await expect(page.getByRole('button', { name: '起動して履歴を読む' })).toHaveCount(0);
+  await page.getByRole('button', { name: '会話履歴を取得' }).click();
+  await expect(
+    page.getByRole('alert').filter({ hasText: '会話履歴を取得できません' }),
+  ).toBeVisible();
+  await expect(send).toBeEnabled();
+});
