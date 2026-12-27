@@ -18,6 +18,7 @@ import {
 } from '@cloud-opencode/contracts';
 import {
   JournalWriter,
+  getTurnById,
   SessionRepository,
   TurnRepository,
   reserveTurnRuntime,
@@ -40,6 +41,7 @@ import { createHarness, hasDatabase, makeTestConfig, type TestHarness } from './
 import type { ConversationHistoryReader } from '../src/services/history-service.js';
 import { DefaultHistoryService } from '../src/services/history-service.js';
 import { SessionService } from '../src/services/session-service.js';
+import { TurnFinishHandler } from '../src/t10/handlers/turn-finish.js';
 import { TurnDispatchHandler } from '../src/t09/turn-dispatch.js';
 import { OperationWorker, WorkerRetryError } from '../src/workers/operation-worker.js';
 import { assertOwnerRuntimeQuotaInTransaction } from '../src/services/quota.js';
@@ -379,6 +381,25 @@ describeIntegration('T09 Turn execution / Event Ingest / SSE Relay', () => {
       });
       let prompts = 0;
       const fakeFetch: typeof fetch = async (url) => {
+        if (String(url).endsWith('/interrupt'))
+          return Response.json({
+            ok: true,
+            turnId: accepted.turn.id,
+            runtimeGeneration: 1,
+            promptSent: false,
+          });
+        if (String(url).endsWith('/prepare')) return Response.json({ ok: true });
+        if (String(url).endsWith('/finalize'))
+          return Response.json({
+            ok: true,
+            turnId: accepted.turn.id,
+            runtimeGeneration: 1,
+            processExited: true,
+            forced: false,
+            dbChecked: true,
+            spoolSynced: true,
+            lastAgentSeq: -1,
+          });
         if (String(url).endsWith('/status'))
           return Response.json({
             turnId: accepted.turn.id,
@@ -422,6 +443,47 @@ describeIntegration('T09 Turn execution / Event Ingest / SSE Relay', () => {
           (call) => call.provider === 'runtime' && call.method === 'bootstrap',
         ),
       ).toHaveLength(1);
+      const abort = await new TurnRepository(harness.db).abort({
+        ownerId,
+        sessionId: created.session.id,
+        requestedTurnId: accepted.turn.id,
+      });
+      expect(abort.status).toBe('aborting');
+      const operationId = abort.operations[0]?.operation.id;
+      if (!operationId) throw new Error('Missing finish operation');
+      const finish = new OperationWorker({
+        db: harness.db,
+        workerId: 'scoped-finish-test',
+        retryDelayMs: 0,
+        handlers: [
+          new TurnFinishHandler({
+            config: harness.config,
+            runtimes: harness.providers.runtimes,
+            volumes: volumeProvider,
+            realtime: new FakeRealtimeService(),
+            fetch: fakeFetch,
+          }),
+        ],
+      });
+      harness.providers.state.stopBehavior = 'remain_stopping';
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        await expect(finish.handleMessage({ operationId })).rejects.toBeInstanceOf(
+          WorkerRetryError,
+        );
+      }
+      expect(await getTurnById(harness.db, ownerId, accepted.turn.id)).toMatchObject({
+        status: 'aborting',
+      });
+      expect(harness.providers.state.getDrive('scoped-drive')?.currentSessionId).not.toBeNull();
+      harness.providers.state.stopBehavior = 'stop';
+      await expect(finish.handleMessage({ operationId })).rejects.toBeInstanceOf(WorkerRetryError);
+      await expect(finish.handleMessage({ operationId })).resolves.toMatchObject({
+        outcome: 'succeeded',
+      });
+      expect(await getTurnById(harness.db, ownerId, accepted.turn.id)).toMatchObject({
+        status: 'aborted',
+      });
+      expect(harness.providers.state.getDrive('scoped-drive')?.currentSessionId).toBeNull();
     } finally {
       await harness.close();
     }
