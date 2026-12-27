@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   MessageListSchema,
   ProblemSchema,
-  SessionSchema,
+  SessionResponseSchema,
   type MessageList,
   type Session,
 } from '@cloud-opencode/contracts';
@@ -59,7 +59,7 @@ async function createProvisionedSession(
     body: { title },
   });
   expect(created.status).toBe(201);
-  const sessionId = SessionSchema.parse(created.body).id;
+  const sessionId = SessionResponseSchema.parse(created.body).id;
   await new QueueDrainer(harness).drain();
   return sessionId;
 }

@@ -3,6 +3,7 @@ import {
   ProblemSchema,
   RuntimeSchema,
   SessionSchema,
+  SessionResponseSchema,
   type Runtime,
   type Session,
 } from '@cloud-opencode/contracts';
@@ -84,7 +85,7 @@ describeIntegration('control-plane outbox and operation worker integration', () 
           token,
           body: { title: 'Late Drive' },
         });
-        const session = SessionSchema.parse(created.body);
+        const session = SessionResponseSchema.parse(created.body);
         const [provision] = await harness.adminSql`select id from control.operations
         where session_id = ${session.id} and type = 'volume.provision'`;
         if (typeof provision?.id !== 'string') throw new Error('missing provision operation');

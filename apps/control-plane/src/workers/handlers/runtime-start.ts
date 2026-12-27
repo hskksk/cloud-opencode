@@ -38,6 +38,8 @@ export class RuntimeStartHandler implements OperationHandler {
   }
 
   async execute(context: OperationHandlerContext): Promise<OperationHandlerOutcome> {
+    if (this.config.sandboxMode === 'scoped')
+      return { status: 'cancelled', error: 'runtime_api_gone' };
     const { operation, workerId, db } = context;
     const ownerId = operation.ownerId;
     if (!operation.sessionId || operation.runtimeGeneration === null) {

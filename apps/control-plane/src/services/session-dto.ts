@@ -2,6 +2,8 @@ import {
   MessageSchema,
   RuntimeSchema,
   SessionSchema,
+  ScopedSessionSchema,
+  type SessionResponse,
   TurnSchema,
   type Message,
   type Runtime,
@@ -54,7 +56,12 @@ export function toRuntimeDto(runtime: RuntimeRow | null): Runtime {
   });
 }
 
-export function toSessionDto(detail: SessionDetail): Session {
+export function toSessionDto(detail: SessionDetail): Session;
+export function toSessionDto(
+  detail: SessionDetail,
+  mode: 'legacy' | 'scoped' | undefined,
+): SessionResponse;
+export function toSessionDto(detail: SessionDetail, mode?: 'legacy' | 'scoped'): SessionResponse {
   const { session, volume, runtime } = detail;
   if (!volume) {
     throw new Error(`Session ${session.id} has no volume row`);
@@ -71,7 +78,7 @@ export function toSessionDto(detail: SessionDetail): Session {
           ...(session.repositoryRef !== null ? { ref: session.repositoryRef } : {}),
         }
       : null;
-  return SessionSchema.parse({
+  const common = {
     id: session.id,
     ownerId: session.ownerId,
     title: session.title,
@@ -83,12 +90,14 @@ export function toSessionDto(detail: SessionDetail): Session {
     source,
     network: { domains: session.networkAllowedDomains },
     volume: toVolumeDto(volume),
-    runtime: toRuntimeDto(runtime),
     metadata: session.metadata,
     createdAt: session.createdAt.toISOString(),
     updatedAt: session.updatedAt.toISOString(),
     lastActivityAt: iso(session.lastActivityAt),
-  });
+  };
+  return mode === 'scoped'
+    ? ScopedSessionSchema.parse(common)
+    : SessionSchema.parse({ ...common, runtime: toRuntimeDto(runtime) });
 }
 
 export function toTurnDto(turn: TurnRow): Turn {

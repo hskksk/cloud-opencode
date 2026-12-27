@@ -549,6 +549,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/SessionNotFound'
+        '410':
+          $ref: '#/components/responses/RuntimeApiGone'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -577,6 +579,8 @@ paths:
           $ref: '#/components/responses/SessionNotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '410':
+          $ref: '#/components/responses/RuntimeApiGone'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -609,7 +613,7 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
         '410':
-          $ref: '#/components/responses/VolumeExpired'
+          $ref: '#/components/responses/RuntimeApiGone'
         '422':
           $ref: '#/components/responses/IdempotencyConflict'
         '429':
@@ -645,6 +649,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/IdempotencyConflict'
+        '410':
+          $ref: '#/components/responses/RuntimeApiGone'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -804,6 +810,19 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+    RuntimeApiGone:
+      description: scoped モードでは旧 Runtime API は利用できない（`RUNTIME_API_GONE`）
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: RUNTIME_API_GONE
+            status: 410
+            code: RUNTIME_API_GONE
+            requestId: req_example
+
     RuntimeStartFailed:
       description: 同期処理のために Runtime を起動できない（`RUNTIME_START_FAILED`）、または完全な履歴を取得できない（`HISTORY_UNAVAILABLE`）
       content:

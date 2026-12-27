@@ -8,6 +8,7 @@ import {
   PromptAcceptedResponseSchema,
   RuntimeStartingStepSchema,
   SessionSchema,
+  ScopedSessionSchema,
   TurnListSchema,
   TurnSchema,
   type EventBatchRequest,
@@ -353,6 +354,45 @@ async function getEvents(
 }
 
 describeIntegration('T09 Turn execution / Event Ingest / SSE Relay', () => {
+  it('accepts a scoped message only after Drive provisioning and omits legacy runtime state', async () => {
+    await withT09(
+      {
+        configOverrides: { sandboxMode: 'scoped', sandboxTimeoutMs: 30_000, turnTimeoutMs: 25_000 },
+      },
+      {},
+      async ({ app, harness, drainQueue }) => {
+        const token = harness.tokens.own_a;
+        const created = await api(app, 'POST', '/v1/sessions', {
+          token,
+          body: { title: 'Scoped API' },
+        });
+        expect(created.status).toBe(201);
+        const session = ScopedSessionSchema.parse(created.body);
+        expect(session.phase).toBe('provisioning');
+        const url = `/v1/sessions/${session.id}`;
+        const early = await api(app, 'POST', `${url}/messages`, { token, body: { text: 'one' } });
+        expect(early.status).toBe(409);
+        await drainQueue();
+        const gone = await api(app, 'POST', `${url}/runtime/start`, { token, body: {} });
+        expect(gone.status).toBe(410);
+        expect(ProblemSchema.parse(gone.body).code).toBe('RUNTIME_API_GONE');
+        const first = await api(app, 'POST', `${url}/messages`, {
+          token,
+          body: { text: 'one' },
+          headers: { 'idempotency-key': 'scoped-1' },
+        });
+        expect(first.status).toBe(202);
+        const second = await api(app, 'POST', `${url}/messages`, { token, body: { text: 'two' } });
+        expect(second.status).toBe(409);
+        const current = await api(app, 'GET', url, { token });
+        expect(ScopedSessionSchema.parse(current.body)).toMatchObject({ phase: 'starting' });
+        const [turn] =
+          await harness.adminSql`select execution_mode, runtime_id from control.turns where session_id = ${session.id}`;
+        expect(turn).toEqual({ execution_mode: 'scoped', runtime_id: null });
+      },
+    );
+  });
+
   it('observes ambiguous scoped creation and bootstrap without sending a second prompt', async () => {
     const harness = await createHarness({
       configOverrides: {

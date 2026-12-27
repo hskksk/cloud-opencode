@@ -146,7 +146,7 @@ async function hasIncompleteReconciliation(
   return rows.length > 0;
 }
 
-async function getScopedReconciliation(
+export async function getScopedReconciliation(
   tx: DbTransaction,
   session: ManagedSessionRow,
 ): Promise<'none' | 'recoverable_dirty' | 'blocked'> {
