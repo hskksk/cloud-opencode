@@ -2571,12 +2571,12 @@ export class RuntimeAgentService {
     this.lastActivityAt = this.now();
     this.idleNotified = false;
     await this.updateSessionStateLocked((session) => {
-      if (endCursor !== null) {
+      if (!this.config.scopedTurn && endCursor !== null) {
         session.durableCursor = endCursor;
       }
       session.lastActivityAt = this.lastActivityAt.toISOString();
       session.lastTurnId = nextState.turnId;
-      session.recoveryRequired = false;
+      if (!this.config.scopedTurn) session.recoveryRequired = false;
     });
     ctx.state.status = 'terminal_acked';
     ctx.state.promptAccepted = false;
