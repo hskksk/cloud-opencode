@@ -4,7 +4,12 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { TURN_TERMINAL_STATUSES } from '@cloud-opencode/contracts/public-api';
-import type { Message, MessageList, Session, Turn } from '@cloud-opencode/contracts/public-api';
+import type {
+  Message,
+  MessageList,
+  SessionResponse as Session,
+  Turn,
+} from '@cloud-opencode/contracts/public-api';
 import { apiQuery, ConsoleApiError, errorText, sessionPath } from '../api';
 import { Composer } from '../chat/composer';
 import { ResponseMarkdown } from '../chat/response-markdown';
@@ -195,8 +200,8 @@ export function SessionView({
     );
   }
 
-  const historyStartsRuntime =
-    session.runtime.state === 'stopped' && session.opencodeSessionId !== null;
+  const runtime = 'runtime' in session ? session.runtime : null;
+  const historyStartsRuntime = runtime?.state === 'stopped' && session.opencodeSessionId !== null;
   const canonical = new Map(messages.map((message) => [message.id, message]));
   const assigned = new Set(
     turns.flatMap((turn) => [
@@ -220,25 +225,27 @@ export function SessionView({
 
   const detail = (
     <>
-      <section>
-        <h3>Runtime</h3>
-        <dl className="facts">
-          <dt>状態</dt>
-          <dd>{runtimeStates[session.runtime.state]}</dd>
-          <dt>世代</dt>
-          <dd>{session.runtime.generation ?? '—'}</dd>
-          <dt>Sandbox</dt>
-          <dd className="mono">{session.runtime.sandboxSessionId ?? '—'}</dd>
-          <dt>起動時刻</dt>
-          <dd>{dateTime(session.runtime.startedAt)}</dd>
-          <dt>最終アクティビティ</dt>
-          <dd>{dateTime(session.runtime.lastActivityAt)}</dd>
-          <dt>OpenCode</dt>
-          <dd>{session.runtime.opencodeVersion ?? '—'}</dd>
-          <dt>アイドル停止予定</dt>
-          <dd>{dateTime(session.runtime.idleDeadline)}</dd>
-        </dl>
-      </section>
+      {runtime && (
+        <section>
+          <h3>Runtime</h3>
+          <dl className="facts">
+            <dt>状態</dt>
+            <dd>{runtimeStates[runtime.state]}</dd>
+            <dt>世代</dt>
+            <dd>{runtime.generation ?? '—'}</dd>
+            <dt>Sandbox</dt>
+            <dd className="mono">{runtime.sandboxSessionId ?? '—'}</dd>
+            <dt>起動時刻</dt>
+            <dd>{dateTime(runtime.startedAt)}</dd>
+            <dt>最終アクティビティ</dt>
+            <dd>{dateTime(runtime.lastActivityAt)}</dd>
+            <dt>OpenCode</dt>
+            <dd>{runtime.opencodeVersion ?? '—'}</dd>
+            <dt>アイドル停止予定</dt>
+            <dd>{dateTime(runtime.idleDeadline)}</dd>
+          </dl>
+        </section>
+      )}
       <section>
         <h3>Drive</h3>
         <dl className="facts">
