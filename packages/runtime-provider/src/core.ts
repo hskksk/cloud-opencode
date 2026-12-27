@@ -12,6 +12,9 @@ import {
 import { systemClock, type RuntimeClock } from './clock.js';
 import { isProviderError, ProviderError, readHttpStatus, wrapProviderError } from './errors.js';
 import type {
+  BootstrapExistingInput,
+  ConfirmedRuntimeRef,
+  CreateSandboxInput,
   EnsureRuntimeInput,
   RuntimeHandle,
   RuntimeProvider,
@@ -63,6 +66,7 @@ export interface BackendSandboxHandle {
   delete(opts: { deleteOrphanSnapshots: boolean }): Promise<void>;
   extendTimeout(ms: number): Promise<void>;
   bootstrap(options: BootstrapExecutionOptions): Promise<BootstrapOutcome>;
+  probeReady(port: number, runtimeToken: string): Promise<boolean>;
 }
 
 export interface RuntimeBackend {
@@ -383,6 +387,64 @@ export class RuntimeProviderCore implements RuntimeProvider {
     return this.createAndBootstrap(input, 'recreated');
   }
 
+  async createOnce(input: CreateSandboxInput): Promise<RuntimeStatus> {
+    const { ref, volume } = input;
+    if (
+      !volumeRefMatchesRuntime(volume, ref) ||
+      !Number.isSafeInteger(input.timeoutMs) ||
+      input.timeoutMs <= 0 ||
+      ref.sandboxName !== `co-sbx-${ref.runtimeId.slice(4).toLowerCase()}`
+    ) {
+      throw new ProviderError('INVALID_ARGUMENT', 'Invalid scoped Sandbox creation input');
+    }
+    if (await this.backend.get(ref.sandboxName)) {
+      throw new ProviderError('SANDBOX_ALREADY_EXISTS', 'Scoped Sandbox name already exists');
+    }
+    const attachment = classifyDriveAttachment(volume, await this.volumes.describe(volume));
+    if (attachment === 'missing') throw new ProviderError('VOLUME_NOT_FOUND', 'Drive is missing');
+    if (attachment !== 'released') {
+      throw new ProviderError('VOLUME_IN_USE', 'Drive release is not confirmed', {
+        retryable: true,
+      });
+    }
+    const created = await this.createSandboxFor(input);
+    assertMutationOwnership(created, ref);
+    assertReadWriteDriveMount(created, volume.name);
+    return this.statusFor(created, ref.agentPort);
+  }
+
+  async bootstrapExisting(input: BootstrapExistingInput): Promise<RuntimeHandle> {
+    const { ref, volume, bootstrap } = input;
+    assertValidBootstrapConfig(ref, bootstrap);
+    if (!volumeRefMatchesRuntime(volume, ref) || volume.name !== ref.ownership.driveName) {
+      throw new ProviderError('INVALID_ARGUMENT', 'Scoped bootstrap Drive does not match');
+    }
+    const handle = await this.getScopedRunningSandbox(ref);
+    const outcome = await this.bootstrapHandle(handle, input);
+    return this.toHandle(input, handle, {
+      disposition: 'already_running',
+      volumeKind: outcome.volumeKind,
+    });
+  }
+
+  async probeExisting(ref: ConfirmedRuntimeRef, runtimeToken: string): Promise<boolean> {
+    const handle = await this.getScopedRunningSandbox(ref);
+    return handle.probeReady(ref.agentPort, runtimeToken);
+  }
+
+  private async getScopedRunningSandbox(ref: ConfirmedRuntimeRef): Promise<BackendSandboxHandle> {
+    const handle = await this.backend.get(ref.sandboxName, ref.ownership.sandboxSessionId);
+    if (!handle) throw new ProviderError('RUNTIME_NOT_FOUND', 'Scoped Sandbox is missing');
+    assertMutationOwnership(handle, ref);
+    if (handle.status !== 'running') {
+      throw new ProviderError('RUNTIME_NOT_RUNNING', 'Scoped Sandbox is not running', {
+        retryable: handle.status === 'pending',
+      });
+    }
+    await this.assertScopedDriveAttachment(ref, 'attached');
+    return handle;
+  }
+
   async describe(
     ref: Pick<RuntimeRef, 'sandboxName' | 'agentPort' | 'ownership'>,
   ): Promise<RuntimeStatus> {
@@ -406,6 +468,10 @@ export class RuntimeProviderCore implements RuntimeProvider {
         expiresAt: null,
       };
     }
+    return this.statusFor(handle, ref.agentPort);
+  }
+
+  private statusFor(handle: BackendSandboxHandle, agentPort: number): RuntimeStatus {
     const parsed = parseSandboxTags(handle.tags);
     const mounts = mapMounts(handle.mounts);
     const activeMounts = isActiveForMounts(handle.status)
@@ -419,7 +485,7 @@ export class RuntimeProviderCore implements RuntimeProvider {
       sandboxSessionId: handle.sessionId,
       sessionStatus: handle.status,
       state: normalizeProviderState(handle.status),
-      endpoint: handle.status === 'running' ? handle.endpoint(ref.agentPort) : null,
+      endpoint: handle.status === 'running' ? handle.endpoint(agentPort) : null,
       region: handle.region,
       runtimeGeneration: parsed.generation,
       runtimeId: parsed.runtimeId,
@@ -583,7 +649,7 @@ export class RuntimeProviderCore implements RuntimeProvider {
     return status;
   }
 
-  private async createSandboxFor(input: EnsureRuntimeInput): Promise<BackendSandboxHandle> {
+  private async createSandboxFor(input: CreateSandboxInput): Promise<BackendSandboxHandle> {
     const { ref, volume } = input;
     try {
       return await this.backend.create({

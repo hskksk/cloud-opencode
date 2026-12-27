@@ -1,11 +1,13 @@
 import type { RuntimeGeneration, RuntimeId, SessionId, GitSource } from '@cloud-opencode/contracts';
 import type { ManagedSessionRow, RuntimeRow, VolumeRow } from '@cloud-opencode/db';
 import type {
+  BootstrapExistingInput,
   EnsureRuntimeInput,
   RuntimeBootstrapConfig,
   RuntimeRef,
   VolumeRef,
 } from '@cloud-opencode/runtime-provider';
+import { ProviderError } from '@cloud-opencode/runtime-provider';
 import { deriveRuntimeToken, type ControlPlaneConfig } from '../config.js';
 import { driveNameForSession, sandboxNameForSession } from './runtime-service.js';
 
@@ -96,5 +98,31 @@ export function buildEnsureRuntimeInput(input: {
     bootstrap: buildBootstrapConfig(session, session.id, runtime.generation, config),
     ...(source ? { source } : {}),
     ...(session.opencodeSessionId ? { expectedOpencodeSessionId: session.opencodeSessionId } : {}),
+  };
+}
+
+export function buildScopedRuntimeInput(
+  input: Parameters<typeof buildEnsureRuntimeInput>[0],
+): EnsureRuntimeInput {
+  if (!input.runtime.sandboxName || !input.volume.providerRef) {
+    throw new ProviderError('INVALID_ARGUMENT', 'Scoped Sandbox and Drive names must be reserved');
+  }
+  return buildEnsureRuntimeInput(input);
+}
+
+export function buildScopedBootstrapInput(
+  input: Parameters<typeof buildEnsureRuntimeInput>[0],
+): BootstrapExistingInput {
+  const scoped = buildScopedRuntimeInput(input);
+  const sandboxSessionId = input.runtime.sandboxSessionId;
+  if (!sandboxSessionId) {
+    throw new ProviderError('INVALID_ARGUMENT', 'Scoped Sandbox session ID must be confirmed');
+  }
+  return {
+    ...scoped,
+    ref: {
+      ...scoped.ref,
+      ownership: { sandboxSessionId, driveName: scoped.volume.name },
+    },
   };
 }
