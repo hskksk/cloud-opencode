@@ -40,6 +40,8 @@ import { createHarness, hasDatabase, makeTestConfig, type TestHarness } from './
 import type { ConversationHistoryReader } from '../src/services/history-service.js';
 import { DefaultHistoryService } from '../src/services/history-service.js';
 import { SessionService } from '../src/services/session-service.js';
+import { TurnDispatchHandler } from '../src/t09/turn-dispatch.js';
+import { OperationWorker, WorkerRetryError } from '../src/workers/operation-worker.js';
 import { assertOwnerRuntimeQuotaInTransaction } from '../src/services/quota.js';
 
 const describeIntegration = hasDatabase ? describe : describe.skip;
@@ -349,6 +351,82 @@ async function getEvents(
 }
 
 describeIntegration('T09 Turn execution / Event Ingest / SSE Relay', () => {
+  it('observes ambiguous scoped creation and bootstrap without sending a second prompt', async () => {
+    const harness = await createHarness({
+      configOverrides: {
+        sandboxMode: 'scoped',
+        sandboxTimeoutMs: 30_000,
+        turnTimeoutMs: 25_000,
+        workerRetryDelayMs: 0,
+      },
+    });
+    try {
+      const ownerId = 'own_a';
+      const created = await new SessionRepository(harness.db).create({ ownerId });
+      await harness.adminSql`update control.volumes set state = 'ready', provider_ref = 'scoped-drive'
+        where id = ${created.volume.id}`;
+      const volumeProvider = harness.providers.volumes;
+      await volumeProvider.create({
+        sessionId: created.session.id as never,
+        name: 'scoped-drive',
+        region: 'hnd1',
+      });
+      const accepted = await new TurnRepository(harness.db).accept({
+        ownerId,
+        sessionId: created.session.id,
+        text: 'scoped dispatch',
+        scoped: { deadlineAt: (now) => new Date(now.getTime() + 25_000) },
+      });
+      let prompts = 0;
+      const fakeFetch: typeof fetch = async (url) => {
+        if (String(url).endsWith('/status'))
+          return Response.json({
+            turnId: accepted.turn.id,
+            runtimeGeneration: 1,
+            ready: true,
+            recoveryRequired: false,
+            opencode: { version: harness.config.opencodeVersion },
+          });
+        prompts += 1;
+        throw new Error('Prompt response lost');
+      };
+      harness.providers.state.failNextCreateResponse = true;
+      harness.providers.state.failNextBootstrapResponse = true;
+      const worker = new OperationWorker({
+        db: harness.db,
+        workerId: 'scoped-test',
+        retryDelayMs: 0,
+        handlers: [
+          new TurnDispatchHandler({
+            db: harness.db,
+            config: harness.config,
+            runtimes: harness.providers.runtimes,
+            volumes: volumeProvider,
+            fetch: fakeFetch,
+          }),
+        ],
+      });
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        await expect(
+          worker.handleMessage({ operationId: accepted.operation.id }),
+        ).rejects.toBeInstanceOf(WorkerRetryError);
+      }
+      expect(prompts).toBe(1);
+      expect(
+        harness.providers.state.calls.filter(
+          (call) => call.provider === 'runtime' && call.method === 'create',
+        ),
+      ).toHaveLength(1);
+      expect(
+        harness.providers.state.calls.filter(
+          (call) => call.provider === 'runtime' && call.method === 'bootstrap',
+        ),
+      ).toHaveLength(1);
+    } finally {
+      await harness.close();
+    }
+  });
+
   it('enforces a single reservation when two scoped Sessions compete for owner quota', async () => {
     const harness = await createHarness();
     try {

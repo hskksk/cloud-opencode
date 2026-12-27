@@ -1,5 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import {
   RUNTIME_ID_PATTERN,
   checkTerminalEventPlacement,
@@ -15,10 +15,12 @@ import {
   type RuntimeReadyRequest,
   type ScopedRecoveryRequest,
   type ScopedRecoveryResponse,
+  type TurnTimeoutRequest,
 } from '@cloud-opencode/contracts';
 import {
   DbError,
   JournalWriter,
+  acquireJournalLocks,
   beginReconciliationInTransaction,
   completeScopedRecovery,
   enqueueOperationInTransaction,
@@ -217,6 +219,14 @@ export class InternalIngestServiceImpl implements InternalIngestService {
       const outcome = await withAppOwnerScope(this.db, authenticated.ownerId, async (tx) => {
         const locked = await this.lockCurrentRuntime(tx, authenticated.ownerId, authenticated);
         const { session, runtime } = locked;
+        if (session.activeTurnId) {
+          const [active] = await tx
+            .select({ mode: turns.executionMode })
+            .from(turns)
+            .where(eq(turns.id, session.activeTurnId));
+          if (active?.mode === 'scoped')
+            return { updatedRuntime: runtime, wakeSeq: null, appendedTurnId: null };
+        }
         let nextState = runtime.state;
         if (runtime.state === 'starting') {
           const transition = transitionRuntime(runtime.state, { type: 'ready' });
@@ -411,6 +421,52 @@ export class InternalIngestServiceImpl implements InternalIngestService {
         await this.wake(turnId, outcome.eventSeq);
       }
       return { action: outcome.action };
+    } catch (error) {
+      mapDbError(error);
+    }
+  }
+
+  async timeout(
+    runtimeId: string,
+    turnId: string,
+    body: TurnTimeoutRequest,
+    token: string,
+  ): Promise<void> {
+    const runtime = await this.authenticate(runtimeId, token);
+    this.assertGeneration(runtime, body.sessionId, body.runtimeGeneration);
+    try {
+      const result = await withAppOwnerScope(this.db, runtime.ownerId, async (tx) => {
+        const target = {
+          ownerId: runtime.ownerId,
+          sessionId: runtime.sessionId,
+          turnId,
+          runtimeId,
+        };
+        const { turn } = await acquireJournalLocks(tx, target);
+        if (
+          turn.executionMode !== 'scoped' ||
+          turn.runtimeId !== runtimeId ||
+          turn.runtimeGeneration !== body.runtimeGeneration
+        )
+          throw new DbError('RUNTIME_NOT_CURRENT');
+        if (turn.resultStatus !== null || turn.endedAt !== null) return null;
+        const [expired] = await tx
+          .select({ id: turns.id })
+          .from(turns)
+          .where(and(eq(turns.id, turnId), sql`deadline_at <= clock_timestamp()`));
+        if (!expired)
+          throw new InternalApiError('INVALID_REQUEST', {
+            status: 409,
+            detail: 'Turn deadline has not elapsed',
+          });
+        return requestFinish(tx, {
+          ...target,
+          runtimeGeneration: body.runtimeGeneration,
+          cause: 'timeout',
+          candidate: { status: 'failed', failureReason: 'turn_timeout' },
+        });
+      });
+      await this.publish(result?.finish.outbox);
     } catch (error) {
       mapDbError(error);
     }
