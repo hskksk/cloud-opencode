@@ -4,6 +4,7 @@ import {
   completeOperation,
   DbError,
   requeueOperation,
+  type CompleteOperationInput,
   type Db,
   type OperationRow,
 } from '@cloud-opencode/db';
@@ -52,6 +53,7 @@ export interface OperationWorkerOptions {
   readonly leaseSeconds?: number;
   readonly retryDelayMs?: number;
   readonly retryHeadroomMs?: number;
+  readonly onExhausted?: CompleteOperationInput['onExhausted'];
   readonly reaperRunner?: {
     runOnce(input?: { limit?: number; workerId?: string; now?: Date }): Promise<unknown>;
   };
@@ -82,6 +84,7 @@ export class OperationWorker {
   private readonly leaseSeconds: number;
   private readonly retryDelayMs: number;
   private readonly retryHeadroomMs: number;
+  private readonly onExhausted: OperationWorkerOptions['onExhausted'];
   private readonly reaperRunner: OperationWorkerOptions['reaperRunner'];
   private readonly logger: Logger;
 
@@ -92,6 +95,7 @@ export class OperationWorker {
     this.retryDelayMs = options.retryDelayMs ?? 1_000;
     this.retryHeadroomMs = options.retryHeadroomMs ?? 60_000;
     this.reaperRunner = options.reaperRunner;
+    this.onExhausted = options.onExhausted;
     this.logger = options.logger ?? silentLogger;
     for (const handler of options.handlers ?? []) {
       this.registerHandler(handler);
@@ -137,7 +141,8 @@ export class OperationWorker {
       return { outcome: 'invalid', error: summary };
     }
     const operationId = parsed.operationId;
-    const operation = await claimOperation(this.db, this.workerId, {
+    const leaseOwner = generateWorkerId(this.workerId);
+    const operation = await claimOperation(this.db, leaseOwner, {
       operationId,
       leaseSeconds: this.leaseSeconds,
     });
@@ -160,7 +165,7 @@ export class OperationWorker {
       outcome = await handler.execute({
         db: this.db,
         operation,
-        workerId: this.workerId,
+        workerId: leaseOwner,
         logger: this.logger,
       });
     } catch (error) {
@@ -177,9 +182,7 @@ export class OperationWorker {
       case 'succeeded': {
         try {
           await completeOperation(this.db, {
-            ownerId: operation.ownerId,
-            workerId: this.workerId,
-            operationId: operation.id,
+            ...this.leaseIdentity(operation),
             state: 'succeeded',
             lastError: null,
           });
@@ -191,9 +194,7 @@ export class OperationWorker {
       case 'failed': {
         try {
           await completeOperation(this.db, {
-            ownerId: operation.ownerId,
-            workerId: this.workerId,
-            operationId: operation.id,
+            ...this.leaseIdentity(operation),
             state: 'failed',
             lastError: outcome.error,
           });
@@ -205,9 +206,7 @@ export class OperationWorker {
       case 'cancelled': {
         try {
           await completeOperation(this.db, {
-            ownerId: operation.ownerId,
-            workerId: this.workerId,
-            operationId: operation.id,
+            ...this.leaseIdentity(operation),
             state: 'cancelled',
             lastError: outcome.error ?? null,
           });
@@ -223,12 +222,14 @@ export class OperationWorker {
       case 'needs_attention': {
         return this.completeNeedsAttention(operation, outcome.error);
       }
+      case 'wait':
       case 'retry': {
         return this.requeueOrThrow(
           operation,
           outcome.error ?? 'retry',
           outcome.delayMs ?? this.retryDelayMs,
           outcome.headroomMs ?? this.retryHeadroomMs,
+          outcome.status === 'wait',
         );
       }
     }
@@ -247,9 +248,7 @@ export class OperationWorker {
     if (error instanceof OperationTerminalError) {
       try {
         await completeOperation(this.db, {
-          ownerId: operation.ownerId,
-          workerId: this.workerId,
-          operationId: operation.id,
+          ...this.leaseIdentity(operation),
           state: 'failed',
           lastError: error.reasonCode,
         });
@@ -282,9 +281,7 @@ export class OperationWorker {
   ): Promise<WorkerMessageOutcome> {
     try {
       await completeOperation(this.db, {
-        ownerId: operation.ownerId,
-        workerId: this.workerId,
-        operationId: operation.id,
+        ...this.leaseIdentity(operation),
         state: 'needs_attention',
         lastError: error,
       });
@@ -304,15 +301,15 @@ export class OperationWorker {
     error: string,
     delayMs: number,
     headroomMs: number,
+    waiting = false,
   ): Promise<WorkerMessageOutcome> {
     let result: Awaited<ReturnType<typeof requeueOperation>>;
     try {
       result = await requeueOperation(this.db, {
-        ownerId: operation.ownerId,
-        workerId: this.workerId,
-        operationId: operation.id,
+        ...this.leaseIdentity(operation),
         delayMs,
         headroomMs,
+        waiting,
         error,
       });
     } catch (requeueError) {
@@ -336,9 +333,7 @@ export class OperationWorker {
   ): Promise<void> {
     try {
       await completeOperation(this.db, {
-        ownerId: operation.ownerId,
-        workerId: this.workerId,
-        operationId: operation.id,
+        ...this.leaseIdentity(operation),
         state,
         lastError: error,
       });
@@ -348,6 +343,19 @@ export class OperationWorker {
       }
       throw completeError;
     }
+  }
+
+  private leaseIdentity(operation: OperationRow) {
+    if (operation.leaseOwner === null) {
+      throw new DbError('OPERATION_LEASE_MISMATCH', 'Operation claim has no lease owner');
+    }
+    return {
+      ownerId: operation.ownerId,
+      workerId: operation.leaseOwner,
+      operationId: operation.id,
+      attempt: operation.attempts,
+      onExhausted: this.onExhausted,
+    };
   }
 
   private handleCompleteError(operation: OperationRow, error: unknown): WorkerMessageOutcome {
