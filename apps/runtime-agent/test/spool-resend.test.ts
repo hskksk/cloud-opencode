@@ -97,11 +97,17 @@ function basicTurnEvents(userMessageId: string, startSeq: number) {
 }
 
 describe('spool ack, retry, duplicate and gap resend', () => {
-  it('retries gaps and dropped responses with contiguous batches and stores ack progress', async () => {
-    const harness = await makeHarness({
-      config: { eventBatchMaxEvents: 2, callbackRetryDelayMs: 5 },
-    });
+  it.each([false, true])('resends lost journal acknowledgements (scoped %s)', async (scoped) => {
     const turnId = 'trn_retry1';
+    const harness = await makeHarness({
+      config: {
+        eventBatchMaxEvents: 2,
+        callbackRetryDelayMs: 5,
+        ...(scoped
+          ? { scopedTurn: { turnId, deadlineAt: '2026-12-19T00:00:30.000Z', dbDirty: false } }
+          : {}),
+      },
+    });
     const userMessageId = 'msg_retry_user_1';
     const events = basicTurnEvents(userMessageId, 8);
     harness.opencode.beforePromptResponse = async ({ server }) => {
@@ -111,6 +117,7 @@ describe('spool ack, retry, duplicate and gap resend', () => {
       });
     };
     let failedWithGap = false;
+    let droppedTerminalAck = false;
     harness.controlPlane.eventBatchHandler = (request, attempt) => {
       if (!failedWithGap && attempt === 1) {
         failedWithGap = true;
@@ -120,11 +127,14 @@ describe('spool ack, retry, duplicate and gap resend', () => {
           body: { code: 'AGENT_SEQ_GAP', title: 'AGENT_SEQ_GAP', status: 409 },
         };
       }
-      void request;
+      if (scoped && request.terminalCursor && !droppedTerminalAck) {
+        droppedTerminalAck = true;
+        harness.controlPlane.applyThenDropNextEventBatches = 1;
+      }
       return undefined;
     };
     // First applied batch response is lost; retry must receive the same ack (dedupe).
-    harness.controlPlane.applyThenDropNextEventBatches = 1;
+    if (!scoped) harness.controlPlane.applyThenDropNextEventBatches = 1;
 
     const response = await harness.api(
       'POST',
@@ -168,10 +178,14 @@ describe('spool ack, retry, duplicate and gap resend', () => {
       string,
       unknown
     >;
-    expect(session.durableCursor).toEqual({
-      aggregateID: TEST_OPENCODE_SESSION_ID,
-      seq: 13,
-    });
+    expect(session.durableCursor).toEqual(
+      scoped
+        ? null
+        : {
+            aggregateID: TEST_OPENCODE_SESSION_ID,
+            seq: 13,
+          },
+    );
   });
 
   it('repairs AGENT_EVENT_AFTER_TERMINAL by draining quarantine without publishing normal batches', async () => {

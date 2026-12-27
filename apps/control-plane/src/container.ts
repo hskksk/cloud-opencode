@@ -1,4 +1,4 @@
-import type { Db } from '@cloud-opencode/db';
+import { requestFinish, type Db } from '@cloud-opencode/db';
 import type { RuntimeProvider, VolumeProvider } from '@cloud-opencode/runtime-provider';
 import { validateScopedTurnLimits, type ControlPlaneConfig } from './config.js';
 import { DbApiKeyService, type ApiKeyService } from './services/api-keys.js';
@@ -222,6 +222,20 @@ export function createControlPlane(options: CreateControlPlaneOptions): ControlP
     leaseSeconds: options.config.workerLeaseSeconds,
     retryDelayMs: options.config.workerRetryDelayMs,
     reaperRunner: reaper,
+    async onExhausted(tx, operation) {
+      if (
+        options.config.sandboxMode === 'scoped' &&
+        operation.type === 'turn.dispatch' &&
+        operation.turnId !== null
+      ) {
+        await requestFinish(tx, {
+          ownerId: operation.ownerId,
+          turnId: operation.turnId,
+          cause: 'startup',
+          candidate: { status: 'failed', failureReason: 'runtime_start_failed' },
+        });
+      }
+    },
     logger,
   });
   return {

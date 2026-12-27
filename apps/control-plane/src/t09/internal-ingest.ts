@@ -19,6 +19,8 @@ import {
   JournalWriter,
   beginReconciliationInTransaction,
   enqueueOperationInTransaction,
+  getTurnById,
+  requestFinish,
   lockRuntimeForUpdate,
   lockSessionForUpdate,
   lookupRuntimeForAuth,
@@ -451,6 +453,27 @@ export class InternalIngestServiceImpl implements InternalIngestService {
       const overflowSuspected = hasOverflowSignal(body);
       const missingTerminalCursor = hasExecutionTerminal(body) && body.terminalCursor === undefined;
       if (overflowSuspected || missingTerminalCursor) {
+        const turn = await getTurnById(this.db, authenticated.ownerId, body.turnId);
+        if (turn?.executionMode === 'scoped') {
+          const result = await withAppOwnerScope(this.db, authenticated.ownerId, (tx) =>
+            requestFinish(tx, {
+              ownerId: authenticated.ownerId,
+              sessionId: authenticated.sessionId,
+              turnId: body.turnId,
+              runtimeId: authenticated.id,
+              runtimeGeneration: body.runtimeGeneration,
+              cause: 'journal',
+              candidate: { status: 'failed', failureReason: 'journal_sync_failed' },
+            }),
+          );
+          await this.publish(result?.finish.outbox);
+          throw new InternalApiError('INVALID_REQUEST', {
+            status: 409,
+            detail: overflowSuspected
+              ? 'Agent event stream overflowed'
+              : 'Execution terminal cursor is missing',
+          });
+        }
         const reconciled = await this.coordinator.reconcileTurn({
           ownerId: authenticated.ownerId,
           sessionId: authenticated.sessionId,
@@ -487,6 +510,7 @@ export class InternalIngestServiceImpl implements InternalIngestService {
           : result.ackAgentSeq,
         lastSeq: Math.max(0, result.lastSeq),
       };
+      await this.publish(result.finish?.outbox);
       if (result.applied) {
         await this.wake(body.turnId, response.lastSeq);
       }
