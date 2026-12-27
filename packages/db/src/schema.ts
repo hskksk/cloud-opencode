@@ -10,7 +10,7 @@ import {
   timestamp,
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
-import type { DurableCursor } from '@cloud-opencode/contracts';
+import type { DurableCursor, ScopedRecoverySuccess } from '@cloud-opencode/contracts';
 
 /**
  * Private Control Plane schema. It is never exposed through the Supabase Data
@@ -200,6 +200,7 @@ export const turns = controlSchema.table(
     resultStatus: text('result_status'),
     resultReason: text('result_reason'),
     resultCursor: jsonb('result_cursor').$type<DurableCursor>(),
+    recoveryReceipt: jsonb('recovery_receipt').$type<ScopedRecoverySuccess>(),
     interruptRequestedAt: timestamptz('interrupt_requested_at'),
     flushConfirmedAt: timestamptz('flush_confirmed_at'),
     stopRequestedAt: timestamptz('stop_requested_at'),

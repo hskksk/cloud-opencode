@@ -106,6 +106,7 @@ export async function runRuntimeAgentMain(env: NodeJS.ProcessEnv = process.env):
   try {
     await service.start();
   } catch (error) {
+    await processManager.stop().catch(() => undefined);
     server.close();
     const detail =
       typeof error === 'object' && error !== null && 'code' in error

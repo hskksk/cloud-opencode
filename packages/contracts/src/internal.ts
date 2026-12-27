@@ -1,6 +1,12 @@
 import { z } from 'zod';
 import { Rfc3339Schema } from './common.js';
-import { EventIdSchema, OperationIdSchema, SessionIdSchema, TurnIdSchema } from './ids.js';
+import {
+  EventIdSchema,
+  OpencodeSessionIdSchema,
+  OperationIdSchema,
+  SessionIdSchema,
+  TurnIdSchema,
+} from './ids.js';
 import {
   DurableCursorSchema,
   OpencodeEventEnvelopeSchema,
@@ -23,6 +29,7 @@ export const ScopedTurnBootstrapSchema = z
     turnId: TurnIdSchema,
     deadlineAt: Rfc3339Schema,
     dbDirty: z.boolean(),
+    opencodeSessionId: OpencodeSessionIdSchema.optional(),
     expectedCursor: DurableCursorSchema.nullable().optional(),
     recoveryTarget: ScopedRecoveryTargetSchema.optional(),
   })
@@ -45,6 +52,42 @@ export const TurnTimeoutRequestSchema = z.strictObject({
 });
 
 export type TurnTimeoutRequest = z.infer<typeof TurnTimeoutRequestSchema>;
+
+const recoveryIdentity = {
+  sessionId: SessionIdSchema,
+  runtimeGeneration: RuntimeGenerationSchema,
+  turnId: TurnIdSchema,
+  recoverTurnId: TurnIdSchema.nullable(),
+};
+
+export const ScopedRecoverySuccessSchema = z.strictObject({
+  ...recoveryIdentity,
+  expectedCursor: DurableCursorSchema.nullable(),
+  observedCursor: DurableCursorSchema,
+  oldGeneration: RuntimeGenerationSchema.nullable(),
+  reconciledAgentSeq: z.number().int().min(-1).nullable(),
+  endCursor: DurableCursorSchema.nullable(),
+});
+
+export const ScopedRecoveryErrorSchema = z.strictObject({
+  ...recoveryIdentity,
+  errorCode: z.enum(['db_corrupt', 'session_mismatch', 'cursor_unconfirmed']),
+});
+
+export const ScopedRecoveryRequestSchema = z.union([
+  ScopedRecoverySuccessSchema,
+  ScopedRecoveryErrorSchema,
+]);
+
+export const ScopedRecoveryResponseSchema = z.strictObject({
+  ok: z.literal(true),
+  action: z.enum(['continue', 'drain_only']),
+  confirmedCursor: DurableCursorSchema.nullable(),
+});
+
+export type ScopedRecoverySuccess = z.infer<typeof ScopedRecoverySuccessSchema>;
+export type ScopedRecoveryRequest = z.infer<typeof ScopedRecoveryRequestSchema>;
+export type ScopedRecoveryResponse = z.infer<typeof ScopedRecoveryResponseSchema>;
 
 export const ScopedFinalizeResponseSchema = z.strictObject({
   ok: z.boolean(),

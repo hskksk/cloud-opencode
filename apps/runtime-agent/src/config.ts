@@ -138,6 +138,7 @@ export function loadRuntimeAgentConfigFromEnv(env: NodeJS.ProcessEnv): RuntimeAg
     ? {
         turnId: RUNTIME_TURN_ID,
         deadlineAt: TURN_DEADLINE_AT,
+        opencodeSessionId: env.RUNTIME_OPENCODE_SESSION_ID,
         dbDirty: DB_DIRTY === '1' ? true : DB_DIRTY === '0' ? false : undefined,
         expectedCursor:
           EXPECTED_CURSOR_JSON === undefined

@@ -361,6 +361,9 @@ export function buildRuntimeAgentEnv(options: {
     const { turnId, deadlineAt, dbDirty, expectedCursor, recoveryTarget } = bootstrap.scopedTurn;
     env.RUNTIME_TURN_ID = turnId;
     env.TURN_DEADLINE_AT = deadlineAt;
+    if (bootstrap.scopedTurn.opencodeSessionId) {
+      env.RUNTIME_OPENCODE_SESSION_ID = bootstrap.scopedTurn.opencodeSessionId;
+    }
     env.DB_DIRTY = dbDirty ? '1' : '0';
     if (expectedCursor !== undefined) env.EXPECTED_CURSOR_JSON = JSON.stringify(expectedCursor);
     if (recoveryTarget !== undefined) env.RECOVERY_TARGET_JSON = JSON.stringify(recoveryTarget);

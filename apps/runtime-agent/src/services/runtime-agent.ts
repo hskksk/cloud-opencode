@@ -1,4 +1,5 @@
 import {
+  DurableCursorSchema,
   EventBatchRequestSchema,
   HeartbeatRequestSchema,
   IdleRequestSchema,
@@ -16,6 +17,8 @@ import {
   type PromptAcceptedAction,
   type PromptAcceptedResponse,
   type ScopedFinalizeResponse,
+  type ScopedRecoveryRequest,
+  type ScopedTurnBootstrap,
 } from '@cloud-opencode/contracts';
 import {
   OpenCodeAdapterError,
@@ -51,6 +54,7 @@ import {
   appendSpoolEvent,
   lastAgentSeqOf,
   normalizeOpencodeEvent,
+  parseSpoolContent,
   readAckFile,
   readSpoolEvents,
   readTurnState,
@@ -481,6 +485,7 @@ export class RuntimeAgentService {
             this.sessionState.opencodeSessionId === null,
         );
       } catch (error) {
+        await this.reportScopedRecoveryFailure(scopedTurn, 'db_corrupt');
         throw new RuntimeAgentError('SESSION_RECOVERY_REQUIRED', 'OpenCode database check failed', {
           cause: error,
         });
@@ -509,6 +514,7 @@ export class RuntimeAgentService {
     this.subscription.start();
     await this.subscription.waitForConnected(this.config.readyTimeoutMs);
 
+    if (scopedTurn?.dbDirty) await this.recoverScopedDrive(scopedTurn);
     await this.recoverFromDrive();
 
     this.bootstrapped = true;
@@ -557,6 +563,194 @@ export class RuntimeAgentService {
       (activeCtx.state.terminal === null || activeCtx.state.terminalCursor === null)
     ) {
       void this.markQuarantine(activeCtx, 'opencode_process_exited').catch(() => undefined);
+    }
+  }
+
+  private scopedRecoveryIdentity(scoped: ScopedTurnBootstrap) {
+    return {
+      sessionId: this.config.sessionId,
+      runtimeGeneration: this.config.runtimeGeneration,
+      turnId: scoped.turnId,
+      recoverTurnId: scoped.recoveryTarget?.turnId ?? null,
+    };
+  }
+
+  private async sendScopedRecovery(body: ScopedRecoveryRequest) {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await this.deps.controlPlane.recoveryComplete(this.config.runtimeId, body);
+      } catch (error) {
+        if (
+          attempt >= this.config.callbackMaxAttempts ||
+          (isControlPlaneHttpError(error) && !error.retryable)
+        )
+          throw error;
+        await delay(this.config.callbackRetryDelayMs);
+      }
+    }
+  }
+
+  private async reportScopedRecoveryFailure(
+    scoped: ScopedTurnBootstrap,
+    errorCode: 'db_corrupt' | 'session_mismatch' | 'cursor_unconfirmed',
+  ): Promise<void> {
+    await this.updateSessionStateLocked((session) => {
+      session.recoveryRequired = true;
+    });
+    try {
+      await this.sendScopedRecovery({ ...this.scopedRecoveryIdentity(scoped), errorCode });
+    } catch {
+      // The CP still has the dirty flag and the startup deadline if the callback was unreachable.
+    }
+  }
+
+  private observedScopedCursor(
+    log: OpenCodeDurableLogResult,
+    opencodeSessionId: string,
+  ): AgentCursor {
+    const item = log.items.find((item) => item.type === 'log.synced');
+    const cursor = DurableCursorSchema.safeParse(item);
+    if (!cursor.success || cursor.data.aggregateID !== opencodeSessionId) {
+      throw new RuntimeAgentError(
+        'SESSION_RECOVERY_REQUIRED',
+        'OpenCode log lacks an explicit synchronized cursor',
+      );
+    }
+    return plainCursor(cursor.data);
+  }
+
+  private async recoverScopedDrive(scoped: ScopedTurnBootstrap): Promise<void> {
+    const expectedCursor = scoped.expectedCursor ?? null;
+    const target = scoped.recoveryTarget;
+    const opencodeSessionId = scoped.opencodeSessionId ?? this.meta?.opencodeSessionId;
+    try {
+      if (
+        !opencodeSessionId ||
+        (this.meta?.opencodeSessionId && this.meta.opencodeSessionId !== opencodeSessionId)
+      ) {
+        throw new RuntimeAgentError(
+          'OPENCODE_SESSION_MISMATCH',
+          'Scoped recovery session does not match Drive metadata',
+        );
+      }
+      if (this.meta?.opencodeSessionId === null && !expectedCursor && !target) {
+        await this.deps.adapter.ensureSession({
+          id: opencodeSessionId,
+          directory: this.paths.workspacePath,
+          permissions: this.sessionPermissions,
+        });
+      } else {
+        await this.deps.adapter.verifySession({
+          sessionId: opencodeSessionId,
+          directory: this.paths.workspacePath,
+        });
+      }
+
+      let endCursor: AgentCursor | null = null;
+      let reconciledAgentSeq: number | null = null;
+      if (target) {
+        const state = await readTurnState(this.deps.store, this.paths, target.turnId);
+        const rawSpool = await this.deps.store.readFile(this.paths.eventsPath(target.turnId));
+        const spool =
+          rawSpool === null
+            ? []
+            : parseSpoolContent(rawSpool.endsWith('\n') ? rawSpool : rawSpool + '\n');
+        const ack = await readAckFile(this.deps.store, this.paths, target.turnId);
+        if (
+          target.turnId === scoped.turnId ||
+          !state ||
+          state.sessionId !== this.config.sessionId ||
+          state.runtimeGeneration !== target.runtimeGeneration ||
+          state.opencodeSessionId !== opencodeSessionId ||
+          state.opencodeUserMessageId !== target.opencodeUserMessageId ||
+          state.startCursor?.aggregateID !== target.startCursor?.aggregateID ||
+          state.startCursor?.seq !== target.startCursor?.seq ||
+          spool.some(
+            (event, index) => event.turnId !== target.turnId || event.agentSeq !== index,
+          ) ||
+          lastAgentSeqOf(spool) < target.lastAcknowledgedAgentSeq ||
+          (ack !== null &&
+            (ack.turnId !== target.turnId || ack.ackAgentSeq > target.lastAcknowledgedAgentSeq))
+        ) {
+          throw new RuntimeAgentError(
+            'SESSION_RECOVERY_REQUIRED',
+            'Old Turn recovery state is inconsistent',
+          );
+        }
+        const ctx = await this.loadTurnContext(target.turnId);
+        const record = await this.runQuarantineDrain(ctx, {
+          reason: 'scoped_startup_recovery',
+          interruptActiveExecution: true,
+        });
+        if (
+          record.status !== 'complete' ||
+          !record.opencodeEndCursor ||
+          (record.execution.outcome === 'none' && state.sendStarted !== false)
+        ) {
+          throw new RuntimeAgentError(
+            'SESSION_RECOVERY_REQUIRED',
+            'Old Turn execution remains unconfirmed',
+          );
+        }
+        endCursor = record.opencodeEndCursor;
+        reconciledAgentSeq = record.reconciledAgentSeq ?? -1;
+      }
+
+      const log = await this.deps.adapter.readDurableLog({
+        sessionId: opencodeSessionId,
+        ...(expectedCursor ? { after: expectedCursor } : {}),
+      });
+      const observedCursor = this.observedScopedCursor(log, opencodeSessionId);
+      if (
+        (expectedCursor &&
+          (expectedCursor.aggregateID !== observedCursor.aggregateID ||
+            observedCursor.seq < expectedCursor.seq)) ||
+        (endCursor &&
+          (endCursor.aggregateID !== observedCursor.aggregateID ||
+            endCursor.seq > observedCursor.seq ||
+            (expectedCursor && endCursor.seq < expectedCursor.seq))) ||
+        hasActiveExecutionInEvents(log.events)
+      ) {
+        throw new RuntimeAgentError(
+          'SESSION_RECOVERY_REQUIRED',
+          'OpenCode did not confirm the saved cursor',
+        );
+      }
+
+      const response = await this.sendScopedRecovery({
+        ...this.scopedRecoveryIdentity(scoped),
+        expectedCursor,
+        observedCursor,
+        oldGeneration: target?.runtimeGeneration ?? null,
+        reconciledAgentSeq,
+        endCursor,
+      });
+      if (response.action !== 'continue') {
+        throw new RuntimeAgentError('RUNTIME_STOPPING', 'Control Plane requested recovery drain');
+      }
+      if (this.meta?.opencodeSessionId === null) {
+        this.meta = { ...this.meta, opencodeSessionId, updatedAt: this.nowIso() };
+        await writeDriveMeta(this.deps.store, this.paths, this.meta);
+      }
+      await this.updateSessionStateLocked((session) => {
+        session.opencodeSessionId = opencodeSessionId;
+        session.durableCursor = response.confirmedCursor
+          ? plainCursor(response.confirmedCursor)
+          : null;
+        session.recoveryRequired = false;
+      });
+    } catch (error) {
+      if (isRuntimeAgentError(error) && error.code === 'RUNTIME_STOPPING') throw error;
+      const sessionMismatch =
+        (isRuntimeAgentError(error) || isOpenCodeAdapterError(error)) &&
+        error.code === 'OPENCODE_SESSION_MISMATCH';
+      await this.reportScopedRecoveryFailure(
+        scoped,
+        sessionMismatch ? 'session_mismatch' : 'cursor_unconfirmed',
+      );
+      throw new RuntimeAgentError('SESSION_RECOVERY_REQUIRED', 'Scoped Drive recovery failed', {
+        cause: error,
+      });
     }
   }
 
@@ -2738,6 +2932,8 @@ export class RuntimeAgentService {
       sessionId: snapshot.state.opencodeSessionId,
       ...(snapshot.state.startCursor === null ? {} : { after: snapshot.state.startCursor }),
     });
+    if (this.config.scopedTurn)
+      this.observedScopedCursor(durable, snapshot.state.opencodeSessionId);
     if (durable.synced.aggregateID !== snapshot.state.opencodeSessionId) {
       throw new Error('durable cursor aggregate mismatch');
     }
@@ -2889,15 +3085,17 @@ export class RuntimeAgentService {
       await writeTurnState(this.deps.store, this.paths, nextState);
       this.lastActivityAt = this.now();
       this.idleNotified = false;
-      await this.updateSessionStateLocked((session) => {
-        if (record.opencodeEndCursor !== null) {
-          session.durableCursor = record.opencodeEndCursor;
-        }
-        session.opencodeSessionId = nextState.opencodeSessionId;
-        session.recoveryRequired = false;
-        session.lastActivityAt = this.lastActivityAt.toISOString();
-        session.lastTurnId = nextState.turnId;
-      });
+      if (!this.config.scopedTurn) {
+        await this.updateSessionStateLocked((session) => {
+          if (record.opencodeEndCursor !== null) {
+            session.durableCursor = record.opencodeEndCursor;
+          }
+          session.opencodeSessionId = nextState.opencodeSessionId;
+          session.recoveryRequired = false;
+          session.lastActivityAt = this.lastActivityAt.toISOString();
+          session.lastTurnId = nextState.turnId;
+        });
+      }
       ctx.state.reconciliation = record;
       ctx.state.status = 'quarantine_complete';
       ctx.state.promptAccepted = false;

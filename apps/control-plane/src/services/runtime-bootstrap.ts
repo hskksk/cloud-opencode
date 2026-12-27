@@ -1,5 +1,11 @@
-import type { RuntimeGeneration, RuntimeId, SessionId, GitSource } from '@cloud-opencode/contracts';
-import type { ManagedSessionRow, RuntimeRow, VolumeRow } from '@cloud-opencode/db';
+import {
+  ScopedTurnBootstrapSchema,
+  type RuntimeGeneration,
+  type RuntimeId,
+  type SessionId,
+  type GitSource,
+} from '@cloud-opencode/contracts';
+import type { ManagedSessionRow, RuntimeRow, TurnRow, VolumeRow } from '@cloud-opencode/db';
 import type {
   BootstrapExistingInput,
   EnsureRuntimeInput,
@@ -125,4 +131,46 @@ export function buildScopedBootstrapInput(
       ownership: { sandboxSessionId, driveName: scoped.volume.name },
     },
   };
+}
+
+export function buildScopedTurnBootstrapInput(
+  input: Parameters<typeof buildEnsureRuntimeInput>[0] & { turn: TurnRow; recoveryTurn?: TurnRow },
+): BootstrapExistingInput {
+  const scoped = buildScopedBootstrapInput(input);
+  const { session, turn, recoveryTurn } = input;
+  if (
+    turn.executionMode !== 'scoped' ||
+    turn.sessionId !== session.id ||
+    turn.runtimeId !== input.runtime.id ||
+    turn.runtimeGeneration !== input.runtime.generation ||
+    !turn.deadlineAt ||
+    !session.opencodeSessionId ||
+    (session.recoverTurnId !== null && recoveryTurn?.id !== session.recoverTurnId) ||
+    (recoveryTurn &&
+      (recoveryTurn.sessionId !== session.id || recoveryTurn.runtimeGeneration === null))
+  ) {
+    throw new ProviderError(
+      'INVALID_ARGUMENT',
+      'Scoped bootstrap does not match the reserved Turn',
+    );
+  }
+  const scopedTurn = ScopedTurnBootstrapSchema.parse({
+    turnId: turn.id,
+    deadlineAt: turn.deadlineAt.toISOString(),
+    opencodeSessionId: session.opencodeSessionId,
+    dbDirty: session.dbDirty,
+    ...(session.dbDirty ? { expectedCursor: session.opencodeDurableCursor } : {}),
+    ...(recoveryTurn
+      ? {
+          recoveryTarget: {
+            turnId: recoveryTurn.id,
+            runtimeGeneration: recoveryTurn.runtimeGeneration,
+            opencodeUserMessageId: recoveryTurn.opencodeUserMessageId,
+            startCursor: recoveryTurn.opencodeStartCursor,
+            lastAcknowledgedAgentSeq: recoveryTurn.lastAgentSeq,
+          },
+        }
+      : {}),
+  });
+  return { ...scoped, bootstrap: { ...scoped.bootstrap, scopedTurn } };
 }
