@@ -4,6 +4,7 @@ import {
   enqueueOperationInTransaction,
   managedSessions,
   recoverExpiredLeases,
+  purgeExpiredMessageCache,
   republishStaleOutbox,
   runtimes,
   turns,
@@ -186,6 +187,7 @@ export class DefaultReaperService {
       const gc = await this.gcExpiredRows(workerId, limit);
       expiredTurnEvents = gc.turnEvents;
       expiredIdempotencyKeys = gc.idempotencyKeys;
+      await purgeExpiredMessageCache(this.db, limit);
     } catch (error) {
       errors.push(`ttl_gc:${safeErrorSummary(error)}`);
     }
@@ -1011,6 +1013,9 @@ async function purgeTombstoneInTransaction(
     where session_id = ${sessionId}
       and owner_id = ${ownerId}
   `);
+  await tx.execute(
+    sql`delete from control.message_cache where session_id = ${sessionId} and owner_id = ${ownerId}`,
+  );
   await tx.execute(sql`
     delete from control.turns
     where session_id = ${sessionId}

@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import {
+  bigint,
   boolean,
   index,
   integer,
@@ -10,7 +11,7 @@ import {
   timestamp,
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
-import type { DurableCursor, ScopedRecoverySuccess } from '@cloud-opencode/contracts';
+import type { DurableCursor, Message, ScopedRecoverySuccess } from '@cloud-opencode/contracts';
 
 /**
  * Private Control Plane schema. It is never exposed through the Supabase Data
@@ -87,6 +88,8 @@ export const managedSessions = controlSchema.table(
     dbDirty: boolean('db_dirty').notNull().default(false),
     recoverTurnId: text('recover_turn_id'),
     nextProbeAt: timestamptz('next_probe_at'),
+    historyGeneration: integer('history_generation'),
+    historyExpiresAt: timestamptz('history_expires_at'),
     version: integer('version').notNull().default(0),
     metadata: jsonb('metadata')
       .$type<Record<string, string>>()
@@ -386,10 +389,34 @@ export const outboxEvents = controlSchema.table(
   ],
 );
 
+export const messageCache = controlSchema.table(
+  'message_cache',
+  {
+    sessionId: text('session_id').notNull(),
+    ownerId: text('owner_id').notNull(),
+    generation: integer('generation').notNull(),
+    messageId: text('message_id').notNull(),
+    createdMs: bigint('created_ms', { mode: 'number' }).notNull(),
+    body: jsonb('body').$type<Message>().notNull(),
+    expiresAt: timestamptz('expires_at').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.sessionId, table.generation, table.messageId] }),
+    index('message_cache_page_idx').on(
+      table.sessionId,
+      table.generation,
+      table.createdMs,
+      table.messageId,
+    ),
+    index('message_cache_expiry_idx').on(table.expiresAt),
+  ],
+);
+
 export const schema = {
   owners,
   apiKeys,
   managedSessions,
+  messageCache,
   volumes,
   runtimes,
   turns,
@@ -404,6 +431,7 @@ export const schemaTables = [
   owners,
   apiKeys,
   managedSessions,
+  messageCache,
   volumes,
   runtimes,
   turns,

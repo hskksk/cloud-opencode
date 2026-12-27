@@ -12,6 +12,8 @@ import {
 import {
   createRuntimeInTransaction,
   lockSessionForUpdate,
+  readMessageCachePage,
+  type SessionDetail,
   runtimes,
   volumes,
   withAppOwnerScope,
@@ -21,9 +23,13 @@ import {
 } from '@cloud-opencode/db';
 import { ApiProblemError, HistoryReaderUnavailableError } from '../errors.js';
 import type { ControlPlaneConfig } from '../config.js';
-import type { RuntimeProvider } from '@cloud-opencode/runtime-provider';
+import {
+  classifyDriveAttachment,
+  type RuntimeProvider,
+  type VolumeProvider,
+} from '@cloud-opencode/runtime-provider';
 import { assertOwnerRuntimeQuotaInTransaction } from './quota.js';
-import { buildEnsureRuntimeInput } from './runtime-bootstrap.js';
+import { buildEnsureRuntimeInput, buildScopedBootstrapInput } from './runtime-bootstrap.js';
 import type { SessionService } from './session-service.js';
 
 export type HistoryOrder = 'asc' | 'desc';
@@ -35,6 +41,8 @@ export interface ConversationHistoryReaderInput {
   readonly runtimeId: string;
   readonly runtimeGeneration: number;
   readonly agentEndpoint: string;
+  readonly timeoutMs?: number;
+  readonly strict?: boolean;
 }
 
 export interface ConversationHistoryReader {
@@ -104,6 +112,7 @@ export class DefaultHistoryService implements HistoryService {
   private readonly config: ControlPlaneConfig;
   private readonly sessions: SessionService;
   private readonly runtimes: RuntimeProvider;
+  private readonly volumeProvider?: VolumeProvider;
   private readonly reader: ConversationHistoryReader;
 
   constructor(options: {
@@ -112,11 +121,13 @@ export class DefaultHistoryService implements HistoryService {
     sessions: SessionService;
     runtimes: RuntimeProvider;
     reader?: ConversationHistoryReader;
+    volumeProvider?: VolumeProvider;
   }) {
     this.db = options.db;
     this.config = options.config;
     this.sessions = options.sessions;
     this.runtimes = options.runtimes;
+    this.volumeProvider = options.volumeProvider;
     this.reader = options.reader ?? new UnconfiguredConversationHistoryReader();
   }
 
@@ -144,29 +155,21 @@ export class DefaultHistoryService implements HistoryService {
       }
       cursor = { createdAt: decoded.payload.createdAt, id: decoded.payload.id };
     }
-    if (detail.session.opencodeSessionId === null) {
-      return MessageListSchema.parse({ items: [], nextCursor: null });
-    }
-    if (detail.session.deletingAt !== null) {
+    if (this.config.sandboxMode === 'scoped' && detail.session.deletingAt) {
       throw new ApiProblemError('SESSION_DELETING');
     }
-
-    const runtime = await this.ensureRuntimeForHistoryRead(detail.session, detail.runtime);
-    const rawMessages = await this.reader.listMessages({
-      ownerId: input.ownerId,
-      sessionId: input.sessionId,
-      opencodeSessionId: detail.session.opencodeSessionId,
-      runtimeId: runtime.id,
-      runtimeGeneration: runtime.generation,
-      agentEndpoint: runtime.agentEndpoint ?? '',
-    });
-    const messages = rawMessages.map((message) => MessageSchema.parse(message));
-    const page = paginateMessages({
-      messages,
-      limit: input.limit,
-      order,
-      cursor,
-    });
+    if (
+      detail.session.opencodeSessionId === null ||
+      (this.config.sandboxMode === 'scoped' &&
+        detail.session.opencodeSessionState === 'uninitialized')
+    ) {
+      return MessageListSchema.parse({ items: [], nextCursor: null });
+    }
+    if (detail.session.deletingAt !== null) throw new ApiProblemError('SESSION_DELETING');
+    const page =
+      this.config.sandboxMode === 'scoped'
+        ? await this.readScopedHistory(input, detail, cursor)
+        : await this.readLegacyHistory(input, detail, cursor, detail.session.opencodeSessionId);
     const nextCursor = page.nextCursor
       ? encodeListCursor(
           {
@@ -181,6 +184,100 @@ export class DefaultHistoryService implements HistoryService {
         )
       : null;
     return MessageListSchema.parse({ items: page.items, nextCursor });
+  }
+
+  private async readLegacyHistory(
+    input: ListMessagesServiceInput,
+    detail: SessionDetail,
+    cursor: { createdAt: number; id: string } | null,
+    opencodeSessionId: string,
+  ) {
+    const runtime = await this.ensureRuntimeForHistoryRead(detail.session, detail.runtime);
+    const messages = await this.reader.listMessages({
+      ownerId: input.ownerId,
+      sessionId: input.sessionId,
+      opencodeSessionId,
+      runtimeId: runtime.id,
+      runtimeGeneration: runtime.generation,
+      agentEndpoint: runtime.agentEndpoint,
+    });
+    return paginateMessages({
+      ...input,
+      cursor,
+      messages: messages.map((message) => MessageSchema.parse(message)),
+    });
+  }
+
+  private async readScopedHistory(
+    input: ListMessagesServiceInput,
+    detail: SessionDetail,
+    cursor: { createdAt: number; id: string } | null,
+  ) {
+    const { session, runtime, volume, activeTurn } = detail;
+    if (
+      runtime &&
+      volume &&
+      activeTurn?.status === 'running' &&
+      !session.cleanupStep &&
+      session.opencodeSessionId &&
+      this.volumeProvider
+    ) {
+      try {
+        const { ref, volume: drive } = buildScopedBootstrapInput({
+          config: this.config,
+          session,
+          runtime,
+          volume,
+        });
+        const status = await this.runtimes.describe(ref);
+        const attachment = classifyDriveAttachment(
+          drive,
+          await this.volumeProvider.describe(drive),
+          {
+            sandboxName: ref.sandboxName,
+            sandboxSessionId: ref.ownership.sandboxSessionId,
+          },
+        );
+        if (
+          status.endpoint &&
+          status.sessionStatus === 'running' &&
+          status.managedBy === 'cloud-opencode' &&
+          status.sessionId === session.id &&
+          status.runtimeId === runtime.id &&
+          status.runtimeGeneration === runtime.generation &&
+          status.region === drive.region &&
+          status.mounts['/vol']?.drive === drive.name &&
+          status.mounts['/vol']?.mode === 'read-write' &&
+          status.sandboxSessionId === ref.ownership.sandboxSessionId &&
+          attachment === 'attached'
+        ) {
+          const messages = await this.reader.listMessages({
+            ownerId: input.ownerId,
+            sessionId: session.id,
+            opencodeSessionId: session.opencodeSessionId,
+            runtimeId: runtime.id,
+            runtimeGeneration: runtime.generation,
+            agentEndpoint: status.endpoint,
+            timeoutMs: 10_000,
+            strict: true,
+          });
+          const current = await this.sessions.getDetail(input.ownerId, input.sessionId);
+          if (current.session.deletingAt || current.runtime?.id !== runtime.id) {
+            throw new ApiProblemError('HISTORY_UNAVAILABLE');
+          }
+          return paginateMessages({
+            ...input,
+            cursor,
+            messages: messages.map((message) => MessageSchema.parse(message)),
+          });
+        }
+      } catch {
+        // Fall back to a complete cache generation if live reads become unavailable.
+      }
+    }
+    const cached = await readMessageCachePage(this.db, { ...input, cursor });
+    if (!cached) throw new ApiProblemError('HISTORY_UNAVAILABLE');
+    return cached;
   }
 
   private async ensureRuntimeForHistoryRead(

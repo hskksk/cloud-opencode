@@ -139,6 +139,7 @@ export function createControlPlane(options: CreateControlPlaneOptions): ControlP
       config: options.config,
       sessions,
       runtimes: options.providers.runtimes,
+      volumeProvider: options.providers.volumes,
       ...(options.historyReader ? { reader: options.historyReader } : {}),
     });
   const outboxPublisher = new OutboxPublisher({
@@ -191,6 +192,7 @@ export function createControlPlane(options: CreateControlPlaneOptions): ControlP
       config: options.config,
       runtimes: options.providers.runtimes,
       volumes: options.providers.volumes,
+      historyReader: options.historyReader,
       realtime,
     }),
     new TurnInterruptHandler({

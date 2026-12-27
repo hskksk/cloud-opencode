@@ -3,12 +3,13 @@ import { schema, schemaTables } from '../src/index.js';
 import { camelizeRow, normalizeIdempotencyMethod, normalizeIdempotencyPath } from '../src/utils.js';
 
 describe('db package pure helpers', () => {
-  it('declares all 11 control tables', () => {
+  it('declares all 12 control tables', () => {
     expect(Object.keys(schema).sort()).toEqual(
       [
         'apiKeys',
         'idempotencyKeys',
         'managedSessions',
+        'messageCache',
         'operations',
         'outboxEvents',
         'owners',
@@ -19,7 +20,7 @@ describe('db package pure helpers', () => {
         'volumes',
       ].sort(),
     );
-    expect(schemaTables).toHaveLength(11);
+    expect(schemaTables).toHaveLength(12);
   });
 
   it('camelizes database rows without touching JSON values', () => {
