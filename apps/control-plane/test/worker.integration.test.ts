@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   ProblemSchema,
   RuntimeSchema,
@@ -68,6 +68,66 @@ async function withHarness<T>(
 }
 
 describeIntegration('control-plane outbox and operation worker integration', () => {
+  it('deletes a scoped Drive created after the provisioning lease was lost', async () => {
+    await withHarness(
+      {
+        configOverrides: {
+          sandboxMode: 'scoped',
+          sandboxTimeoutMs: 30_000,
+          turnTimeoutMs: 25_000,
+          workerRetryDelayMs: 0,
+        },
+      },
+      async (harness, app) => {
+        const token = harness.tokens.own_a;
+        const created = await request<Session>(app, 'POST', '/v1/sessions', {
+          token,
+          body: { title: 'Late Drive' },
+        });
+        const session = SessionSchema.parse(created.body);
+        const [provision] = await harness.adminSql`select id from control.operations
+        where session_id = ${session.id} and type = 'volume.provision'`;
+        if (typeof provision?.id !== 'string') throw new Error('missing provision operation');
+        const entered = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const volumes = harness.providers.volumes;
+        const create = volumes.create.bind(volumes);
+        const injected = vi.spyOn(volumes, 'create').mockImplementation(async (input) => {
+          entered.resolve();
+          await release.promise;
+          return create(input);
+        });
+        const worker = harness.container.worker;
+        const first = worker.handleMessage({ operationId: provision.id });
+        await entered.promise;
+        try {
+          await harness.adminSql`update control.operations set lease_expires_at = clock_timestamp() - interval '1 second'
+          where id = ${provision.id}`;
+          await recoverExpiredLeases(harness.db, 'reaper', { mode: 'requeue' });
+          await request(app, 'DELETE', `/v1/sessions/${session.id}`, { token });
+          const [deletion] = await harness.adminSql`select id from control.operations
+          where session_id = ${session.id} and type = 'session.delete'`;
+          if (typeof deletion?.id !== 'string') throw new Error('missing delete operation');
+          await expect(worker.handleMessage({ operationId: deletion.id })).rejects.toBeInstanceOf(
+            WorkerRetryError,
+          );
+          release.resolve();
+          await expect(first).resolves.toMatchObject({ outcome: 'lease_lost' });
+          await expect(worker.handleMessage({ operationId: deletion.id })).resolves.toMatchObject({
+            outcome: 'succeeded',
+          });
+          const [volume] =
+            await harness.adminSql`select state, provision_result from control.volumes where session_id = ${session.id}`;
+          expect(volume).toEqual({ state: 'deleted', provision_result: 'created' });
+          expect(injected).toHaveBeenCalledTimes(1);
+        } finally {
+          release.resolve();
+          await first;
+        }
+      },
+    );
+  });
+
   it('deduplicates concurrent enqueue and permits more waits than the failure limit', async () => {
     await withHarness({}, async (harness) => {
       const ownerId = 'own_a';

@@ -985,6 +985,7 @@ async function purgeTombstoneInTransaction(
     .set({
       activeTurnId: null,
       currentRuntimeId: null,
+      recoverTurnId: null,
       updatedAt: new Date(),
     })
     .where(and(eq(managedSessions.id, sessionId), eq(managedSessions.ownerId, ownerId)));

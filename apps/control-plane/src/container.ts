@@ -207,6 +207,7 @@ export function createControlPlane(options: CreateControlPlaneOptions): ControlP
       runtimeShutdown,
     }),
     new SessionDeleteHandler({
+      providers: options.providers,
       db: options.db,
       config: options.config,
       runtimeShutdown,
