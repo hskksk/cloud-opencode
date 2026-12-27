@@ -10,6 +10,8 @@ import {
   claimOperation,
   completeOperation,
   DbError,
+  enqueueOperationInTransaction,
+  withAppOwnerScope,
   recoverExpiredLeases,
 } from '@cloud-opencode/db';
 import { ProviderError } from '@cloud-opencode/runtime-provider';
@@ -66,6 +68,92 @@ async function withHarness<T>(
 }
 
 describeIntegration('control-plane outbox and operation worker integration', () => {
+  it('deduplicates concurrent enqueue and permits more waits than the failure limit', async () => {
+    await withHarness({}, async (harness) => {
+      const ownerId = 'own_a';
+      const input = { ownerId, type: 'test.wait', dedupeKey: 'same-work', maxAttempts: 1 };
+      const enqueue = () =>
+        withAppOwnerScope(harness.db, ownerId, (tx) => enqueueOperationInTransaction(tx, input));
+      const [first, second] = await Promise.all([enqueue(), enqueue()]);
+      expect(first.operation.id).toBe(second.operation.id);
+      expect(first.outbox.id).toBe(second.outbox.id);
+      expect([first, second].filter((result) => result.deduplicated)).toHaveLength(1);
+
+      let waitsRemaining = 6;
+      const worker = new OperationWorker({
+        db: harness.db,
+        workerId: 'waiting-worker',
+        handlers: [
+          {
+            types: [input.type],
+            async execute() {
+              return waitsRemaining-- > 0
+                ? { status: 'wait', delayMs: 0 }
+                : { status: 'succeeded' };
+            },
+          },
+        ],
+      });
+      const message = { operationId: first.operation.id };
+      for (let wait = 0; wait < 6; wait += 1) {
+        await expect(worker.handleMessage(message)).rejects.toBeInstanceOf(WorkerRetryError);
+      }
+      await expect(worker.handleMessage(message)).resolves.toMatchObject({ outcome: 'succeeded' });
+      const [finished] = await harness.adminSql`
+        select attempts, failure_count from control.operations where id = ${first.operation.id}
+      `;
+      expect(finished).toEqual({ attempts: 7, failure_count: 0 });
+    });
+  });
+
+  it('fences a same-worker redelivery after lease expiry', async () => {
+    await withHarness({}, async (harness) => {
+      const { operation } = await withAppOwnerScope(harness.db, 'own_a', (tx) =>
+        enqueueOperationInTransaction(tx, { ownerId: 'own_a', type: 'test.lease' }),
+      );
+      const entered = Promise.withResolvers<string>();
+      const release = Promise.withResolvers<void>();
+      let delivered = false;
+      const worker = new OperationWorker({
+        db: harness.db,
+        workerId: 'same-worker',
+        handlers: [
+          {
+            types: ['test.lease'],
+            async execute({ workerId }) {
+              if (!delivered) {
+                delivered = true;
+                entered.resolve(workerId);
+                await release.promise;
+              }
+              return { status: 'succeeded' };
+            },
+          },
+        ],
+      });
+      const message = { operationId: operation.id };
+      const first = worker.handleMessage(message);
+      try {
+        const originalLease = await entered.promise;
+        await harness.adminSql`update control.operations
+          set lease_expires_at = clock_timestamp() - interval '1 second'
+          where id = ${operation.id}`;
+        const recovered = await recoverExpiredLeases(harness.db, 'reaper', { mode: 'requeue' });
+        expect(recovered[0]?.failureCount).toBe(1);
+        await expect(worker.handleMessage(message)).resolves.toMatchObject({
+          outcome: 'succeeded',
+        });
+        const [row] = await harness.adminSql`select lease_owner, attempts
+          from control.operations where id = ${operation.id}`;
+        expect(row?.lease_owner).not.toBe(originalLease);
+        expect(row?.attempts).toBe(2);
+      } finally {
+        release.resolve();
+        await expect(first).resolves.toMatchObject({ outcome: 'lease_lost' });
+      }
+    });
+  });
+
   it('recovers an interrupted immediate publish via dispatcher and dedupes duplicate delivery', async () => {
     await withHarness({ afterCommit: () => {} }, async (harness, app) => {
       const created = await request<Session>(app, 'POST', '/v1/sessions', {

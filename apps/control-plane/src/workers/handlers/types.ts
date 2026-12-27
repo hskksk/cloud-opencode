@@ -11,7 +11,7 @@ export interface OperationHandlerContext {
 export type OperationHandlerOutcome =
   | { readonly status: 'succeeded' }
   | {
-      readonly status: 'retry';
+      readonly status: 'retry' | 'wait';
       readonly delayMs?: number;
       readonly headroomMs?: number;
       readonly error?: string;

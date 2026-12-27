@@ -1,6 +1,7 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { generateOperationId } from '@cloud-opencode/contracts';
 import {
+  setLocalOwner,
   withDispatcherScope,
   withScope,
   withWorkerOwnerScope,
@@ -23,12 +24,14 @@ export interface EnqueueOperationInput {
   traceId?: string | null;
   operationId?: string;
   outboxId?: string;
+  dedupeKey?: string;
   topic?: string;
 }
 
 export interface EnqueuedOperation {
   operation: OperationRow;
   outbox: OutboxEventRow;
+  deduplicated?: true;
 }
 
 /**
@@ -55,12 +58,38 @@ export async function enqueueOperationInTransaction(
     runtimeGeneration,
     state: 'queued',
     attempts: 0,
+    dedupeKey: input.dedupeKey,
     maxAttempts: input.maxAttempts ?? 5,
     ...(input.availableAt ? { availableAt: input.availableAt } : {}),
   };
-  const operationRows = await tx.insert(operations).values(operationValues).returning();
+  const insert = tx.insert(operations).values(operationValues);
+  const operationRows =
+    input.dedupeKey === undefined
+      ? await insert.returning()
+      : await insert
+          .onConflictDoNothing({
+            target: [operations.ownerId, operations.dedupeKey],
+            where: sql`dedupe_key is not null and state in ('queued', 'running')`,
+          })
+          .returning();
   const operation = operationRows[0];
   if (!operation) {
+    if (input.dedupeKey !== undefined) {
+      const [existing] = await tx
+        .select({ operation: operations, outbox: outboxEvents })
+        .from(operations)
+        .innerJoin(outboxEvents, eq(outboxEvents.operationId, operations.id))
+        .where(
+          and(eq(operations.ownerId, input.ownerId), eq(operations.dedupeKey, input.dedupeKey)),
+        )
+        .orderBy(
+          sql`(${operations.state} in ('queued', 'running')) desc`,
+          sql`${operations.createdAt} desc`,
+          sql`${operations.id} desc`,
+        )
+        .limit(1);
+      if (existing) return { ...existing, deduplicated: true };
+    }
     throw new DbError('INTERNAL_ERROR', 'Failed to insert operation');
   }
 
@@ -142,6 +171,8 @@ export async function claimOperation(
   return rows[0] ?? null;
 }
 
+type OperationExhausted = (tx: DbTransaction, operation: OperationRow) => Promise<void>;
+
 export interface RecoverExpiredLeasesOptions {
   limit?: number;
   /** Defaults to needs_attention; requeue still degrades rows at max_attempts. */
@@ -149,6 +180,7 @@ export interface RecoverExpiredLeasesOptions {
   retryDelayMs?: number;
   headroomMs?: number;
   error?: string;
+  onExhausted?: OperationExhausted;
 }
 
 /**
@@ -179,18 +211,19 @@ export async function recoverExpiredLeases(
       )
       update control.operations as op
       set state = case
-            when op.attempts >= op.max_attempts or ${mode}::text = 'needs_attention'
+            when op.failure_count + 1 >= op.max_attempts or ${mode}::text = 'needs_attention'
               then 'needs_attention'
             else 'queued'
           end,
           lease_owner = ${workerId},
+          failure_count = op.failure_count + 1,
           lease_expires_at = case
-            when op.attempts >= op.max_attempts or ${mode}::text = 'needs_attention'
+            when op.failure_count + 1 >= op.max_attempts or ${mode}::text = 'needs_attention'
               then null
             else now() + (${totalDelayMs}::int * interval '1 millisecond')
           end,
           available_at = case
-            when op.attempts >= op.max_attempts or ${mode}::text = 'needs_attention'
+            when op.failure_count + 1 >= op.max_attempts or ${mode}::text = 'needs_attention'
               then op.available_at
             else now() + (${retryDelayMs}::int * interval '1 millisecond')
           end,
@@ -200,7 +233,15 @@ export async function recoverExpiredLeases(
       where op.id = expired.id
       returning op.*
     `);
-    return camelizeRows<OperationRow>(Array.from(result) as Record<string, unknown>[]);
+    const recovered = camelizeRows<OperationRow>(Array.from(result) as Record<string, unknown>[]);
+    if (options.onExhausted) {
+      for (const operation of recovered) {
+        if (operation.state !== 'needs_attention') continue;
+        await setLocalOwner(tx, operation.ownerId);
+        await options.onExhausted(tx, operation);
+      }
+    }
+    return recovered;
   });
 }
 
@@ -215,6 +256,8 @@ export interface CompleteOperationInput {
   workerId: string;
   operationId: string;
   state: 'succeeded' | 'failed' | 'cancelled' | 'needs_attention';
+  attempt?: number;
+  onExhausted?: OperationExhausted;
   lastError?: string | null;
 }
 
@@ -241,6 +284,14 @@ export async function completeOperation(
     if (operation.state !== 'running' && operation.state !== 'queued') {
       throw new DbError('ILLEGAL_TRANSITION', `Operation state ${operation.state} cannot complete`);
     }
+    if (
+      input.attempt !== undefined &&
+      (operation.state !== 'running' ||
+        operation.attempts !== input.attempt ||
+        operation.leaseExpiresAt === null)
+    ) {
+      throw new DbError('OPERATION_LEASE_MISMATCH', 'Operation claim is no longer current');
+    }
     const updated = await tx
       .update(operations)
       .set({
@@ -254,6 +305,10 @@ export async function completeOperation(
           eq(operations.id, input.operationId),
           eq(operations.ownerId, input.ownerId),
           eq(operations.leaseOwner, input.workerId),
+          input.attempt === undefined ? undefined : eq(operations.attempts, input.attempt),
+          input.attempt === undefined
+            ? undefined
+            : sql`${operations.leaseExpiresAt} > clock_timestamp()`,
         ),
       )
       .returning();
@@ -261,6 +316,7 @@ export async function completeOperation(
     if (!row) {
       throw new DbError('OPERATION_LEASE_MISMATCH', 'Operation lease lost');
     }
+    if (row.state === 'needs_attention') await input.onExhausted?.(tx, row);
     return row;
   });
 }
@@ -273,6 +329,9 @@ export interface RequeueOperationInput {
   headroomMs?: number;
   error?: string | null;
   maxAttempts?: number;
+  attempt?: number;
+  waiting?: boolean;
+  onExhausted?: OperationExhausted;
 }
 
 export async function requeueOperation(
@@ -298,12 +357,22 @@ export async function requeueOperation(
     if (operation.state !== 'running' && operation.state !== 'queued') {
       throw new DbError('ILLEGAL_TRANSITION', `Operation state ${operation.state} cannot requeue`);
     }
+    if (
+      input.attempt !== undefined &&
+      (operation.state !== 'running' ||
+        operation.attempts !== input.attempt ||
+        operation.leaseExpiresAt === null)
+    ) {
+      throw new DbError('OPERATION_LEASE_MISMATCH', 'Operation claim is no longer current');
+    }
     const maxAttempts = input.maxAttempts ?? operation.maxAttempts;
-    const needsAttention = operation.attempts >= maxAttempts;
+    const failureCount = operation.failureCount + (input.waiting ? 0 : 1);
+    const needsAttention = !input.waiting && failureCount >= maxAttempts;
     const updated = await tx
       .update(operations)
       .set({
         state: needsAttention ? 'needs_attention' : 'queued',
+        failureCount,
         availableAt: needsAttention ? operation.availableAt : new Date(Date.now() + delayMs),
         leaseOwner: input.workerId,
         leaseExpiresAt: needsAttention ? null : new Date(Date.now() + delayMs + headroomMs),
@@ -315,6 +384,10 @@ export async function requeueOperation(
           eq(operations.id, input.operationId),
           eq(operations.ownerId, input.ownerId),
           eq(operations.leaseOwner, input.workerId),
+          input.attempt === undefined ? undefined : eq(operations.attempts, input.attempt),
+          input.attempt === undefined
+            ? undefined
+            : sql`${operations.leaseExpiresAt} > clock_timestamp()`,
         ),
       )
       .returning();
@@ -322,6 +395,7 @@ export async function requeueOperation(
     if (!row) {
       throw new DbError('OPERATION_LEASE_MISMATCH', 'Operation lease lost');
     }
+    if (needsAttention) await input.onExhausted?.(tx, row);
     return { operation: row, needsAttention };
   });
 }
