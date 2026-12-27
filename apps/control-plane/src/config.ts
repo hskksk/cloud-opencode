@@ -1,6 +1,16 @@
 import { createHmac } from 'node:crypto';
 
+export type SandboxMode = 'legacy' | 'scoped';
+
+interface TurnLimits {
+  readonly turnTimeoutMs: number;
+  readonly sandboxTimeoutMs: number;
+}
+
+const scopedTurnLimits: TurnLimits = { turnTimeoutMs: 1_500_000, sandboxTimeoutMs: 1_800_000 };
+
 export interface ControlPlaneConfig {
+  readonly sandboxMode?: SandboxMode;
   readonly apiKeyPepper: string;
   readonly cursorSecret: string;
   readonly runtimeTokenSecret: string;
@@ -84,6 +94,61 @@ function intFromEnv(
     throw new Error(`${name} must be <= ${options.max}`);
   }
   return parsed;
+}
+
+export function validateScopedTurnLimits(limits: {
+  readonly turnTimeoutMs?: number;
+  readonly sandboxTimeoutMs: number;
+}): void {
+  const { turnTimeoutMs = scopedTurnLimits.turnTimeoutMs, sandboxTimeoutMs } = limits;
+  if (!Number.isSafeInteger(turnTimeoutMs) || turnTimeoutMs <= 0) {
+    throw new Error('TURN_TIMEOUT_MS must be a positive safe integer');
+  }
+  if (!Number.isSafeInteger(sandboxTimeoutMs) || sandboxTimeoutMs <= 0) {
+    throw new Error('SANDBOX_TIMEOUT_MS must be a positive safe integer');
+  }
+  if (turnTimeoutMs >= sandboxTimeoutMs) {
+    throw new Error('TURN_TIMEOUT_MS must be less than SANDBOX_TIMEOUT_MS in scoped mode');
+  }
+}
+
+export function parseTurnLimits(
+  env: NodeJS.ProcessEnv,
+): TurnLimits & { readonly sandboxMode: SandboxMode } {
+  const sandboxMode = optionalString(env, 'SANDBOX_MODE') ?? 'legacy';
+  if (sandboxMode !== 'legacy' && sandboxMode !== 'scoped') {
+    throw new Error('SANDBOX_MODE must be legacy or scoped');
+  }
+  const defaults =
+    sandboxMode === 'scoped'
+      ? scopedTurnLimits
+      : { turnTimeoutMs: 3_600_000, sandboxTimeoutMs: 300_000 };
+  const limits = {
+    sandboxMode,
+    turnTimeoutMs: intFromEnv(env, 'TURN_TIMEOUT_MS', defaults.turnTimeoutMs, { min: 1 }),
+    sandboxTimeoutMs: intFromEnv(env, 'SANDBOX_TIMEOUT_MS', defaults.sandboxTimeoutMs, { min: 1 }),
+  };
+  if (sandboxMode === 'scoped') validateScopedTurnLimits(limits);
+  return { ...limits, sandboxMode };
+}
+
+export function computeDeadline(
+  limits: TurnLimits,
+  createdAt: Date,
+  expiresAt?: Date,
+  previousDeadlineAt?: Date,
+): { readonly deadlineAt: Date; readonly stopBy: Date } {
+  const reserve = limits.sandboxTimeoutMs - limits.turnTimeoutMs;
+  const expiry = expiresAt?.getTime() ?? Infinity;
+  const deadline = Math.min(
+    createdAt.getTime() + limits.turnTimeoutMs,
+    expiry - reserve,
+    previousDeadlineAt?.getTime() ?? Infinity,
+  );
+  return {
+    deadlineAt: new Date(deadline),
+    stopBy: new Date(Math.min(deadline + reserve, expiry)),
+  };
 }
 
 function listFromEnv(raw: string | undefined): string[] {
@@ -205,7 +270,7 @@ export function loadConfigFromEnv(
     queueTopic: optionalString(env, 'QUEUE_TOPIC') ?? 'control-operations',
     sandboxRegion: optionalString(env, 'SANDBOX_REGION') ?? 'hnd1',
     sandboxImage: optionalString(env, 'SANDBOX_IMAGE'),
-    sandboxTimeoutMs: intFromEnv(env, 'SANDBOX_TIMEOUT_MS', 300_000, { min: 1 }),
+    ...parseTurnLimits(env),
     agentPort: intFromEnv(env, 'RUNTIME_AGENT_PORT', 8080, { min: 1, max: 65_535 }),
     opencodeVersion: optionalString(env, 'OPENCODE_VERSION') ?? '2.6.7',
     opencodeGoApiKey: optionalString(env, 'OPENCODE_GO_API_KEY'),
@@ -224,7 +289,6 @@ export function loadConfigFromEnv(
     workerId: optionalString(env, 'WORKER_ID'),
     supabaseUrl: optionalString(env, 'SUPABASE_URL'),
     supabaseSecretKey: optionalString(env, 'SUPABASE_SECRET_KEY'),
-    turnTimeoutMs: intFromEnv(env, 'TURN_TIMEOUT_MS', 3_600_000, { min: 1 }),
     promptReconcileTimeoutMs: intFromEnv(env, 'PROMPT_RECONCILE_TIMEOUT_MS', 300_000, { min: 1 }),
     relayCloseMarginMs: intFromEnv(env, 'RELAY_CLOSE_MARGIN_MS', 30_000, { min: 0 }),
     relayMaxDurationMs: intFromEnv(env, 'RELAY_MAX_DURATION_MS', 300_000, { min: 1 }),

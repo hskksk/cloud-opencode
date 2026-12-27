@@ -9,11 +9,13 @@ import {
   type Message,
 } from '@cloud-opencode/contracts';
 import {
+  computeDeadline,
   deriveRuntimeToken,
   isRepositoryAllowed,
   loadConfigFromEnv,
   normalizeGithubRepository,
   parseGithubAllowedRepositories,
+  parseTurnLimits,
 } from '../src/config.js';
 import {
   negotiateEventAccept,
@@ -319,5 +321,60 @@ describe('fake queue and queue message validation', () => {
     });
     expect(() => parseOperationQueueMessage({})).toThrow(/operationId/);
     expect(() => parseOperationQueueMessage(null)).toThrow();
+  });
+});
+
+describe('Turn limits', () => {
+  it('keeps legacy defaults and accepts existing legacy overrides', () => {
+    expect(parseTurnLimits({})).toEqual({
+      sandboxMode: 'legacy',
+      turnTimeoutMs: 3_600_000,
+      sandboxTimeoutMs: 300_000,
+    });
+    expect(
+      parseTurnLimits({ TURN_TIMEOUT_MS: '60000', SANDBOX_TIMEOUT_MS: '50000' }),
+    ).toMatchObject({ turnTimeoutMs: 60_000, sandboxTimeoutMs: 50_000 });
+  });
+
+  it('defaults scoped Turns to 25 minutes within a 30 minute Sandbox', () => {
+    expect(parseTurnLimits({ SANDBOX_MODE: 'scoped' })).toEqual({
+      sandboxMode: 'scoped',
+      turnTimeoutMs: 1_500_000,
+      sandboxTimeoutMs: 1_800_000,
+    });
+  });
+
+  it.each([
+    ['30000', '30000'],
+    ['30001', '30000'],
+    ['0', '30000'],
+    ['25000.5', '30000'],
+    ['25000', '9007199254740992'],
+  ])('rejects scoped limits %s / %s', (turn, sandbox) => {
+    expect(() =>
+      parseTurnLimits({
+        SANDBOX_MODE: 'scoped',
+        TURN_TIMEOUT_MS: turn,
+        SANDBOX_TIMEOUT_MS: sandbox,
+      }),
+    ).toThrow();
+  });
+
+  it('uses a shorter observed expiry and never extends a persisted deadline', () => {
+    const limits = parseTurnLimits({
+      SANDBOX_MODE: 'scoped',
+      TURN_TIMEOUT_MS: '25000',
+      SANDBOX_TIMEOUT_MS: '30000',
+    });
+    const createdAt = new Date(10_000);
+    expect(computeDeadline(limits, createdAt)).toEqual({
+      deadlineAt: new Date(35_000),
+      stopBy: new Date(40_000),
+    });
+    const shortened = computeDeadline(limits, createdAt, new Date(38_000));
+    expect(shortened).toEqual({ deadlineAt: new Date(33_000), stopBy: new Date(38_000) });
+    expect(computeDeadline(limits, createdAt, new Date(45_000), shortened.deadlineAt)).toEqual(
+      shortened,
+    );
   });
 });
