@@ -68,6 +68,7 @@ export interface FakeSandboxRecord {
   createdAt: number;
   startedAt: number;
   expiresAt: number | null;
+  stopReason?: string;
   driveName: string | null;
   agentRunning: boolean;
   opencodeReady: boolean;
@@ -398,6 +399,10 @@ class FakeSandboxHandle implements BackendSandboxHandle {
 
   get startedAt(): string | null {
     return new Date(this.record.startedAt).toISOString();
+  }
+
+  get stopReason(): string | null {
+    return this.record.stopReason ?? null;
   }
 
   get expiresAt(): string | null {
