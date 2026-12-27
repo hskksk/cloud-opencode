@@ -57,6 +57,7 @@ export interface BackendSandboxHandle {
   readonly sessionId: string | null;
   readonly startedAt: string | null;
   readonly expiresAt: string | null;
+  readonly stopReason?: string | null;
   endpoint(port: number): string | null;
   stop(): Promise<void>;
   delete(opts: { deleteOrphanSnapshots: boolean }): Promise<void>;
@@ -67,7 +68,7 @@ export interface BackendSandboxHandle {
 export interface RuntimeBackend {
   readonly clock?: RuntimeClock;
   /** Retrieve an existing Sandbox without resuming it. Missing returns null. */
-  get(name: string): Promise<BackendSandboxHandle | null>;
+  get(name: string, expectedSessionId?: string): Promise<BackendSandboxHandle | null>;
   create(params: BackendCreateSandboxParams): Promise<BackendSandboxHandle>;
   /** List snapshots filtered by sandbox name. List errors must throw, never return []. */
   listSnapshotsBySandboxName(name: string): Promise<readonly BackendSnapshotSummary[]>;
@@ -158,6 +159,55 @@ function assertSandboxOwnership(handle: BackendSandboxHandle, ref: RuntimeRef): 
     );
   }
   return parsed;
+}
+
+function assertMutationOwnership(handle: BackendSandboxHandle, ref: RuntimeRef): void {
+  const parsed = assertSandboxOwnership(handle, ref);
+  if (
+    parsed.managedBy !== MANAGED_BY_VALUE ||
+    parsed.sessionId !== ref.sessionId ||
+    handle.name !== ref.sandboxName
+  ) {
+    throw new ProviderError('SANDBOX_OWNERSHIP_MISMATCH', 'Sandbox ownership tags do not match');
+  }
+  if (parsed.generation !== null && parsed.generation > ref.generation) {
+    throw new ProviderError('STALE_RUNTIME_GENERATION', 'Sandbox belongs to a newer generation');
+  }
+  if (parsed.generation !== ref.generation) {
+    throw new ProviderError('RUNTIME_GENERATION_CONFLICT', 'Sandbox generation does not match');
+  }
+  if (parsed.runtimeId !== ref.runtimeId) {
+    throw new ProviderError('RUNTIME_ID_MISMATCH', 'Runtime ID does not match the Sandbox');
+  }
+  assertSandboxRegion(handle, ref);
+  if (ref.ownership) {
+    if (handle.sessionId !== ref.ownership.sandboxSessionId) {
+      throw new ProviderError('SANDBOX_OWNERSHIP_MISMATCH', 'Sandbox session ID does not match');
+    }
+    assertReadWriteDriveMount(handle, ref.ownership.driveName);
+  }
+}
+
+export type DriveAttachment = 'missing' | 'released' | 'attached' | 'unconfirmed' | 'mismatch';
+
+export function classifyDriveAttachment(
+  volume: VolumeRef,
+  live: VolumeStatus,
+  expected?: { sandboxName: string; sandboxSessionId: string },
+): DriveAttachment {
+  if (!live.exists) return 'missing';
+  if (live.name !== volume.name || live.region !== volume.region) return 'mismatch';
+  const { currentSessionId, currentSandboxName } = live;
+  if (currentSessionId === null && currentSandboxName === null) {
+    return live.attachedReadWrite ? 'unconfirmed' : 'released';
+  }
+  if (currentSessionId === null || currentSandboxName === null || !live.attachedReadWrite) {
+    return 'unconfirmed';
+  }
+  return expected?.sandboxName === currentSandboxName &&
+    expected.sandboxSessionId === currentSessionId
+    ? 'attached'
+    : 'mismatch';
 }
 
 function assertSandboxRegion(handle: BackendSandboxHandle, ref: RuntimeRef): void {
@@ -333,8 +383,10 @@ export class RuntimeProviderCore implements RuntimeProvider {
     return this.createAndBootstrap(input, 'recreated');
   }
 
-  async describe(ref: Pick<RuntimeRef, 'sandboxName' | 'agentPort'>): Promise<RuntimeStatus> {
-    const handle = await this.backend.get(ref.sandboxName);
+  async describe(
+    ref: Pick<RuntimeRef, 'sandboxName' | 'agentPort' | 'ownership'>,
+  ): Promise<RuntimeStatus> {
+    const handle = await this.backend.get(ref.sandboxName, ref.ownership?.sandboxSessionId);
     if (handle === null) {
       return {
         exists: false,
@@ -346,6 +398,9 @@ export class RuntimeProviderCore implements RuntimeProvider {
         region: null,
         runtimeGeneration: null,
         runtimeId: null,
+        managedBy: null,
+        sessionId: null,
+        stopReason: null,
         mounts: {},
         activeReadWriteMounts: [],
         expiresAt: null,
@@ -368,6 +423,9 @@ export class RuntimeProviderCore implements RuntimeProvider {
       region: handle.region,
       runtimeGeneration: parsed.generation,
       runtimeId: parsed.runtimeId,
+      managedBy: parsed.managedBy,
+      sessionId: parsed.sessionId,
+      stopReason: handle.stopReason ?? null,
       mounts,
       activeReadWriteMounts: activeMounts,
       expiresAt: handle.expiresAt,
@@ -413,35 +471,20 @@ export class RuntimeProviderCore implements RuntimeProvider {
   }
 
   async stop(ref: RuntimeRef): Promise<void> {
-    const handle = await this.backend.get(ref.sandboxName);
+    const handle = await this.backend.get(ref.sandboxName, ref.ownership?.sandboxSessionId);
     if (handle === null) return;
-    assertSandboxOwnership(handle, ref);
-    const parsed = parseSandboxTags(handle.tags);
-    if (parsed.generation !== null && parsed.generation > ref.generation) {
-      throw new ProviderError(
-        'STALE_RUNTIME_GENERATION',
-        `Runtime generation ${ref.generation} is older than the Sandbox generation ${parsed.generation}`,
-      );
-    }
-    if (
-      parsed.generation === ref.generation &&
-      parsed.runtimeId !== null &&
-      parsed.runtimeId !== ref.runtimeId
-    ) {
-      throw new ProviderError('RUNTIME_ID_MISMATCH', 'Runtime ID does not match the Sandbox');
-    }
-    if (isTerminalSessionStatus(handle.status)) {
-      return;
-    }
+    assertMutationOwnership(handle, ref);
+    if (isTerminalSessionStatus(handle.status)) return;
+    await this.assertScopedDriveAttachment(ref, 'attached');
     try {
       await handle.stop();
     } catch (error) {
       throw wrapProviderError(error, 'Failed to stop Sandbox');
     }
-    const fresh = await this.backend.get(ref.sandboxName);
-    if (fresh === null || isTerminalSessionStatus(fresh.status)) {
-      return;
-    }
+    const fresh = await this.backend.get(ref.sandboxName, ref.ownership?.sandboxSessionId);
+    if (fresh === null) return;
+    assertMutationOwnership(fresh, ref);
+    if (isTerminalSessionStatus(fresh.status)) return;
     throw new ProviderError(
       'RUNTIME_STOP_NOT_CONFIRMED',
       `Sandbox ${ref.sandboxName} is still ${fresh.status} after stop`,
@@ -450,8 +493,9 @@ export class RuntimeProviderCore implements RuntimeProvider {
   }
 
   async delete(ref: RuntimeRef): Promise<void> {
-    const handle = await this.backend.get(ref.sandboxName);
+    const handle = await this.backend.get(ref.sandboxName, ref.ownership?.sandboxSessionId);
     if (handle === null) {
+      if (ref.ownership) return;
       try {
         await this.backend.deleteSnapshotsBySandboxName(ref.sandboxName);
       } catch (error) {
@@ -464,21 +508,13 @@ export class RuntimeProviderCore implements RuntimeProvider {
       }
       return;
     }
-    assertSandboxOwnership(handle, ref);
-    const parsed = parseSandboxTags(handle.tags);
-    if (parsed.generation !== null && parsed.generation > ref.generation) {
-      throw new ProviderError(
-        'STALE_RUNTIME_GENERATION',
-        `Runtime generation ${ref.generation} is older than the Sandbox generation ${parsed.generation}`,
-      );
+    assertMutationOwnership(handle, ref);
+    if (ref.ownership && !isTerminalSessionStatus(handle.status)) {
+      throw new ProviderError('RUNTIME_STOP_NOT_CONFIRMED', 'Sandbox is still running', {
+        retryable: true,
+      });
     }
-    if (
-      parsed.generation === ref.generation &&
-      parsed.runtimeId !== null &&
-      parsed.runtimeId !== ref.runtimeId
-    ) {
-      throw new ProviderError('RUNTIME_ID_MISMATCH', 'Runtime ID does not match the Sandbox');
-    }
+    await this.assertScopedDriveAttachment(ref, 'released');
     try {
       await handle.delete({ deleteOrphanSnapshots: true });
     } catch (error) {
@@ -501,6 +537,29 @@ export class RuntimeProviderCore implements RuntimeProvider {
       });
     }
     return snapshots.every((snapshot) => snapshot.status === 'deleted');
+  }
+
+  private async assertScopedDriveAttachment(
+    ref: RuntimeRef,
+    expectedState: 'attached' | 'released',
+  ): Promise<void> {
+    if (!ref.ownership) return;
+    const volume = { sessionId: ref.sessionId, name: ref.ownership.driveName, region: ref.region };
+    const state = classifyDriveAttachment(volume, await this.volumes.describe(volume), {
+      sandboxName: ref.sandboxName,
+      sandboxSessionId: ref.ownership.sandboxSessionId,
+    });
+    if (state === expectedState) return;
+    if (state === 'mismatch') {
+      throw new ProviderError(
+        'SANDBOX_OWNERSHIP_MISMATCH',
+        'Drive attachment does not match the Sandbox',
+      );
+    }
+    if (state === 'missing') throw new ProviderError('VOLUME_NOT_FOUND', 'Drive is missing');
+    throw new ProviderError('VOLUME_IN_USE', 'Drive attachment is not confirmed', {
+      retryable: true,
+    });
   }
 
   private async verifyVolumeForEnsure(input: EnsureRuntimeInput): Promise<VolumeStatus> {
