@@ -204,7 +204,11 @@ export class DefaultReaperService {
     let observedAliveRuntimes = 0;
     let scheduledRuntimeStops = 0;
     if (this.config.sandboxMode === 'scoped') {
-      const publish = (outbox: OutboxEventRow) => this.outboxPublisher.publish(outbox);
+      const publish = async (outbox: OutboxEventRow) => {
+        const result = await this.outboxPublisher.publish(outbox);
+        if (result.status === 'failed') errors.push('publish_scoped_reaper_outbox');
+        return result;
+      };
       try {
         const result = await recoverScopedSessions({ db: this.db, workerId, now, limit, publish });
         recoveredTurns = result.scheduled;
@@ -263,6 +267,23 @@ export class DefaultReaperService {
       purgedTombstones = await this.gcTombstones(workerId, now, limit);
     } catch (error) {
       errors.push(`gc_tombstones:${safeErrorSummary(error)}`);
+    }
+
+    if (
+      this.config.sandboxMode === 'scoped' &&
+      errors.length === 0 &&
+      dispatchedOutbox.failed === 0 &&
+      staleOutboxPublishFailed === 0
+    ) {
+      try {
+        await withWorkerScope(this.db, workerId, (tx) =>
+          tx.execute(sql`
+          update control.reaper_scan set last_success_at = clock_timestamp() where id = 1
+        `),
+        );
+      } catch (error) {
+        errors.push(`record_reaper_success:${safeErrorSummary(error)}`);
+      }
     }
 
     const summary: ReaperRunSummary = {

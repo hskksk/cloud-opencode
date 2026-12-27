@@ -727,3 +727,20 @@ docker rm -f cloud-opencode-restore-pg
 
 Postmortem には secret、API key、DB URL、prompt 本文、event payload 全文を記載しません。
 必要な場合は `[REDACTED]` と ID / 時刻だけを残します。
+
+### scoped Reaper の毎分実行
+
+M2 の切替前に、Control Plane に `REAPER_CRON_SECRET` を設定し、Supabase Vault に同じ値を `reaper_cron_secret` として登録します。Vault の `reaper_cron_url` には Control Plane の `/api/cron/reaper` の HTTPS URL を登録します。検証環境で `pg_cron` と `pg_net` を有効にし、M2 で毎分の POST を設定します。
+
+```sql
+select cron.schedule('cloud-opencode-scoped-reaper', '* * * * *', $$
+  select net.http_post(
+    url := (select decrypted_secret from vault.decrypted_secrets where name = 'reaper_cron_url'),
+    headers := jsonb_build_object('Authorization', 'Bearer ' ||
+      (select decrypted_secret from vault.decrypted_secrets where name = 'reaper_cron_secret')),
+    body := '{}'::jsonb
+  );
+$$);
+```
+
+202 は Queue への登録を示します。処理の完了は `control.reaper_scan.last_success_at` で確認します。停止時は `cron.unschedule('cloud-opencode-scoped-reaper')` を実行します。鍵更新時はスケジュールを停止し、Vault と Control Plane の値を揃え、認証済み POST が 202 を返してから再開します。旧 Vercel スケジュールを使う間は `CRON_SECRET` を設定します。scoped への切替時は旧スケジュールの停止も確認します。
