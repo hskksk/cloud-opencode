@@ -11,6 +11,7 @@ import {
   claimOperation,
   claimBootstrap,
   claimCreate,
+  completeScopedRecovery,
   finalizeScopedTurn,
   reserveTurnRuntime,
   withAppOwnerScope,
@@ -190,6 +191,58 @@ describeIntegration(
       expect(await withAppOwnerScope(db, ownerId, (tx) => claimBootstrap(tx, runtimeTarget))).toBe(
         true,
       );
+    });
+
+    it('requires dirty recovery evidence and replays a committed recovery receipt', async () => {
+      const ownerId = 'own_a';
+      const created = await sessions.create({ ownerId });
+      const sessionId = created.session.id;
+      await adminSql`update control.volumes set state = 'ready' where id = ${created.volume.id}`;
+      const { turn, session } = await turns.accept({
+        ownerId,
+        sessionId,
+        text: 'test recovery',
+        scoped: { deadlineAt: (now) => new Date(now.getTime() + 60_000) },
+      });
+      const reserved = await withAppOwnerScope(db, ownerId, (tx) =>
+        reserveTurnRuntime(tx, { ownerId, sessionId, turnId: turn.id }, async () => {}),
+      );
+      if (!reserved || !session.opencodeSessionId) throw new Error('missing recovery fixture');
+      const cursor = { aggregateID: session.opencodeSessionId, seq: 47 };
+      await adminSql`update control.managed_sessions
+        set db_dirty = true, opencode_durable_cursor = ${adminSql.json(cursor)} where id = ${sessionId}`;
+      const request = {
+        sessionId,
+        turnId: turn.id,
+        runtimeGeneration: reserved.runtime.generation,
+        recoverTurnId: null,
+        expectedCursor: cursor,
+        observedCursor: { ...cursor, seq: 52 },
+        oldGeneration: null,
+        reconciledAgentSeq: null,
+        endCursor: null,
+      };
+      const recover = (body = request) =>
+        withAppOwnerScope(db, ownerId, (tx) =>
+          completeScopedRecovery(tx, ownerId, reserved.runtime.id, body),
+        );
+      await expectDbError(
+        recover({ ...request, observedCursor: { ...cursor, seq: 42 } }),
+        'SESSION_RECOVERY_REQUIRED',
+      );
+      const result = await recover();
+      expect(result.response).toEqual({ ok: true, action: 'continue', confirmedCursor: cursor });
+      expect(await recover()).toEqual(result);
+      await expectDbError(
+        recover({ ...request, observedCursor: cursor }),
+        'SESSION_RECOVERY_REQUIRED',
+      );
+      const updated = await getSessionById(db, ownerId, sessionId);
+      expect(updated).toMatchObject({
+        dbDirty: false,
+        recoverTurnId: null,
+        opencodeDurableCursor: cursor,
+      });
     });
 
     it('persists and replays execution ACK before verified scoped terminal commit', async () => {

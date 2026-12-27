@@ -2,6 +2,9 @@ import {
   EventBatchResponseSchema,
   IdleResponseSchema,
   PromptAcceptedResponseSchema,
+  ScopedRecoveryResponseSchema,
+  type ScopedRecoveryRequest,
+  type ScopedRecoveryResponse,
   type EventBatchRequest,
   type EventBatchResponse,
   type HeartbeatRequest,
@@ -24,6 +27,11 @@ export interface ControlPlaneClient {
     body: RuntimeReadyRequest,
     options?: ControlPlaneRequestOptions,
   ): Promise<void>;
+  recoveryComplete(
+    runtimeId: string,
+    body: ScopedRecoveryRequest,
+    options?: ControlPlaneRequestOptions,
+  ): Promise<ScopedRecoveryResponse>;
   timeout(
     runtimeId: string,
     turnId: string,
@@ -195,6 +203,21 @@ export class ControlPlaneHttpClient implements ControlPlaneClient {
     options?: ControlPlaneRequestOptions,
   ): Promise<void> {
     await this.request(this.runtimeUrl('/ready'), body, options);
+  }
+
+  async recoveryComplete(
+    _runtimeId: string,
+    body: ScopedRecoveryRequest,
+    options?: ControlPlaneRequestOptions,
+  ): Promise<ScopedRecoveryResponse> {
+    const parsed = await this.request(this.runtimeUrl('/recovery-complete'), body, options);
+    const result = ScopedRecoveryResponseSchema.safeParse(parsed);
+    if (!result.success) {
+      throw new ControlPlaneHttpError('INVALID_RESPONSE', 'Invalid recovery response', {
+        retryable: true,
+      });
+    }
+    return result.data;
   }
 
   async timeout(

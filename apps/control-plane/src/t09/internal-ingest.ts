@@ -13,11 +13,14 @@ import {
   type PromptAcceptedRequest,
   type PromptAcceptedResponse,
   type RuntimeReadyRequest,
+  type ScopedRecoveryRequest,
+  type ScopedRecoveryResponse,
 } from '@cloud-opencode/contracts';
 import {
   DbError,
   JournalWriter,
   beginReconciliationInTransaction,
+  completeScopedRecovery,
   enqueueOperationInTransaction,
   getTurnById,
   requestFinish,
@@ -79,6 +82,8 @@ function mapDbError(error: unknown): never {
         throw new InternalApiError('STALE_RUNTIME_GENERATION', { detail: error.message });
       case 'TURN_NOT_FOUND':
         throw new InternalApiError('TURN_NOT_FOUND', { detail: error.message });
+      case 'SESSION_RECOVERY_REQUIRED':
+        throw new InternalApiError('SESSION_RECOVERY_REQUIRED', { detail: error.message });
       case 'SESSION_NOT_FOUND':
         throw new InternalApiError('SESSION_NOT_FOUND', { detail: error.message });
       default:
@@ -406,6 +411,24 @@ export class InternalIngestServiceImpl implements InternalIngestService {
         await this.wake(turnId, outcome.eventSeq);
       }
       return { action: outcome.action };
+    } catch (error) {
+      mapDbError(error);
+    }
+  }
+
+  async recoveryComplete(
+    runtimeId: string,
+    body: ScopedRecoveryRequest,
+    token: string,
+  ): Promise<ScopedRecoveryResponse> {
+    const runtime = await this.authenticate(runtimeId, token);
+    this.assertGeneration(runtime, body.sessionId, body.runtimeGeneration);
+    try {
+      const result = await withAppOwnerScope(this.db, runtime.ownerId, (tx) =>
+        completeScopedRecovery(tx, runtime.ownerId, runtime.id, body),
+      );
+      await this.publish(result.finish?.finish.outbox);
+      return result.response;
     } catch (error) {
       mapDbError(error);
     }
