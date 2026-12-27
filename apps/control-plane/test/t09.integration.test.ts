@@ -8,6 +8,7 @@ import {
   PromptAcceptedResponseSchema,
   RuntimeStartingStepSchema,
   SessionSchema,
+  SessionResponseSchema,
   ScopedSessionSchema,
   TurnListSchema,
   TurnSchema,
@@ -201,7 +202,7 @@ async function withT09<T>(
       },
     });
     expect(created.status).toBe(201);
-    const session = SessionSchema.parse(created.body);
+    const session = SessionResponseSchema.parse(created.body);
     await drainQueue();
     return session.id;
   };
@@ -354,6 +355,182 @@ async function getEvents(
 }
 
 describeIntegration('T09 Turn execution / Event Ingest / SSE Relay', () => {
+  it('completes two scoped Turns on distinct Sandboxes and the same Drive', async () => {
+    await withT09(
+      {
+        configOverrides: {
+          sandboxMode: 'scoped',
+          sandboxTimeoutMs: 30_000,
+          turnTimeoutMs: 25_000,
+          workerRetryDelayMs: 0,
+        },
+      },
+      {},
+      async ({ app, harness, createReadySession, realtime }) => {
+        const token = harness.tokens.own_a;
+        const sessionId = await createReadySession({ title: 'Turn-scoped rehearsal' });
+        const url = `/v1/sessions/${sessionId}`;
+        const sandboxSessions: string[] = [];
+        for (const generation of [1, 2]) {
+          const sent = await api(app, 'POST', `${url}/messages`, {
+            token,
+            body: { text: `Turn ${generation}` },
+          });
+          expect(sent.status).toBe(202);
+          const turn = TurnSchema.parse(sent.body);
+          const [registered] = await harness.adminSql`select id from control.operations
+          where turn_id = ${turn.id} and type = 'turn.dispatch'`;
+          if (typeof registered?.id !== 'string') throw new Error('Missing dispatch operation');
+          const fetchAgent: typeof fetch = async (address, init) => {
+            const path = String(address);
+            if (path.endsWith('/status'))
+              return Response.json({
+                ready: true,
+                opencodeReady: true,
+                turnId: turn.id,
+                runtimeGeneration: generation,
+                recoveryRequired: false,
+                opencode: { version: harness.config.opencodeVersion },
+              });
+            if (path.endsWith('/prepare')) return Response.json({ ok: true });
+            if (path.endsWith('/finalize'))
+              return Response.json({
+                ok: true,
+                turnId: turn.id,
+                runtimeGeneration: generation,
+                processExited: true,
+                forced: false,
+                dbChecked: true,
+                spoolSynced: true,
+                lastAgentSeq: 0,
+              });
+            if (!path.endsWith('/internal/turns') || typeof init?.body !== 'string') {
+              throw new Error('Unexpected agent route');
+            }
+            const command = JSON.parse(init.body) as {
+              opencodeSessionId: string;
+              opencodeUserMessageId: string;
+              startCursor: { seq: number } | null;
+            };
+            expect(command.startCursor?.seq ?? null).toBe(generation === 1 ? null : 1);
+            const [runtime] =
+              await harness.adminSql`select id, sandbox_session_id from control.runtimes
+            where session_id = ${sessionId} and generation = ${generation}`;
+            if (
+              !runtime ||
+              typeof runtime.id !== 'string' ||
+              typeof runtime.sandbox_session_id !== 'string'
+            ) {
+              throw new Error('Missing observed Sandbox');
+            }
+            sandboxSessions.push(runtime.sandbox_session_id);
+            const runtimeToken = deriveRuntimeToken(
+              harness.config.runtimeTokenSecret,
+              sessionId,
+              generation,
+            );
+            const base = `/internal/v1/runtimes/${runtime.id}`;
+            const accepted = await api(app, 'POST', `${base}/turns/${turn.id}/prompt-accepted`, {
+              token: runtimeToken,
+              body: {
+                sessionId,
+                runtimeGeneration: generation,
+                opencodeSessionId: command.opencodeSessionId,
+                opencodeUserMessageId: command.opencodeUserMessageId,
+              },
+            });
+            expect(accepted.status).toBe(200);
+            const batch = await api(app, 'POST', `${base}/events:batch`, {
+              token: runtimeToken,
+              body: {
+                sessionId,
+                runtimeGeneration: generation,
+                turnId: turn.id,
+                firstAgentSeq: 0,
+                lastAgentSeq: 0,
+                events: [
+                  {
+                    agentSeq: 0,
+                    eventId: `evt_scopedrehearsal${generation}`,
+                    rawEvent: {
+                      id: `oc_rehearsal${generation}`,
+                      type: 'session.execution.succeeded',
+                      created: Date.now(),
+                      data: {},
+                    },
+                  },
+                ],
+                terminalCursor: {
+                  opencodeEndCursor: { aggregateID: command.opencodeSessionId, seq: generation },
+                },
+              },
+            });
+            expect(batch.status).toBe(200);
+            return Response.json({ ok: true, turnId: turn.id });
+          };
+          const providerOptions = {
+            config: harness.config,
+            runtimes: harness.providers.runtimes,
+            volumes: harness.providers.volumes,
+            fetch: fetchAgent,
+          };
+          const worker = new OperationWorker({
+            db: harness.db,
+            workerId: 'scoped-rehearsal',
+            retryDelayMs: 0,
+            handlers: [
+              new TurnDispatchHandler({ ...providerOptions, db: harness.db }),
+              new TurnFinishHandler({ ...providerOptions, realtime }),
+            ],
+          });
+          async function execute(operationId: string) {
+            for (let delivery = 0; delivery < 12; delivery += 1) {
+              try {
+                const result = await worker.handleMessage({ operationId });
+                expect(result.outcome).toBe('succeeded');
+                return;
+              } catch (error) {
+                if (!(error instanceof WorkerRetryError)) throw error;
+              }
+            }
+            throw new Error('Operation did not settle in rehearsal');
+          }
+          await execute(registered.id);
+          expect(await getTurnById(harness.db, 'own_a', turn.id)).toMatchObject({
+            status: 'running',
+            resultStatus: 'completed',
+          });
+          const tooSoon = await api(app, 'POST', `${url}/messages`, {
+            token,
+            body: { text: 'Too soon' },
+          });
+          expect(ProblemSchema.parse(tooSoon.body).code).toBe('RUNTIME_STOPPING');
+          const [finish] = await harness.adminSql`select id from control.operations
+          where turn_id = ${turn.id} and type = 'turn.finish'`;
+          if (typeof finish?.id !== 'string') throw new Error('Missing finish operation');
+          await execute(finish.id);
+          const complete = await getTurnById(harness.db, 'own_a', turn.id);
+          expect(complete).toMatchObject({
+            status: 'completed',
+            opencodeEndCursor: { seq: generation },
+          });
+        }
+        expect(new Set(sandboxSessions).size).toBe(2);
+        expect(
+          harness.providers.state.calls.filter(
+            (call) => call.provider === 'volume' && call.method === 'create',
+          ),
+        ).toHaveLength(1);
+        expect(
+          ScopedSessionSchema.parse((await api(app, 'GET', url, { token })).body),
+        ).toMatchObject({
+          phase: 'stopped',
+          activeTurnId: null,
+        });
+      },
+    );
+  });
+
   it('accepts a scoped message only after Drive provisioning and omits legacy runtime state', async () => {
     await withT09(
       {

@@ -2611,30 +2611,37 @@ async function checkJournalWhileStopped(
       typeof beforeStop.json.opencodeSessionId === 'string'
         ? beforeStop.json.opencodeSessionId
         : null;
-    const stop = await client.requestJson(`/v1/sessions/${sessionId}/runtime/stop`, {
-      method: 'POST',
-      body: '{}',
-    });
-    if (stop.status !== 200 && stop.status !== 202) {
-      updateCheck(
-        results,
-        'poc2.runtime-stopped-journal',
-        'fail',
-        `POST runtime/stop returned HTTP ${stop.status}${
-          stop.problemCode === null ? '' : ` code=${stop.problemCode}`
-        }`,
-      );
-      return;
-    }
-    const startedAt = performance.now();
-    let state: string | null = null;
-    while (performance.now() - startedAt <= options.cleanupWaitMs) {
-      const runtime = await client.requestJson(`/v1/sessions/${sessionId}/runtime`);
-      if (runtime.status === 200 && isRecord(runtime.json)) {
-        state = typeof runtime.json.state === 'string' ? runtime.json.state : null;
-        if (state === 'stopped') break;
+    const scoped =
+      beforeStop.status === 200 && isRecord(beforeStop.json) && !('runtime' in beforeStop.json);
+    let state: string | null =
+      scoped && isRecord(beforeStop.json) && typeof beforeStop.json.phase === 'string'
+        ? beforeStop.json.phase
+        : null;
+    if (!scoped) {
+      const stop = await client.requestJson(`/v1/sessions/${sessionId}/runtime/stop`, {
+        method: 'POST',
+        body: '{}',
+      });
+      if (stop.status !== 200 && stop.status !== 202) {
+        updateCheck(
+          results,
+          'poc2.runtime-stopped-journal',
+          'fail',
+          `POST runtime/stop returned HTTP ${stop.status}${
+            stop.problemCode === null ? '' : ` code=${stop.problemCode}`
+          }`,
+        );
+        return;
       }
-      await sleep(500);
+      const startedAt = performance.now();
+      while (performance.now() - startedAt <= options.cleanupWaitMs) {
+        const runtime = await client.requestJson(`/v1/sessions/${sessionId}/runtime`);
+        if (runtime.status === 200 && isRecord(runtime.json)) {
+          state = typeof runtime.json.state === 'string' ? runtime.json.state : null;
+          if (state === 'stopped') break;
+        }
+        await sleep(500);
+      }
     }
     if (state !== 'stopped') {
       updateCheck(
@@ -2681,6 +2688,26 @@ async function checkJournalWhileStopped(
         analysis.missing.length
       }`,
     );
+
+    if (scoped) {
+      const followUpChecks = new Map(results);
+      const next = await runTurnFlow(client, options, sessionId, followUpChecks, {});
+      const after = await client.requestJson(`/v1/sessions/${sessionId}`);
+      const same =
+        after.status === 200 &&
+        isRecord(after.json) &&
+        after.json.opencodeSessionId === opencodeSessionIdBefore &&
+        opencodeSessionIdBefore !== null &&
+        after.json.phase === 'stopped';
+      const historyOk = followUpChecks.get('poc1.history-read')?.status === 'pass';
+      updateCheck(
+        results,
+        'poc1.stop-resume',
+        next.terminalEvent === 'turn.completed' && same && historyOk ? 'pass' : 'fail',
+        `scoped second Turn=${next.terminalEvent ?? 'unconfirmed'} sameOpenCodeSession=${same} historyVerified=${historyOk}`,
+      );
+      return;
+    }
 
     // Resume the same Session and verify the OpenCode Session identity and
     // conversation history survive the stop/start cycle.
@@ -3027,6 +3054,18 @@ async function runLiveChecks(
       }
 
       if (options.runTurn) {
+        if (!('runtime' in sessionRecord) && sessionRecord.phase === 'provisioning') {
+          const started = performance.now();
+          while (
+            performance.now() - started <= options.waitMs &&
+            sessionRecord.phase === 'provisioning'
+          ) {
+            await sleep(500);
+            const status = await client.requestJson(`/v1/sessions/${sessionId}`);
+            if (status.status !== 200 || !isRecord(status.json)) break;
+            sessionRecord = status.json;
+          }
+        }
         const outcome = await runTurnFlow(client, options, sessionId, results, liveSamples);
         abortTargetTurnId = outcome.abortNeeded ? outcome.turnId : null;
         if (createdSessionId !== null) {
