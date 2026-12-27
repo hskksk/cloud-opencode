@@ -232,7 +232,7 @@ CP の複合状態の粒度だけで描く（内部ステップは図に描か�
 
 ```mermaid
 stateDiagram-v2
-  direction LR
+  direction TB
 
   [*] --> Provisioning
 
