@@ -10,10 +10,13 @@ import {
   type TurnStatus,
 } from '@cloud-opencode/contracts';
 import {
+  evaluateScopedSend,
   transitionOpencodeSessionState,
   transitionRuntime,
   transitionTurn,
   type OpencodeSessionState,
+  type ScopedCleanupStep,
+  type VolumeState,
   type TurnDispatchState,
   type TurnMachineState,
 } from '@cloud-opencode/domain';
@@ -71,6 +74,7 @@ export interface TurnIdempotencyInput {
 export interface AcceptTurnInput {
   ownerId: string;
   sessionId: string;
+  scoped?: { deadlineAt: (createdAt: Date) => Date };
   text: string;
   agent?: string | null;
   model?: string | null;
@@ -138,6 +142,42 @@ async function hasIncompleteReconciliation(
     )
     .limit(1);
   return rows.length > 0;
+}
+
+async function getScopedReconciliation(
+  tx: DbTransaction,
+  session: ManagedSessionRow,
+): Promise<'none' | 'recoverable_dirty' | 'blocked'> {
+  const rows = await tx
+    .select({
+      turnId: turnReconciliations.turnId,
+      reconciliationState: turnReconciliations.state,
+      turnStatus: turns.status,
+    })
+    .from(turnReconciliations)
+    .innerJoin(turns, eq(turns.id, turnReconciliations.turnId))
+    .where(
+      and(
+        eq(turnReconciliations.sessionId, session.id),
+        eq(turnReconciliations.ownerId, session.ownerId),
+        sql`${turnReconciliations.state} <> 'complete'`,
+      ),
+    )
+    .limit(2);
+  const [row] = rows;
+  if (!row && session.recoverTurnId === null) {
+    return session.dbDirty ? 'recoverable_dirty' : 'none';
+  }
+  if (
+    session.dbDirty &&
+    rows.length === 1 &&
+    row?.turnId === session.recoverTurnId &&
+    row.reconciliationState === 'pending' &&
+    !isActiveTurnStatus(row.turnStatus)
+  ) {
+    return 'recoverable_dirty';
+  }
+  return 'blocked';
 }
 
 export async function acceptTurnInTransaction(
@@ -246,9 +286,10 @@ export async function acceptTurnInTransaction(
 
   const session = await lockSessionForUpdate(tx, input.ownerId, input.sessionId);
 
-  const runtime = session.currentRuntimeId
-    ? await lockRuntimeForUpdate(tx, input.ownerId, session.currentRuntimeId)
-    : null;
+  const runtime =
+    !input.scoped && session.currentRuntimeId
+      ? await lockRuntimeForUpdate(tx, input.ownerId, session.currentRuntimeId)
+      : null;
   if (runtime && runtime.state === 'stopping') {
     throw new DbError('RUNTIME_STOPPING', 'Runtime is stopping');
   }
@@ -258,40 +299,75 @@ export async function acceptTurnInTransaction(
     .from(volumes)
     .where(and(eq(volumes.sessionId, input.sessionId), eq(volumes.ownerId, input.ownerId)));
   const volume = volumeRows[0] ?? null;
-  if (volume && (volume.state === 'error' || volume.state === 'deleted')) {
-    throw new DbError('VOLUME_EXPIRED', 'Volume is unavailable');
-  }
-  if (session.deletingAt !== null) {
-    throw new DbError('SESSION_DELETING', 'Session is being deleted');
-  }
-  if (session.activeTurnId !== null) {
-    throw new DbError('SESSION_BUSY', 'Session already has an active Turn');
-  }
-  const activeTurnRows = await tx
-    .select({ id: turns.id })
-    .from(turns)
-    .where(
-      and(
-        eq(turns.sessionId, input.sessionId),
-        eq(turns.ownerId, input.ownerId),
-        sql`${turns.status} in ('pending', 'running', 'aborting')`,
-      ),
-    )
-    .limit(1);
-  if (activeTurnRows.length > 0) {
-    throw new DbError('SESSION_BUSY', 'Session already has an active Turn');
-  }
-  if (session.opencodeSessionState === 'recovery_required') {
-    throw new DbError(
-      'SESSION_RECOVERY_REQUIRED',
-      'OpenCode session requires quarantine reconciliation',
-    );
-  }
-  if (await hasIncompleteReconciliation(tx, input.ownerId, input.sessionId)) {
-    throw new DbError('SESSION_RECOVERY_REQUIRED', 'Previous Turn reconciliation is incomplete');
+  if (input.scoped) {
+    const activeRows = await tx
+      .select({ status: turns.status })
+      .from(turns)
+      .where(
+        and(
+          eq(turns.sessionId, session.id),
+          eq(turns.ownerId, session.ownerId),
+          session.activeTurnId !== null
+            ? eq(turns.id, session.activeTurnId)
+            : sql`${turns.status} in ('pending', 'running', 'aborting')`,
+        ),
+      )
+      .limit(1);
+    const status = activeRows[0]?.status as TurnStatus | undefined;
+    const decision = evaluateScopedSend({
+      deletingAt: session.deletingAt?.toISOString() ?? null,
+      volumeState: (volume?.state as VolumeState | undefined) ?? null,
+      opencodeSessionState: session.opencodeSessionState as OpencodeSessionState,
+      activeTurnStatus: status ?? (session.activeTurnId ? 'failed' : null),
+      hasRuntimeReservation: session.currentRuntimeId !== null,
+      cleanupStep: session.cleanupStep as ScopedCleanupStep | null,
+      reconciliation: await getScopedReconciliation(tx, session),
+    });
+    if (!decision.ok) throw new DbError(decision.code);
+  } else {
+    if (volume && (volume.state === 'error' || volume.state === 'deleted')) {
+      throw new DbError('VOLUME_EXPIRED', 'Volume is unavailable');
+    }
+    if (session.deletingAt !== null) {
+      throw new DbError('SESSION_DELETING', 'Session is being deleted');
+    }
+    if (session.activeTurnId !== null) {
+      throw new DbError('SESSION_BUSY', 'Session already has an active Turn');
+    }
+    const activeTurnRows = await tx
+      .select({ id: turns.id })
+      .from(turns)
+      .where(
+        and(
+          eq(turns.sessionId, input.sessionId),
+          eq(turns.ownerId, input.ownerId),
+          sql`${turns.status} in ('pending', 'running', 'aborting')`,
+        ),
+      )
+      .limit(1);
+    if (activeTurnRows.length > 0) {
+      throw new DbError('SESSION_BUSY', 'Session already has an active Turn');
+    }
+    if (session.opencodeSessionState === 'recovery_required') {
+      throw new DbError(
+        'SESSION_RECOVERY_REQUIRED',
+        'OpenCode session requires quarantine reconciliation',
+      );
+    }
+    if (await hasIncompleteReconciliation(tx, input.ownerId, input.sessionId)) {
+      throw new DbError('SESSION_RECOVERY_REQUIRED', 'Previous Turn reconciliation is incomplete');
+    }
   }
 
-  const now = new Date();
+  const [clock] = input.scoped
+    ? await tx
+        .select({ now: sql`clock_timestamp()`.mapWith(managedSessions.createdAt) })
+        .from(managedSessions)
+        .where(eq(managedSessions.id, session.id))
+    : [];
+  if (input.scoped && !clock) throw new DbError('SESSION_NOT_FOUND');
+  const now = clock?.now ?? new Date();
+  const deadlineAt = input.scoped?.deadlineAt(now);
   const turnId = generateTurnId(now);
   const userMessageId = generateMessageId(now);
   let opencodeSessionId = session.opencodeSessionId;
@@ -327,6 +403,8 @@ export async function acceptTurnInTransaction(
       ownerId: input.ownerId,
       runtimeId: runtime?.id ?? null,
       runtimeGeneration: runtime?.generation ?? null,
+      executionMode: input.scoped ? 'scoped' : 'legacy',
+      deadlineAt,
       status: 'pending',
       dispatchState: 'queued',
       inputText: input.text,
@@ -351,6 +429,7 @@ export async function acceptTurnInTransaction(
     .update(managedSessions)
     .set({
       activeTurnId: turnId,
+      nextProbeAt: deadlineAt && new Date(Math.min(deadlineAt.getTime(), now.getTime() + 60_000)),
       opencodeSessionId,
       opencodeSessionState,
       version: sql`${managedSessions.version} + 1`,
@@ -363,7 +442,9 @@ export async function acceptTurnInTransaction(
         eq(managedSessions.ownerId, input.ownerId),
         isNull(managedSessions.deletingAt),
         isNull(managedSessions.activeTurnId),
-        sql`not exists (
+        input.scoped
+          ? isNull(managedSessions.currentRuntimeId)
+          : sql`not exists (
           select 1
           from control.runtimes as r
           where r.id = ${managedSessions.currentRuntimeId}

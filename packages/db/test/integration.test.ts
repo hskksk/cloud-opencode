@@ -9,6 +9,10 @@ import {
   SessionRepository,
   TurnRepository,
   claimOperation,
+  claimBootstrap,
+  claimCreate,
+  reserveTurnRuntime,
+  withAppOwnerScope,
   completeOperation,
   createRuntime,
   getSessionDetail,
@@ -123,6 +127,69 @@ describeIntegration(
         generation: runtime.runtime.generation,
       };
     }
+
+    it('accepts scoped Turns without a Runtime and fences request claims', async () => {
+      const ownerId = 'own_a';
+      const created = await sessions.create({ ownerId });
+      const sessionId = created.session.id;
+      const input = {
+        ownerId,
+        sessionId,
+        text: 'scoped input',
+        scoped: { deadlineAt: (now: Date) => new Date(now.getTime() + 30_000) },
+        idempotency: { key: 'scoped', path: '/messages', requestHash: 'same' },
+      };
+      await expectDbError(turns.accept(input), 'SESSION_BUSY');
+      await adminSql`update control.volumes set state = 'ready' where id = ${created.volume.id}`;
+      const outcomes = await Promise.all([turns.accept(input), turns.accept(input)]);
+      const [{ turn }] = outcomes;
+      expect(outcomes.map((result) => result.turn.id)).toEqual([turn.id, turn.id]);
+      expect(outcomes.filter((result) => result.replayed)).toHaveLength(1);
+      expect(turn.runtimeId).toBeNull();
+      expect(turn.executionMode).toBe('scoped');
+      expect(turn.deadlineAt?.getTime()).toBe(turn.createdAt.getTime() + 30_000);
+      await expectDbError(
+        turns.accept({
+          ...input,
+          idempotency: { ...input.idempotency, key: 'different' },
+        }),
+        'SESSION_BUSY',
+      );
+
+      const target = { ownerId, sessionId, turnId: turn.id };
+      const reserve = () =>
+        withAppOwnerScope(db, ownerId, (tx) => reserveTurnRuntime(tx, target, async () => {}));
+      const [first, replay] = await Promise.all([reserve(), reserve()]);
+      expect(first).not.toBeNull();
+      expect(replay?.runtime.id).toBe(first?.runtime.id);
+      if (!first) throw new Error('Missing reservation');
+      expect(first.runtime.state).toBe('stopped');
+      expect(first.session.nextGeneration).toBe(2);
+
+      const runtimeTarget = {
+        ...target,
+        runtimeId: first.runtime.id,
+        generation: first.runtime.generation,
+      };
+      const results = await Promise.all([
+        withAppOwnerScope(db, ownerId, (tx) => claimCreate(tx, runtimeTarget)),
+        withAppOwnerScope(db, ownerId, (tx) => claimCreate(tx, runtimeTarget)),
+      ]);
+      expect(results.filter(Boolean)).toHaveLength(1);
+      expect(await withAppOwnerScope(db, ownerId, (tx) => claimBootstrap(tx, runtimeTarget))).toBe(
+        false,
+      );
+      await adminSql`update control.runtimes set sandbox_session_id = 'sandbox-session'
+        where id = ${runtimeTarget.runtimeId}`;
+      expect(
+        await withAppOwnerScope(db, ownerId, (tx) =>
+          claimBootstrap(tx, { ...runtimeTarget, generation: runtimeTarget.generation - 1 }),
+        ),
+      ).toBe(false);
+      expect(await withAppOwnerScope(db, ownerId, (tx) => claimBootstrap(tx, runtimeTarget))).toBe(
+        true,
+      );
+    });
 
     it('creates sessions with volume progress outbox and idempotency replay/conflict', async () => {
       const input = {
