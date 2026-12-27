@@ -19,6 +19,7 @@ select extensions.is(
     'operations',
     'outbox_events',
     'owners',
+    'reaper_scan',
     'runtimes',
     'turn_events',
     'turn_reconciliations',
@@ -39,8 +40,8 @@ select extensions.is(
       and c.relrowsecurity
       and c.relforcerowsecurity
   ),
-  12,
-  'RLS enabled and FORCED on all 12 control tables'
+  13,
+  'RLS enabled and FORCED on all 13 control tables'
 );
 
 -- 3. Supabase Data API roles have no schema/table privileges on control.
