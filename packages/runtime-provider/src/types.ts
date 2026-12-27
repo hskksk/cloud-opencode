@@ -86,6 +86,15 @@ export interface EnsureRuntimeInput {
   image?: string;
 }
 
+export type CreateSandboxInput = Pick<
+  EnsureRuntimeInput,
+  'ref' | 'volume' | 'timeoutMs' | 'allowedDomains' | 'image'
+>;
+
+export type ConfirmedRuntimeRef = RuntimeRef & Required<Pick<RuntimeRef, 'ownership'>>;
+
+export type BootstrapExistingInput = Omit<EnsureRuntimeInput, 'ref'> & { ref: ConfirmedRuntimeRef };
+
 export type RuntimeDisposition = 'created' | 'already_running' | 'recreated';
 
 export type VolumeKind = 'fresh' | 'recovery';
@@ -134,6 +143,9 @@ export type RuntimeObservationRef = Pick<RuntimeRef, 'sandboxName' | 'agentPort'
 
 export interface RuntimeProvider {
   ensureRunning(input: EnsureRuntimeInput): Promise<RuntimeHandle>;
+  createOnce(input: CreateSandboxInput): Promise<RuntimeStatus>;
+  bootstrapExisting(input: BootstrapExistingInput): Promise<RuntimeHandle>;
+  probeExisting(ref: ConfirmedRuntimeRef, runtimeToken: string): Promise<boolean>;
   describe(ref: RuntimeObservationRef): Promise<RuntimeStatus>;
   extendTimeout(ref: RuntimeRef, ms: number): Promise<void>;
   /** Idempotent stop. Rejects with RUNTIME_STOP_NOT_CONFIRMED if the stop cannot be confirmed. */

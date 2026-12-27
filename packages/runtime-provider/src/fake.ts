@@ -107,6 +107,8 @@ export class FakeProviderState {
   readonly calls: FakeProviderCall[] = [];
   readonly readiness: FakeReadinessState = { agentReady: true, opencodeReady: true };
   stopBehavior: FakeStopBehavior = 'stop';
+  failNextCreateResponse = false;
+  failNextBootstrapResponse = false;
   agentStartFailure: Error | null = null;
   extendFailure: Error | null = null;
   snapshotListFailure: Error | null = null;
@@ -415,6 +417,10 @@ class FakeSandboxHandle implements BackendSandboxHandle {
     return `https://${this.record.name}-${this.record.sessionId}-${String(port)}.sandbox.fake.test`;
   }
 
+  async probeReady(port: number): Promise<boolean> {
+    return this.endpoint(port) !== null && this.record.agentRunning && this.record.opencodeReady;
+  }
+
   async stop(): Promise<void> {
     this.state.recordCall('runtime', 'stop', this.record.name);
     const behavior = this.state.stopBehavior;
@@ -530,6 +536,12 @@ class FakeSandboxHandle implements BackendSandboxHandle {
         options,
       );
       this.record.lastVolumeKind = outcome.volumeKind;
+      if (this.state.failNextBootstrapResponse) {
+        this.state.failNextBootstrapResponse = false;
+        throw new ProviderError('PROVIDER_API_ERROR', 'Bootstrap response lost', {
+          retryable: true,
+        });
+      }
       return outcome;
     } catch (error) {
       if (error instanceof ProviderError) throw error;
@@ -618,6 +630,12 @@ export class FakeSandboxBackend implements RuntimeBackend {
     if (drive) {
       drive.currentSessionId = sessionId;
       drive.currentSandboxName = params.name;
+    }
+    if (this.state.failNextCreateResponse) {
+      this.state.failNextCreateResponse = false;
+      throw new ProviderError('PROVIDER_API_ERROR', 'Sandbox create response lost', {
+        retryable: true,
+      });
     }
     return new FakeSandboxHandle(this.state, record);
   }
