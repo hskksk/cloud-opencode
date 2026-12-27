@@ -297,6 +297,7 @@ export async function collectOpsAlerts(
   sql: DbHandle['sql'],
   now: Date,
   thresholds: OpsAlertThresholds,
+  scoped = false,
 ): Promise<OpsAlertReport> {
   const cutoff = (ms: number): string => new Date(now.getTime() - ms).toISOString();
   const staleOutboxCutoff = cutoff(thresholds.staleOutboxMs);
@@ -605,6 +606,36 @@ export async function collectOpsAlerts(
     ),
   ];
 
+  if (scoped) {
+    const rows = await sql<
+      Array<{
+        overdue: number;
+        blocked: number;
+        dirty: number;
+        stale_reaper: number;
+      }>
+    >`
+      select
+        (select count(*)::int from control.turns where execution_mode = 'scoped'
+           and deadline_at <= ${now.toISOString()}::timestamptz and status in ('pending', 'running', 'aborting')) as overdue,
+        (select count(*)::int from control.managed_sessions where cleanup_step = 'blocked') as blocked,
+        (select count(*)::int from control.managed_sessions where db_dirty
+           and updated_at <= ${stalledCutoff}::timestamptz) as dirty,
+        (select count(*)::int from control.reaper_scan where last_success_at is null
+           or last_success_at <= ${staleOutboxCutoff}::timestamptz) as stale_reaper
+    `;
+    const result = rows[0];
+    if (result) {
+      const alerts = [
+        { code: 'SCOPED_TURN_OVERDUE', count: result.overdue, severity: 'critical' },
+        { code: 'SCOPED_CLEANUP_BLOCKED', count: result.blocked, severity: 'critical' },
+        { code: 'SCOPED_DIRTY_STALLED', count: result.dirty, severity: 'warning' },
+        { code: 'SCOPED_REAPER_STALLED', count: result.stale_reaper, severity: 'critical' },
+      ] as const;
+      for (const alert of alerts) if (alert.count > 0) checks.push(Promise.resolve(alert));
+    }
+  }
+
   const resolved = await Promise.all(checks);
   const alerts = resolved.filter((alert): alert is OpsAlert => alert !== null);
   return {
@@ -634,7 +665,12 @@ export async function runOpsAlerts(options: OpsAlertsOptions): Promise<number> {
     handle = options.connect
       ? options.connect(url)
       : createDb({ url, max: 2, applicationName: 'cloud-opencode-ops-alerts' });
-    const report = await collectOpsAlerts(handle.sql, now, thresholds);
+    const report = await collectOpsAlerts(
+      handle.sql,
+      now,
+      thresholds,
+      env.SANDBOX_MODE === 'scoped',
+    );
     stdout(`${JSON.stringify(report)}\n`);
     return report.ok ? 0 : 2;
   } catch (error) {

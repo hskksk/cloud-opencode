@@ -33,6 +33,7 @@ export interface ControlPlaneConfig {
   readonly workerRetryDelayMs: number;
   readonly workerMaxAttempts: number;
   readonly workerId: string | null;
+  readonly reaperCronSecret?: string | null;
   // T09 turn execution / relay settings. Optional so T08-shaped configs stay valid.
   readonly supabaseUrl?: string | null;
   readonly supabaseSecretKey?: string | null;
@@ -287,6 +288,8 @@ export function loadConfigFromEnv(
     workerRetryDelayMs: intFromEnv(env, 'WORKER_RETRY_DELAY_MS', 1_000, { min: 0 }),
     workerMaxAttempts: intFromEnv(env, 'WORKER_MAX_ATTEMPTS', 5, { min: 1 }),
     workerId: optionalString(env, 'WORKER_ID'),
+    reaperCronSecret:
+      optionalString(env, 'REAPER_CRON_SECRET') ?? optionalString(env, 'CRON_SECRET'),
     supabaseUrl: optionalString(env, 'SUPABASE_URL'),
     supabaseSecretKey: optionalString(env, 'SUPABASE_SECRET_KEY'),
     promptReconcileTimeoutMs: intFromEnv(env, 'PROMPT_RECONCILE_TIMEOUT_MS', 300_000, { min: 1 }),
