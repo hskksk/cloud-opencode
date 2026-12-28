@@ -407,7 +407,10 @@ pnpm poc delete --allow-remote --session ses_...
 ```
 
 `send` はアシスタントのテキストを SSE で表示し、切断後は最後に受信した位置から
-再接続します。`--wait-ms` で待ち時間を変更できます。スクリプトから使う場合は
+再接続します。`--wait-ms` で待ち時間を変更できます（既定 1800000 ms、最大 3600000 ms）。
+OpenCode の reasoning イベント（`session.reasoning.delta` など）も受信し、`<thinking>` /
+`</thinking>` で囲んで表示します（`--json` では出力しません）。
+スクリプトから使う場合は
 `pnpm --silent poc send ... --json` で、Turn の終端で状態と応答テキストを JSON に出力できます。
 Turn が失敗・中断した場合は終了コード 1 になります。
 `--model provider/model` でその Turn のモデルを指定できます。プロバイダーからエラーの HTTP

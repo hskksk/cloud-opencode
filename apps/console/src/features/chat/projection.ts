@@ -18,11 +18,12 @@ export type TurnProjection = {
   reason?: FailureReason | null;
   progress?: string;
   text: Map<string, Map<number, string>>;
+  reasoning: Map<string, Map<number, string>>;
   tools: Map<string, ToolState>;
 };
 
 export function emptyProjection(): TurnProjection {
-  return { seq: null, text: new Map(), tools: new Map() };
+  return { seq: null, text: new Map(), reasoning: new Map(), tools: new Map() };
 }
 
 const startup: Record<RuntimeStartingStep, string> = {
@@ -88,6 +89,24 @@ export function project(
       }
       if (typeof data.assistantMessageID !== 'string') return next;
       const messageId = data.assistantMessageID;
+      if (type === 'session.reasoning.delta' || type === 'session.reasoning.ended') {
+        const ordinal = data.ordinal;
+        const value = type === 'session.reasoning.delta' ? data.delta : data.text;
+        if (
+          typeof ordinal !== 'number' ||
+          !Number.isSafeInteger(ordinal) ||
+          ordinal < 0 ||
+          typeof value !== 'string'
+        )
+          return next;
+        const previousParts = previous.reasoning.get(messageId);
+        const parts = new Map(previousParts);
+        parts.set(
+          ordinal,
+          type === 'session.reasoning.delta' ? (parts.get(ordinal) ?? '') + value : value,
+        );
+        return { ...next, reasoning: new Map(previous.reasoning).set(messageId, parts) };
+      }
       if (type === 'session.text.delta' || type === 'session.text.ended') {
         const ordinal = data.ordinal;
         const value = type === 'session.text.delta' ? data.delta : data.text;
