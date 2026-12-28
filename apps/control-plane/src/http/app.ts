@@ -17,6 +17,7 @@ import { toRuntimeDto } from '../services/session-dto.js';
 import type { AuthenticatedApiKey } from '../services/api-keys.js';
 import type { HistoryOrder } from '../services/history-service.js';
 import { rateLimitHeaders } from '../services/rate-limit.js';
+import { createGithubGraphqlProxy } from '../services/github-graphql-proxy.js';
 
 export interface AppEnv {
   Variables: {
@@ -137,11 +138,19 @@ export function createApp(
     container.logger.info?.('request_completed', {
       requestId,
       method: c.req.method,
-      path: c.req.path,
+      path: c.req.path.startsWith('/internal/v1/github-graphql/')
+        ? '/internal/v1/github-graphql/[scope]/graphql'
+        : c.req.path,
       status: c.res instanceof Response ? c.res.status : 0,
       durationMs: Date.now() - startedAt,
       ...(ownerId === null ? {} : { ownerId }),
     });
+  });
+
+  app.post('/internal/v1/github-graphql/:scope/graphql', async (c) => {
+    const githubToken = container.config.githubToken;
+    if (!githubToken) return new Response('Forbidden', { status: 403 });
+    return createGithubGraphqlProxy(c.req.param('scope'), githubToken)(c.req.raw);
   });
 
   app.use('/v1/*', async (c, next) => {

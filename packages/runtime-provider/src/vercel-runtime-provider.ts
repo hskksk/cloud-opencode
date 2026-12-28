@@ -7,6 +7,7 @@ import {
   type SandboxRegion,
 } from '@vercel/sandbox';
 import { DRIVE_META_PATH, DRIVE_RUNTIME_AGENT_DIR } from './bootstrap.js';
+import { createGithubProxyScope } from './github-graphql-proxy.js';
 import { runRuntimeBootstrap, type BootstrapFileSystem } from './bootstrap.js';
 import type { RuntimeClock } from './clock.js';
 import type {
@@ -80,6 +81,7 @@ export function buildVercelNetworkPolicy(options: {
   opencodeGoApiKey?: string | null;
   githubToken?: string | null;
   githubAllowPush?: boolean;
+  githubGraphqlProxyUrl?: string;
   githubAllowedRepositories?: readonly string[];
 }): NetworkPolicy {
   const allow: Record<string, NetworkPolicyRule[]> = {};
@@ -101,6 +103,12 @@ export function buildVercelNetworkPolicy(options: {
   for (const domain of domains) {
     if (domain === GITHUB_API_DOMAIN) {
       const rules: NetworkPolicyRule[] = [];
+      if (options.githubGraphqlProxyUrl) {
+        rules.push({
+          match: { method: ['POST'], path: { exact: '/graphql' } },
+          forwardURL: options.githubGraphqlProxyUrl,
+        });
+      }
       if (githubToken) {
         for (const repository of githubRepositories) {
           rules.push({
@@ -113,8 +121,7 @@ export function buildVercelNetworkPolicy(options: {
           });
         }
       }
-      // GraphQL is deliberately not forwarded: URL-based rules cannot enforce
-      // per-owner repository access for its request body.
+      // Never allow requests not covered by the explicitly scoped rules.
       rules.push({ response: { statusCode: 403 } });
       allow[domain] = rules;
       continue;
@@ -390,6 +397,8 @@ export interface VercelSandboxBackendOptions {
   /** Secret injected by the Sandbox firewall for allowlisted GitHub Git requests. */
   githubToken?: string | null;
   githubAllowPush?: boolean;
+  githubAllowPrCreate?: boolean;
+  controlPlaneUrl?: string;
   /** Injectable factories for tests; defaults use the pinned SDK. */
   sandboxSdk?: {
     get(params: { name: string; resume?: boolean; signal?: AbortSignal }): Promise<Sandbox>;
@@ -425,6 +434,8 @@ export class VercelSandboxBackend implements RuntimeBackend {
   private readonly opencodeGoApiKey: string | undefined;
   private readonly githubToken: string | undefined;
   private readonly githubAllowPush: boolean;
+  private readonly githubAllowPrCreate: boolean;
+  private readonly controlPlaneUrl: string | undefined;
   private readonly sandboxSdk: NonNullable<VercelSandboxBackendOptions['sandboxSdk']>;
   private readonly snapshotSdk: NonNullable<VercelSandboxBackendOptions['snapshotSdk']>;
 
@@ -436,6 +447,8 @@ export class VercelSandboxBackend implements RuntimeBackend {
     const token = options.githubToken?.trim();
     this.githubToken = token && token.length > 0 ? token : undefined;
     this.githubAllowPush = options.githubAllowPush === true;
+    this.githubAllowPrCreate = options.githubAllowPrCreate === true;
+    this.controlPlaneUrl = options.controlPlaneUrl?.replace(/\/+$/, '');
     this.sandboxSdk = options.sandboxSdk ?? defaultSandboxSdk;
     this.snapshotSdk = options.snapshotSdk ?? defaultSnapshotSdk;
   }
@@ -504,11 +517,29 @@ export class VercelSandboxBackend implements RuntimeBackend {
 
   private networkPolicy(params: BackendCreateSandboxParams): NetworkPolicy | undefined {
     if (!params.allowedDomains?.length) return undefined;
+    const repositories = [
+      ...new Set(
+        (params.githubAllowedRepositories ?? [])
+          .map((repo) => repo.trim().toLowerCase())
+          .filter((repo) => /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/.test(repo)),
+      ),
+    ];
+    const scope =
+      this.githubToken && this.controlPlaneUrl && repositories.length
+        ? createGithubProxyScope(this.githubToken, {
+            sandboxName: params.name,
+            repositories,
+            allowPrCreate: this.githubAllowPrCreate,
+          })
+        : undefined;
     return buildVercelNetworkPolicy({
       allowedDomains: params.allowedDomains,
       opencodeGoApiKey: this.opencodeGoApiKey,
       githubToken: this.githubToken,
       githubAllowPush: this.githubAllowPush,
+      ...(scope
+        ? { githubGraphqlProxyUrl: `${this.controlPlaneUrl}/internal/v1/github-graphql/${scope}` }
+        : {}),
       ...(params.githubAllowedRepositories === undefined
         ? {}
         : { githubAllowedRepositories: params.githubAllowedRepositories }),
@@ -641,6 +672,8 @@ export interface VercelRuntimeProviderOptions extends RuntimeProviderCoreOptions
   opencodeGoApiKey?: string | null;
   githubToken?: string | null;
   githubAllowPush?: boolean;
+  githubAllowPrCreate?: boolean;
+  controlPlaneUrl?: string;
   sandboxSdk?: VercelSandboxBackendOptions['sandboxSdk'];
   snapshotSdk?: VercelSandboxBackendOptions['snapshotSdk'];
 }
@@ -657,6 +690,12 @@ export class VercelRuntimeProvider extends RuntimeProviderCore implements Runtim
       ...(options.githubAllowPush === undefined
         ? {}
         : { githubAllowPush: options.githubAllowPush }),
+      ...(options.githubAllowPrCreate === undefined
+        ? {}
+        : { githubAllowPrCreate: options.githubAllowPrCreate }),
+      ...(options.controlPlaneUrl === undefined
+        ? {}
+        : { controlPlaneUrl: options.controlPlaneUrl }),
       ...(options.sandboxSdk === undefined ? {} : { sandboxSdk: options.sandboxSdk }),
       ...(options.snapshotSdk === undefined ? {} : { snapshotSdk: options.snapshotSdk }),
     });

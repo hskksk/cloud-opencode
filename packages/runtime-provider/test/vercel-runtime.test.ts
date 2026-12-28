@@ -5,6 +5,7 @@ import {
   VercelSandboxBackend,
   githubBrokeredRepositoryPathRegex,
 } from '../src/vercel-runtime-provider.js';
+import { verifyGithubProxyScope } from '../src/github-graphql-proxy.js';
 import { ManualClock } from './helpers.js';
 
 const image = 'vcr.vercel.com/team/project/cloud-opencode-runtime:commit';
@@ -123,7 +124,9 @@ class FakeSdkSandbox {
   };
 }
 
-function makeBackend(options: { opencodeGoApiKey?: string; githubToken?: string } = {}) {
+function makeBackend(
+  options: { opencodeGoApiKey?: string; githubToken?: string; controlPlaneUrl?: string } = {},
+) {
   const sandboxes = new Map<string, FakeSdkSandbox>();
   const createParams: Array<Record<string, unknown>> = [];
   const deletedSnapshotIds: string[] = [];
@@ -138,6 +141,7 @@ function makeBackend(options: { opencodeGoApiKey?: string; githubToken?: string 
       ? {}
       : { opencodeGoApiKey: options.opencodeGoApiKey }),
     ...(options.githubToken === undefined ? {} : { githubToken: options.githubToken }),
+    ...(options.controlPlaneUrl === undefined ? {} : { controlPlaneUrl: options.controlPlaneUrl }),
     sandboxSdk: {
       async get(params) {
         if (params.name === 'missing') throw apiError(404);
@@ -354,6 +358,31 @@ describe('VercelSandboxBackend mapping', () => {
     ]) {
       expect(path.test(other)).toBe(false);
     }
+  });
+
+  it('sends GraphQL through a scope signed for the sandbox and allowed repositories', async () => {
+    const f = makeBackend({ githubToken: 'gh-secret', controlPlaneUrl: 'https://cp.example' });
+    await f.backend.create({
+      name: 'sandbox-one',
+      region: 'hnd1',
+      mounts: {},
+      tags: {},
+      timeoutMs: 60_000,
+      ports: [8080],
+      allowedDomains: ['api.github.com'],
+      githubAllowedRepositories: ['example/repo'],
+      image,
+    });
+    const policy = f.createParams[0]?.networkPolicy as {
+      allow: Record<string, Array<{ forwardURL?: string }>>;
+    };
+    const forwardUrl = policy.allow['api.github.com']?.[0]?.forwardURL;
+    expect(forwardUrl).toMatch(/^https:\/\/cp\.example\/internal\/v1\/github-graphql\//);
+    expect(forwardUrl).not.toContain('gh-secret');
+    expect(
+      verifyGithubProxyScope('gh-secret', forwardUrl!.split('/').at(-1)!, 'sandbox-one'),
+    ).toEqual({ repositories: ['example/repo'], allowPrCreate: false });
+    expect(verifyGithubProxyScope('gh-secret', forwardUrl!.split('/').at(-1)!, 'other')).toBeNull();
   });
 
   it('allows Git push only when explicitly enabled and only for the selected repository', () => {

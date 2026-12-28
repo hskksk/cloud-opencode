@@ -40,8 +40,11 @@ const volume = {
 describe('runtime bootstrap egress settings', () => {
   it('keeps Git push disabled unless explicitly enabled', () => {
     expect(configWith().githubAllowPush).toBe(false);
+    expect(configWith().githubAllowPrCreate).toBe(false);
     expect(configWith({ GITHUB_ALLOW_PUSH: 'true' }).githubAllowPush).toBe(true);
+    expect(configWith({ GITHUB_ALLOW_PR_CREATE: 'true' }).githubAllowPrCreate).toBe(true);
     expect(() => configWith({ GITHUB_ALLOW_PUSH: 'yes' })).toThrow('GITHUB_ALLOW_PUSH');
+    expect(() => configWith({ GITHUB_ALLOW_PR_CREATE: 'yes' })).toThrow('GITHUB_ALLOW_PR_CREATE');
   });
   it('loads OPENCODE_GO_API_KEY for egress brokering and places only a placeholder in bootstrap env', () => {
     const config = configWith({ OPENCODE_GO_API_KEY: 'go-secret' });
