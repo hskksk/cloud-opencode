@@ -21,7 +21,8 @@
     "lint": "eslint .",
     "format": "prettier --check .",
     "format:write": "prettier --write .",
-    "check": "pnpm typecheck && pnpm lint && pnpm format && pnpm test"
+    "check": "pnpm typecheck && pnpm lint && pnpm format && pnpm test",
+    "scoped:acceptance": "tsx scripts/scoped-acceptance.ts"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
