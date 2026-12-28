@@ -1,6 +1,8 @@
+import { scopedSandboxName } from '@cloud-opencode/contracts';
 import { and, eq, sql } from 'drizzle-orm';
 import {
   lockSessionForUpdate,
+  claimScopedSandboxDeletion,
   lockRuntimeForUpdate,
   managedSessions,
   runtimes,
@@ -46,6 +48,7 @@ export class SandboxCleanupHandler implements OperationHandler {
       if (
         session.activeTurnId !== null ||
         !session.currentRuntimeId ||
+        !session.cleanupStep ||
         session.cleanupStep === 'blocked'
       )
         return null;
@@ -70,10 +73,27 @@ export class SandboxCleanupHandler implements OperationHandler {
       ownership: { sandboxSessionId: runtime.sandboxSessionId, driveName: drive.name },
     };
     const wait = { status: 'wait', delayMs: this.options.config.workerRetryDelayMs } as const;
+    const reusable = ref.sandboxName === scopedSandboxName(session.id);
+    const deleteShared = () =>
+      this.options.runtimes.deleteScoped(ref, {
+        claim: () =>
+          withOperationLease(db, lease, (tx) =>
+            claimScopedSandboxDeletion(tx, {
+              ownerId,
+              sessionId,
+              sessionVersion: session.version,
+              runtimeId: runtime.id,
+              sandboxSessionId: ref.ownership.sandboxSessionId,
+            }),
+          ),
+      });
     const live = await this.options.runtimes.describe(ref);
     try {
       if (live.exists && !['stopped', 'failed', 'aborted'].includes(live.sessionStatus ?? '')) {
-        await this.options.runtimes.stop(ref);
+        if (session.cleanupStep === 'idle_delete')
+          return { status: 'needs_attention', error: 'idle_sandbox_running' };
+        if (reusable) await this.options.runtimes.stopScoped(ref);
+        else await this.options.runtimes.stop(ref);
         return wait;
       }
       const attachment = classifyDriveAttachment(
@@ -88,23 +108,31 @@ export class SandboxCleanupHandler implements OperationHandler {
         return { status: 'needs_attention', error: `drive_${attachment}` };
       }
       if (attachment !== 'released') return wait;
-      if (live.exists) await this.options.runtimes.delete(ref);
-      if (!(await this.options.runtimes.confirmDeleted(ref))) return wait;
+      if (live.exists) {
+        if (reusable) await deleteShared();
+        else await this.options.runtimes.delete(ref);
+        return wait;
+      }
+      if (!(await this.options.runtimes.confirmDeleted(ref))) {
+        if (reusable) await deleteShared();
+        else await this.options.runtimes.delete(reserved);
+        return wait;
+      }
     } catch (error) {
       if (isProviderError(error) && error.retryable) return wait;
       throw error;
     }
-    await withOperationLease(db, lease, async (tx) => {
+    const released = await withOperationLease(db, lease, async (tx) => {
       const current = await lockSessionForUpdate(tx, ownerId, sessionId);
       if (
         current.version !== session.version ||
         current.activeTurnId !== null ||
         current.currentRuntimeId !== runtime.id
       )
-        return;
+        return false;
       await tx
         .update(runtimes)
-        .set({ endedAt: sql`clock_timestamp()` })
+        .set({ endedAt: sql`coalesce(${runtimes.endedAt}, clock_timestamp())` })
         .where(eq(runtimes.id, runtime.id));
       await tx
         .update(managedSessions)
@@ -118,7 +146,8 @@ export class SandboxCleanupHandler implements OperationHandler {
           updatedAt: sql`clock_timestamp()`,
         })
         .where(eq(managedSessions.id, sessionId));
+      return true;
     });
-    return { status: 'succeeded' };
+    return released ? { status: 'succeeded' } : wait;
   }
 }

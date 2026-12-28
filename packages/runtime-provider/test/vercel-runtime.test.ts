@@ -461,3 +461,67 @@ describe('VercelSandboxBackend mapping', () => {
     expect(sandbox?.deleteCalls).toEqual([{ deleteOrphanSnapshots: true }]);
   });
 });
+
+it('configures a stopped persistent Sandbox before resume and stops it without deleting', async () => {
+  const sandbox = new FakeSdkSandbox('co-sbx-scoped-session', 'hnd1');
+  sandbox.persistent = true;
+  const snapshot = {
+    id: 'snap_scoped',
+    status: 'created' as const,
+    sourceSessionId: sandbox.sessionId,
+  };
+  const events: unknown[] = [];
+  let failResume = false;
+  const backend = new VercelSandboxBackend({
+    sandboxSdk: {
+      async create(params) {
+        events.push([
+          'create',
+          params?.persistent,
+          params?.snapshotExpiration,
+          params?.keepLastSnapshots,
+        ]);
+        return sandbox as unknown as Sandbox;
+      },
+      async get({ resume }) {
+        events.push(['get', resume]);
+        if (resume && failResume) throw apiError(410, 'snapshot_not_found');
+        return sandbox as unknown as Sandbox;
+      },
+    },
+  });
+  const sdk = Object.assign(sandbox, {
+    async update(config: unknown) {
+      events.push(['update', config]);
+    },
+    async stop() {
+      sandbox.status = 'stopped';
+      sandbox.stopCalls += 1;
+      return { snapshot };
+    },
+  });
+  const params = {
+    name: sdk.name,
+    region: sdk.region,
+    mounts: {},
+    ports: [8080],
+    image,
+    tags: { generation: '2' },
+    timeoutMs: 25_000,
+    persistent: true,
+  };
+  const handle = await backend.create(params);
+  expect(await handle.stopPreservingSnapshot()).toEqual(snapshot);
+  expect(sandbox.stopCalls).toBe(1);
+  expect(sandbox.deleteCalls).toEqual([]);
+  await backend.resume(params, handle);
+  expect(events).toEqual([
+    ['create', true, 7 * 24 * 60 * 60 * 1000, { count: 1, deleteEvicted: true }],
+    ['update', { timeout: 25_000, tags: { generation: '2' }, networkPolicy: 'deny-all' }],
+    ['get', true],
+  ]);
+  failResume = true;
+  await expect(backend.resume(params, handle)).rejects.toMatchObject({
+    code: 'SANDBOX_SNAPSHOT_MISSING',
+  });
+});

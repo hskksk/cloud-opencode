@@ -28,6 +28,8 @@ export async function assertOwnerRuntimeQuotaInTransaction(
             and(
               eq(managedSessions.ownerId, input.ownerId),
               isNotNull(managedSessions.currentRuntimeId),
+              sql`${managedSessions.cleanupStep} is distinct from 'idle_delete'`,
+              sql`${managedSessions.cleanupError} is distinct from 'scoped_idle_delete_unconfirmed'`,
             ),
           )
           .limit(input.maxConcurrent)

@@ -1,5 +1,5 @@
 import { and, eq, isNull, sql } from 'drizzle-orm';
-import { generateRuntimeId, type RuntimeState } from '@cloud-opencode/contracts';
+import { generateRuntimeId, scopedSandboxName, type RuntimeState } from '@cloud-opencode/contracts';
 import { transitionRuntime } from '@cloud-opencode/domain';
 import {
   withAppOwnerScope,
@@ -203,7 +203,7 @@ export async function reserveTurnRuntime(
       sessionId: session.id,
       generation,
       provider: 'vercel_sandbox',
-      sandboxName: `co-sbx-${runtimeId.slice(4).toLowerCase()}`,
+      sandboxName: scopedSandboxName(session.id),
       state: 'stopped',
     })
     .returning();
@@ -231,6 +231,7 @@ async function claimScopedRuntimeRequest(
   tx: DbTransaction,
   target: ScopedRuntimeTarget,
   step: 'create' | 'bootstrap',
+  resumeFromSandboxSessionId: string | null = null,
 ): Promise<boolean> {
   const session = await lockSessionForUpdate(tx, target.ownerId, target.sessionId);
   if (
@@ -251,7 +252,7 @@ async function claimScopedRuntimeRequest(
     .update(turns)
     .set({
       ...(step === 'create'
-        ? { createRequestedAt: sql`clock_timestamp()` }
+        ? { createRequestedAt: sql`clock_timestamp()`, resumeFromSandboxSessionId }
         : { bootstrapRequestedAt: sql`clock_timestamp()` }),
       updatedAt: sql`clock_timestamp()`,
     })
@@ -274,12 +275,44 @@ async function claimScopedRuntimeRequest(
   return claimed !== undefined;
 }
 
-export function claimCreate(tx: DbTransaction, target: ScopedRuntimeTarget): Promise<boolean> {
-  return claimScopedRuntimeRequest(tx, target, 'create');
+export function claimCreate(
+  tx: DbTransaction,
+  target: ScopedRuntimeTarget,
+  resumeFromSandboxSessionId: string | null = null,
+): Promise<boolean> {
+  return claimScopedRuntimeRequest(tx, target, 'create', resumeFromSandboxSessionId);
 }
 
 export function claimBootstrap(tx: DbTransaction, target: ScopedRuntimeTarget): Promise<boolean> {
   return claimScopedRuntimeRequest(tx, target, 'bootstrap');
+}
+
+/** A named DELETE must never be resent after an ambiguous result. */
+export async function claimScopedSandboxDeletion(
+  tx: DbTransaction,
+  target: {
+    ownerId: string;
+    sessionId: string;
+    sessionVersion: number;
+    runtimeId: string;
+    sandboxSessionId: string;
+  },
+): Promise<boolean> {
+  const session = await lockSessionForUpdate(tx, target.ownerId, target.sessionId);
+  if (session.version !== target.sessionVersion) return false;
+  const [claimed] = await tx
+    .update(runtimes)
+    .set({ sandboxDeleteRequestedAt: sql`clock_timestamp()` })
+    .where(
+      and(
+        eq(runtimes.id, target.runtimeId),
+        eq(runtimes.sessionId, target.sessionId),
+        eq(runtimes.sandboxSessionId, target.sandboxSessionId),
+        isNull(runtimes.sandboxDeleteRequestedAt),
+      ),
+    )
+    .returning({ id: runtimes.id });
+  return claimed !== undefined;
 }
 
 export interface MarkRuntimeReadyInput {

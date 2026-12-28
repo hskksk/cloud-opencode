@@ -104,7 +104,14 @@ export function evaluateSendMessage(session: SessionSnapshot): SendMessageDecisi
   return { ok: true };
 }
 
-export const SCOPED_CLEANUP_STEPS = ['drain', 'shutdown', 'stop', 'verify', 'blocked'] as const;
+export const SCOPED_CLEANUP_STEPS = [
+  'drain',
+  'shutdown',
+  'stop',
+  'verify',
+  'idle_delete',
+  'blocked',
+] as const;
 export type ScopedCleanupStep = (typeof SCOPED_CLEANUP_STEPS)[number];
 
 export interface ScopedSessionInput {

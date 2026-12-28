@@ -1,6 +1,7 @@
 import {
   RuntimeGenerationSchema,
   RuntimeIdSchema,
+  scopedSandboxName,
   type RuntimeGeneration,
   type RuntimeId,
 } from '@cloud-opencode/contracts';
@@ -22,6 +23,7 @@ import type {
   RuntimeRef,
   RuntimeStatus,
   SandboxMountInfo,
+  SandboxSnapshot,
   SandboxSessionStatus,
   VolumeProvider,
   VolumeRef,
@@ -35,10 +37,7 @@ export interface BackendMount {
   snapshot?: string;
 }
 
-export interface BackendSnapshotSummary {
-  id: string;
-  status: 'created' | 'deleted' | 'failed';
-}
+export type BackendSnapshotSummary = Pick<SandboxSnapshot, 'id' | 'status'>;
 
 export interface BackendCreateSandboxParams {
   name: string;
@@ -47,6 +46,7 @@ export interface BackendCreateSandboxParams {
   tags: Record<string, string>;
   timeoutMs: number;
   ports: number[];
+  persistent?: boolean;
   allowedDomains?: readonly string[];
   githubAllowedRepositories?: readonly string[];
   image?: string;
@@ -62,9 +62,13 @@ export interface BackendSandboxHandle {
   readonly startedAt: string | null;
   readonly expiresAt: string | null;
   readonly stopReason?: string | null;
+  readonly currentSnapshotId?: string | null;
+  readonly previousSessionId?: string | null;
+  stopPreservingSnapshot(): Promise<SandboxSnapshot | null>;
+  updateTags(tags: Record<string, string>): Promise<void>;
   endpoint(port: number): string | null;
   stop(): Promise<void>;
-  delete(opts: { deleteOrphanSnapshots: boolean }): Promise<void>;
+  delete(opts: { deleteOrphanSnapshots: boolean; signal?: AbortSignal }): Promise<void>;
   extendTimeout(ms: number): Promise<void>;
   bootstrap(options: BootstrapExecutionOptions): Promise<BootstrapOutcome>;
   probeReady(port: number, runtimeToken: string): Promise<boolean>;
@@ -77,8 +81,14 @@ export interface RuntimeBackend {
   }>;
   readonly clock?: RuntimeClock;
   /** Retrieve an existing Sandbox without resuming it. Missing returns null. */
-  get(name: string, expectedSessionId?: string): Promise<BackendSandboxHandle | null>;
+  get(
+    name: string,
+    expectedSessionId?: string,
+    includeHistory?: boolean,
+  ): Promise<BackendSandboxHandle | null>;
   create(params: BackendCreateSandboxParams): Promise<BackendSandboxHandle>;
+  resume(params: BackendCreateSandboxParams, handle: BackendSandboxHandle): Promise<void>;
+  getSnapshot(id: string): Promise<SandboxSnapshot | null>;
   /** List snapshots filtered by sandbox name. List errors must throw, never return []. */
   listSnapshotsBySandboxName(name: string): Promise<readonly BackendSnapshotSummary[]>;
   /** Request deletion of remaining snapshots by name (used when the Sandbox is already gone). */
@@ -195,6 +205,28 @@ function assertMutationOwnership(handle: BackendSandboxHandle, ref: RuntimeRef):
     }
     assertReadWriteDriveMount(handle, ref.ownership.driveName);
   }
+}
+
+function assertScopedSandbox(handle: BackendSandboxHandle, ref: RuntimeRef, driveName: string) {
+  const parsed = assertSandboxOwnership(handle, ref);
+  if (
+    parsed.managedBy !== MANAGED_BY_VALUE ||
+    parsed.sessionId !== ref.sessionId ||
+    handle.name !== scopedSandboxName(ref.sessionId) ||
+    handle.name !== ref.sandboxName ||
+    (parsed.generation !== null && parsed.generation > ref.generation)
+  ) {
+    throw new ProviderError(
+      'SANDBOX_OWNERSHIP_MISMATCH',
+      'Scoped Sandbox ownership is unconfirmed',
+    );
+  }
+  assertSandboxRegion(handle, ref);
+  assertReadWriteDriveMount(handle, driveName);
+  if (ref.ownership && handle.sessionId !== ref.ownership.sandboxSessionId) {
+    throw new ProviderError('SANDBOX_OWNERSHIP_MISMATCH', 'Scoped Sandbox session ID changed');
+  }
+  return parsed;
 }
 
 export type DriveAttachment = 'missing' | 'released' | 'attached' | 'unconfirmed' | 'mismatch';
@@ -402,7 +434,8 @@ export class RuntimeProviderCore implements RuntimeProvider {
       !volumeRefMatchesRuntime(volume, ref) ||
       !Number.isSafeInteger(input.timeoutMs) ||
       input.timeoutMs <= 0 ||
-      ref.sandboxName !== `co-sbx-${ref.runtimeId.slice(4).toLowerCase()}`
+      (ref.sandboxName !== scopedSandboxName(ref.sessionId) &&
+        ref.sandboxName !== `co-sbx-${ref.runtimeId.slice(4).toLowerCase()}`)
     ) {
       throw new ProviderError('INVALID_ARGUMENT', 'Invalid scoped Sandbox creation input');
     }
@@ -420,6 +453,128 @@ export class RuntimeProviderCore implements RuntimeProvider {
     assertMutationOwnership(created, ref);
     assertReadWriteDriveMount(created, volume.name);
     return this.statusFor(created, ref.agentPort);
+  }
+
+  async resumeScoped(input: CreateSandboxInput, previousSessionId: string): Promise<void> {
+    const { ref, volume } = input;
+    let handle: BackendSandboxHandle | null;
+    try {
+      handle = await this.backend.get(ref.sandboxName, previousSessionId);
+      if (!handle)
+        throw new ProviderError('SANDBOX_NOT_FOUND', 'Scoped Sandbox disappeared', {
+          retryable: true,
+        });
+      assertScopedSandbox(handle, ref, volume.name);
+      if (handle.sessionId !== previousSessionId || handle.status !== 'stopped') {
+        throw new ProviderError(
+          'RUNTIME_STOP_NOT_CONFIRMED',
+          'Previous Sandbox session is not stopped',
+          { retryable: true },
+        );
+      }
+      if (classifyDriveAttachment(volume, await this.volumes.describe(volume)) !== 'released') {
+        throw new ProviderError('VOLUME_IN_USE', 'Drive release is not confirmed', {
+          retryable: true,
+        });
+      }
+    } catch (cause) {
+      const providerError = wrapProviderError(
+        cause,
+        'Failed to verify scoped Sandbox before resume',
+      );
+      throw new ProviderError('SANDBOX_RESUME_NOT_REQUESTED', providerError.message, {
+        cause,
+        retryable: providerError.retryable,
+      });
+    }
+    await this.backend.resume(this.sandboxParameters(input), handle);
+  }
+
+  async observeScopedResume(
+    input: CreateSandboxInput,
+    previousSessionId: string,
+  ): Promise<RuntimeStatus | null> {
+    const { ref, volume } = input;
+    const handle = await this.backend.get(ref.sandboxName, undefined, true);
+    if (!handle || !handle.sessionId || handle.sessionId === previousSessionId) return null;
+    assertScopedSandbox(handle, ref, volume.name);
+    if (!handle.previousSessionId) return null;
+    if (handle.previousSessionId !== previousSessionId) {
+      throw new ProviderError(
+        'SANDBOX_OWNERSHIP_MISMATCH',
+        'Resume does not follow the reserved Sandbox session',
+      );
+    }
+    const attachment = classifyDriveAttachment(volume, await this.volumes.describe(volume), {
+      sandboxName: ref.sandboxName,
+      sandboxSessionId: handle.sessionId,
+    });
+    if (
+      attachment !== 'attached' &&
+      !(isTerminalSessionStatus(handle.status) && attachment === 'released')
+    )
+      return null;
+    return this.statusFor(handle, ref.agentPort);
+  }
+
+  async updateScopedTags(ref: ConfirmedRuntimeRef): Promise<void> {
+    const handle = await this.backend.get(ref.sandboxName, ref.ownership.sandboxSessionId);
+    if (!handle || handle.status !== 'running') {
+      throw new ProviderError('RUNTIME_NOT_RUNNING', 'Scoped Sandbox is not running');
+    }
+    assertScopedSandbox(handle, ref, ref.ownership.driveName);
+    await this.assertScopedDriveAttachment(ref, 'attached');
+    await handle.updateTags(buildSandboxTags(ref));
+  }
+
+  async scopedSnapshot(ref: ConfirmedRuntimeRef): Promise<SandboxSnapshot | null> {
+    const handle = await this.backend.get(ref.sandboxName, ref.ownership.sandboxSessionId);
+    if (!handle?.currentSnapshotId) return null;
+    assertScopedSandbox(handle, ref, ref.ownership.driveName);
+    return this.backend.getSnapshot(handle.currentSnapshotId);
+  }
+
+  async stopScoped(ref: ConfirmedRuntimeRef): Promise<SandboxSnapshot | null> {
+    const handle = await this.backend.get(ref.sandboxName, ref.ownership.sandboxSessionId);
+    if (!handle) return null;
+    assertScopedSandbox(handle, ref, ref.ownership.driveName);
+    if (isTerminalSessionStatus(handle.status) || handle.status === 'snapshotting') return null;
+    await this.assertScopedDriveAttachment(ref, 'attached');
+    return handle.stopPreservingSnapshot();
+  }
+
+  async deleteScoped(
+    ref: ConfirmedRuntimeRef,
+    options: { allowMissingDrive?: boolean; claim?: () => Promise<boolean> } = {},
+  ): Promise<void> {
+    const handle = await this.backend.get(ref.sandboxName, ref.ownership.sandboxSessionId);
+    if (!handle) {
+      await this.backend.deleteSnapshotsBySandboxName(ref.sandboxName);
+      return;
+    }
+    assertScopedSandbox(handle, ref, ref.ownership.driveName);
+    if (!isTerminalSessionStatus(handle.status)) {
+      throw new ProviderError('RUNTIME_STOP_NOT_CONFIRMED', 'Scoped Sandbox is still running', {
+        retryable: true,
+      });
+    }
+    const volume = { sessionId: ref.sessionId, name: ref.ownership.driveName, region: ref.region };
+    const attachment = classifyDriveAttachment(volume, await this.volumes.describe(volume));
+    if (attachment !== 'released' && !(options.allowMissingDrive && attachment === 'missing')) {
+      throw new ProviderError('VOLUME_IN_USE', 'Drive release is not confirmed', {
+        retryable: true,
+      });
+    }
+    if (options.claim && !(await options.claim())) return;
+    try {
+      await handle.delete({ deleteOrphanSnapshots: true, signal: AbortSignal.timeout(10_000) });
+    } catch (error) {
+      const status = readHttpStatus(error);
+      if (status !== 404)
+        throw wrapProviderError(error, 'Failed to delete scoped Sandbox', {
+          retryable: status === null || status === 429 || status >= 500,
+        });
+    }
   }
 
   async bootstrapExisting(input: BootstrapExistingInput): Promise<RuntimeHandle> {
@@ -504,6 +659,7 @@ export class RuntimeProviderCore implements RuntimeProvider {
       mounts,
       activeReadWriteMounts: activeMounts,
       expiresAt: handle.expiresAt,
+      startedAt: handle.startedAt,
     };
   }
 
@@ -659,29 +815,29 @@ export class RuntimeProviderCore implements RuntimeProvider {
   }
 
   private async createSandboxFor(input: CreateSandboxInput): Promise<BackendSandboxHandle> {
-    const { ref, volume } = input;
     try {
-      return await this.backend.create({
-        name: ref.sandboxName,
-        region: ref.region,
-        mounts: {
-          [RUNTIME_DRIVE_MOUNT_PATH]: { drive: volume.name, mode: 'read-write' },
-        },
-        tags: buildSandboxTags(ref),
-        timeoutMs: input.timeoutMs,
-        ports: [ref.agentPort],
-        ...(input.allowedDomains === undefined || input.allowedDomains.length === 0
-          ? {}
-          : { allowedDomains: input.allowedDomains }),
-        ...(input.githubAllowedRepositories === undefined ||
-        input.githubAllowedRepositories.length === 0
-          ? {}
-          : { githubAllowedRepositories: input.githubAllowedRepositories }),
-        ...(input.image === undefined ? {} : { image: input.image }),
-      });
+      return await this.backend.create(this.sandboxParameters(input));
     } catch (error) {
       throw wrapProviderError(error, 'Failed to create Sandbox');
     }
+  }
+
+  private sandboxParameters(input: CreateSandboxInput): BackendCreateSandboxParams {
+    const { ref, volume } = input;
+    return {
+      name: ref.sandboxName,
+      region: ref.region,
+      mounts: { [RUNTIME_DRIVE_MOUNT_PATH]: { drive: volume.name, mode: 'read-write' } },
+      tags: buildSandboxTags(ref),
+      timeoutMs: input.timeoutMs,
+      ports: [ref.agentPort],
+      ...(ref.sandboxName === scopedSandboxName(ref.sessionId) ? { persistent: true } : {}),
+      ...(input.allowedDomains?.length ? { allowedDomains: input.allowedDomains } : {}),
+      ...(input.githubAllowedRepositories?.length
+        ? { githubAllowedRepositories: input.githubAllowedRepositories }
+        : {}),
+      ...(input.image === undefined ? {} : { image: input.image }),
+    };
   }
 
   private async createAndBootstrap(

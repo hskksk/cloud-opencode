@@ -15,6 +15,7 @@ import type {
   CreateVolumeInput,
   RuntimeProvider,
   SandboxSessionStatus,
+  SandboxSnapshot,
   VolumeProvider,
   VolumeRef,
   VolumeStatus,
@@ -43,6 +44,7 @@ export interface FakeSnapshotRecord {
   sandboxName: string;
   status: 'created' | 'deleted' | 'failed';
   pendingDeletion: boolean;
+  sourceSessionId: string | null;
 }
 
 export type FakeStopBehavior = 'stop' | 'remain_running' | 'remain_stopping' | 'throw';
@@ -63,6 +65,8 @@ export interface FakeSandboxRecord {
   mounts: Record<string, BackendMount>;
   status: SandboxSessionStatus;
   sessionId: string;
+  previousSessionId: string | null;
+  currentSnapshotId: string | null;
   ports: number[];
   timeoutMs: number;
   createdAt: number;
@@ -111,6 +115,10 @@ export class FakeProviderState {
   failNextBootstrapResponse = false;
   agentStartFailure: Error | null = null;
   extendFailure: Error | null = null;
+  failNextResumeResponse = false;
+  expireSnapshotOnResume = false;
+  failNextStopResponse = false;
+  failNextSnapshot = false;
   snapshotListFailure: Error | null = null;
   failNextSnapshotList = false;
   autoCompleteSnapshotDeletion = false;
@@ -176,12 +184,13 @@ export class FakeProviderState {
     return `snap_${String(this.nextSnapshotNumber++).padStart(6, '0')}`;
   }
 
-  addSnapshot(sandboxName: string): FakeSnapshotRecord {
+  addSnapshot(sandboxName: string, sourceSessionId: string | null = null): FakeSnapshotRecord {
     const snapshot: FakeSnapshotRecord = {
       id: this.allocateSnapshotId(),
       sandboxName,
       status: 'created',
       pendingDeletion: false,
+      sourceSessionId,
     };
     const list = this.snapshots.get(sandboxName) ?? [];
     list.push(snapshot);
@@ -451,6 +460,41 @@ class FakeSandboxHandle implements BackendSandboxHandle {
     this.releaseDrive();
   }
 
+  get previousSessionId(): string | null {
+    return this.record.previousSessionId;
+  }
+
+  get currentSnapshotId(): string | null {
+    return this.record.currentSnapshotId;
+  }
+
+  async stopPreservingSnapshot(): Promise<SandboxSnapshot | null> {
+    const wasStopped = this.record.status === 'stopped';
+    await this.stop();
+    if (wasStopped || this.record.status !== 'stopped') return null;
+    const snapshot = this.state.addSnapshot(this.record.name, this.record.sessionId);
+    if (this.state.failNextSnapshot) {
+      this.state.failNextSnapshot = false;
+      snapshot.status = 'failed';
+    } else {
+      for (const previous of this.state.snapshots.get(this.record.name) ?? []) {
+        if (previous.id !== snapshot.id) previous.status = 'deleted';
+      }
+    }
+    this.record.currentSnapshotId = snapshot.id;
+    if (this.state.failNextStopResponse) {
+      this.state.failNextStopResponse = false;
+      throw new ProviderError('PROVIDER_API_ERROR', 'Sandbox stop response lost', {
+        retryable: true,
+      });
+    }
+    return snapshot;
+  }
+
+  async updateTags(tags: Record<string, string>): Promise<void> {
+    this.record.tags = { ...tags };
+  }
+
   async delete(opts: { deleteOrphanSnapshots: boolean }): Promise<void> {
     this.state.recordCall('runtime', 'delete', this.record.name);
     if (!this.state.sandboxes.has(this.record.name)) return;
@@ -625,6 +669,8 @@ export class FakeSandboxBackend implements RuntimeBackend {
       mounts,
       status: 'running',
       sessionId,
+      previousSessionId: null,
+      currentSnapshotId: null,
       ports: [...params.ports],
       timeoutMs: params.timeoutMs,
       createdAt: now,
@@ -652,6 +698,53 @@ export class FakeSandboxBackend implements RuntimeBackend {
       });
     }
     return new FakeSandboxHandle(this.state, record);
+  }
+
+  async resume(params: BackendCreateSandboxParams): Promise<void> {
+    this.state.recordCall('runtime', 'resume', params.name);
+    const sandbox = this.state.sandboxes.get(params.name);
+    if (!sandbox || sandbox.status !== 'stopped') {
+      throw new ProviderError('RUNTIME_STOP_NOT_CONFIRMED', 'Sandbox is not stopped');
+    }
+    sandbox.tags = { ...params.tags };
+    sandbox.timeoutMs = params.timeoutMs;
+    const snapshot = this.state.snapshots
+      .get(params.name)
+      ?.find(({ id }) => id === sandbox.currentSnapshotId);
+    if (snapshot && this.state.expireSnapshotOnResume) {
+      this.state.expireSnapshotOnResume = false;
+      snapshot.status = 'deleted';
+    }
+    if (snapshot?.status !== 'created') {
+      throw new ProviderError('SANDBOX_SNAPSHOT_MISSING', 'Sandbox snapshot is missing');
+    }
+    const drive = sandbox.driveName ? this.state.drives.get(sandbox.driveName) : undefined;
+    if (!drive || drive.deleted || drive.currentSessionId || drive.currentSandboxName) {
+      throw new ProviderError('VOLUME_IN_USE', 'Sandbox Drive is unavailable');
+    }
+    const now = this.clock.now().getTime();
+    sandbox.previousSessionId = sandbox.sessionId;
+    sandbox.sessionId = this.state.allocateSessionId();
+    sandbox.status = 'running';
+    sandbox.startedAt = now;
+    sandbox.expiresAt = now + params.timeoutMs;
+    delete sandbox.stopReason;
+    drive.currentSessionId = sandbox.sessionId;
+    drive.currentSandboxName = sandbox.name;
+    if (this.state.failNextResumeResponse) {
+      this.state.failNextResumeResponse = false;
+      throw new ProviderError('PROVIDER_API_ERROR', 'Sandbox resume response lost', {
+        retryable: true,
+      });
+    }
+  }
+
+  async getSnapshot(id: string): Promise<SandboxSnapshot | null> {
+    for (const snapshots of this.state.snapshots.values()) {
+      const snapshot = snapshots.find((candidate) => candidate.id === id);
+      if (snapshot) return snapshot;
+    }
+    return null;
   }
 
   async listSnapshotsBySandboxName(name: string): Promise<readonly BackendSnapshotSummary[]> {
