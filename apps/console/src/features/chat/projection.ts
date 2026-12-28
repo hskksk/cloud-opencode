@@ -1,4 +1,3 @@
-import { isOpencodeExecutionTerminalType } from '@cloud-opencode/contracts';
 import type {
   FailureReason,
   RuntimeStartingStep,
@@ -33,6 +32,12 @@ const startup: Record<RuntimeStartingStep, string> = {
   opencode_start: 'OpenCode を起動しています',
   repository_clone: 'リポジトリを clone しています',
 };
+
+const executionTerminalTypes = new Set([
+  'session.execution.succeeded',
+  'session.execution.failed',
+  'session.execution.interrupted',
+]);
 
 const toolStatus = new Map<string, ToolState['status']>([
   ['session.tool.input.started', '準備中'],
@@ -78,7 +83,7 @@ export function project(
       return { ...next, status: event.data.status, reason: event.data.reason, progress: undefined };
     case 'opencode.event': {
       const { type, data } = event.data;
-      if (isOpencodeExecutionTerminalType(type)) {
+      if (executionTerminalTypes.has(type)) {
         return { ...next, progress: '後片付け中です（Sandbox を停止しています）' };
       }
       if (typeof data.assistantMessageID !== 'string') return next;
