@@ -140,18 +140,21 @@ export async function dispatchScopedTurn(
         return wait;
       const claimed = await withOperationLease(db, lease, (tx) => claimCreate(tx, runtimeTarget));
       if (!claimed) return wait;
-      await withOperationLease(db, lease, (tx) =>
-        appendJournalEventInTransaction(tx, {
-          ...target,
-          runtimeId: runtime.id,
-          type: 'runtime.starting',
-          eventId: deriveEventId('runtime.starting', turnId),
-          payload: {
-            generation: runtime.generation,
-            steps: ['volume_attach', 'sandbox_boot', 'agent_start', 'opencode_start'],
-          },
-        }),
-      );
+      const steps = ['volume_attach', 'sandbox_boot', 'agent_start', 'opencode_start'] as const;
+      await withOperationLease(db, lease, async (tx) => {
+        for (const step of steps) {
+          await appendJournalEventInTransaction(tx, {
+            ...target,
+            runtimeId: runtime.id,
+            type: 'runtime.starting',
+            eventId: deriveEventId('runtime.starting', turnId, step, String(runtime.generation)),
+            payload: {
+              step,
+              generation: runtime.generation,
+            },
+          });
+        }
+      });
       // An ambiguous response consumes the creation right. A later delivery observes the same name.
       await options.runtimes.createOnce(input);
       return wait;
