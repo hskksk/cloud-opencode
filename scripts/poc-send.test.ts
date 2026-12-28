@@ -107,6 +107,92 @@ it.each([
   expect(result.stderr).not.toContain('raw-provider-');
 });
 
+it('streams reasoning with tags and accepts waits longer than ten minutes', async () => {
+  const frames = [
+    serializeSseEvent({
+      event: 'turn.accepted',
+      seq: 0,
+      data: { turnId, eventsUrl, acceptedAt: createdAt },
+    }),
+    serializeSseEvent({
+      event: 'opencode.event',
+      seq: 1,
+      data: {
+        id: 'event_reasoning_1',
+        created: Date.parse(createdAt),
+        type: 'session.reasoning.started',
+        data: { assistantMessageID: 'msg_assistant', ordinal: 0 },
+      },
+    }),
+    serializeSseEvent({
+      event: 'opencode.event',
+      seq: 2,
+      data: {
+        id: 'event_reasoning_2',
+        created: Date.parse(createdAt),
+        type: 'session.reasoning.delta',
+        data: { assistantMessageID: 'msg_assistant', ordinal: 0, delta: '考え中' },
+      },
+    }),
+    serializeSseEvent({
+      event: 'opencode.event',
+      seq: 3,
+      data: {
+        id: 'event_reasoning_3',
+        created: Date.parse(createdAt),
+        type: 'session.reasoning.ended',
+        data: { assistantMessageID: 'msg_assistant', ordinal: 0, text: '考え中' },
+      },
+    }),
+    serializeSseEvent({
+      event: 'opencode.event',
+      seq: 4,
+      data: {
+        id: 'event_text_1',
+        created: Date.parse(createdAt),
+        type: 'session.text.delta',
+        data: { assistantMessageID: 'msg_assistant', ordinal: 0, delta: 'こんにちは' },
+      },
+    }),
+    serializeSseEvent({
+      event: 'turn.completed',
+      seq: 5,
+      data: { status: 'completed', reason: null, lastSeq: 5 },
+    }),
+  ];
+  const fetchMock = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(
+      Response.json(
+        {
+          id: turnId,
+          sessionId,
+          status: 'pending',
+          inputText: text,
+          failureReason: null,
+          lastSeq: 0,
+          opencodeUserMessageId: 'msg_user',
+          opencodeAssistantMessageIds: [],
+          eventsUrl,
+          createdAt,
+          startedAt: null,
+          endedAt: null,
+        },
+        { status: 202 },
+      ),
+    )
+    .mockResolvedValueOnce(
+      new Response(frames.join(''), { headers: { 'content-type': 'text/event-stream' } }),
+    );
+  vi.stubGlobal('fetch', fetchMock);
+
+  const result = await send('--wait-ms', '1800000');
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout).toContain('<thinking>\n考え中\n</thinking>\n');
+  expect(result.stdout).toContain('こんにちは');
+  expect(result.stderr).toContain('Turn ' + turnId + ': completed');
+});
+
 it('rejects an invalid model locally before submitting a Turn', async () => {
   const fetchMock = vi.fn<typeof fetch>();
   vi.stubGlobal('fetch', fetchMock);

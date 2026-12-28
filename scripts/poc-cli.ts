@@ -47,6 +47,10 @@ class CliError extends Error {
   }
 }
 
+const DEFAULT_START_WAIT_MS = 180_000;
+const DEFAULT_SEND_WAIT_MS = 1_800_000;
+const MAX_OPERATION_WAIT_MS = 3_600_000;
+
 const USAGE = `Usage: poc <command> [options]
 
 Commands:
@@ -54,13 +58,14 @@ Commands:
   preflight                          Check PoC environment variables, Control Plane health, DB schema
   start [--session <ses_...>]        Create or find a PoC Session and wait for provisioning
     [--title <title>] [--repository-url <url>] [--repository-ref <ref>]
-    [--wait-ms <n>]                  Startup timeout in milliseconds (default 180000)
+    [--wait-ms <n>]                  Startup timeout in milliseconds (default ${DEFAULT_START_WAIT_MS})
                                     Delete a newly created Session if startup fails
   ensure-state --session <ses_...>  Read the Session phase and active Turn without changing state
     [--wait-ms <n>]                  Time to wait for an ongoing transition (default 15000 ms)
   send --session <ses_...> --text <message>
     [--model <provider/model>]      Model for this Turn
-    [--wait-ms <n>]                  Send a message and stream the assistant response (default 180000 ms)
+    [--wait-ms <n>]                  Send a message and stream the assistant response
+                                    (default ${DEFAULT_SEND_WAIT_MS} ms, max ${MAX_OPERATION_WAIT_MS} ms)
   delete --session <ses_...>        Request asynchronous Session deletion through the public API
   key <subcommand> [...]             API key operations (delegates to scripts/manage-api-key.ts)
                                      create --owner <id> --name <name> [--expires-at <iso>]
@@ -711,10 +716,19 @@ function controlPlaneFetch(args: ParsedArgs, env: NodeJS.ProcessEnv) {
   };
 }
 
-function readOperationWaitMs(args: ParsedArgs, defaultWaitMs = 180_000): number {
+function sanitizeTerminalText(fragment: string): string {
+  return [...stripVTControlCharacters(fragment)]
+    .filter((character) => {
+      const code = character.charCodeAt(0);
+      return code === 9 || code === 10 || (code >= 32 && (code < 127 || code > 159));
+    })
+    .join('');
+}
+
+function readOperationWaitMs(args: ParsedArgs, defaultWaitMs = DEFAULT_START_WAIT_MS): number {
   const waitMs = Number(args.values['--wait-ms'] ?? defaultWaitMs);
-  if (!Number.isInteger(waitMs) || waitMs < 1 || waitMs > 600_000) {
-    throw new CliError('--wait-ms must be an integer between 1 and 600000');
+  if (!Number.isInteger(waitMs) || waitMs < 1 || waitMs > MAX_OPERATION_WAIT_MS) {
+    throw new CliError(`--wait-ms must be an integer between 1 and ${MAX_OPERATION_WAIT_MS}`);
   }
   return waitMs;
 }
@@ -953,12 +967,34 @@ async function runSend(
   const message = SendMessageRequestSchema.safeParse({ text, model });
   if (!message.success) throw new CliError('--text must be at most 32000 characters');
   const api = controlPlaneFetch(args, env);
-  const waitMs = readOperationWaitMs(args);
+  const waitMs = readOperationWaitMs(args, DEFAULT_SEND_WAIT_MS);
   const signal = AbortSignal.timeout(waitMs);
   const sessionPath = `/v1/sessions/${sessionId}`;
   let turnId: string | null = null;
   let wroteText = false;
   let announcedFinalizing = false;
+  let reasoningKey: string | null = null;
+  let reasoningOpen = false;
+
+  const closeReasoning = () => {
+    if (!reasoningOpen) return;
+    stdout('\n</thinking>\n');
+    reasoningOpen = false;
+    reasoningKey = null;
+  };
+  const openReasoning = (key: string) => {
+    if (reasoningOpen && reasoningKey !== key) closeReasoning();
+    if (reasoningOpen) return;
+    stdout('<thinking>\n');
+    reasoningOpen = true;
+    reasoningKey = key;
+  };
+  const reasoningKeyOf = (data: Record<string, unknown>): string => {
+    const id = typeof data.assistantMessageID === 'string' ? data.assistantMessageID : '';
+    const ordinal =
+      typeof data.ordinal === 'number' && Number.isSafeInteger(data.ordinal) ? data.ordinal : 0;
+    return `${id}:${ordinal}`;
+  };
 
   try {
     const response = await api(`${sessionPath}/messages`, {
@@ -987,22 +1023,56 @@ async function runSend(
       signal,
       (fragment) => {
         if (args.json) return;
-        const printable = [...stripVTControlCharacters(fragment)]
-          .filter((character) => {
-            const code = character.charCodeAt(0);
-            return code === 9 || code === 10 || (code >= 32 && (code < 127 || code > 159));
-          })
-          .join('');
+        const printable = sanitizeTerminalText(fragment);
         stdout(printable);
         wroteText ||= printable.length > 0;
       },
       (event) => {
-        if (args.json || announcedFinalizing || event.event !== 'opencode.event') return;
-        if (!isOpencodeExecutionTerminalType(event.data.type)) return;
-        announcedFinalizing = true;
-        stderr(`Turn ${turnId}: finalizing (stopping Sandbox)\n`);
+        if (args.json) return;
+        if (event.event !== 'opencode.event') {
+          if (
+            event.event === 'turn.completed' ||
+            event.event === 'turn.failed' ||
+            event.event === 'turn.aborted'
+          ) {
+            closeReasoning();
+          }
+          return;
+        }
+        const envelope = event.data;
+        const data = envelope.data;
+        const type = envelope.type;
+        if (type === 'session.reasoning.delta') {
+          const delta = data.delta;
+          if (typeof delta === 'string' && delta.length > 0) {
+            openReasoning(reasoningKeyOf(data));
+            const printable = sanitizeTerminalText(delta);
+            if (printable.length > 0) stdout(printable);
+          }
+          return;
+        }
+        if (type === 'session.reasoning.ended') {
+          const key = reasoningKeyOf(data);
+          if (!reasoningOpen || reasoningKey !== key) {
+            const text = data.text;
+            if (typeof text === 'string' && text.length > 0) {
+              openReasoning(key);
+              const printable = sanitizeTerminalText(text);
+              if (printable.length > 0) stdout(printable);
+            }
+          }
+          closeReasoning();
+          return;
+        }
+        if (type === 'session.reasoning.started') return;
+        closeReasoning();
+        if (!announcedFinalizing && isOpencodeExecutionTerminalType(type)) {
+          announcedFinalizing = true;
+          stderr(`Turn ${turnId}: finalizing (stopping Sandbox)\n`);
+        }
       },
     );
+    closeReasoning();
     emit(args, stdout, { sessionId, turnId, ...terminal }, () => {
       if (wroteText) stdout('\n');
     });
@@ -1023,6 +1093,7 @@ async function runSend(
     }
     return terminal.status === 'completed' ? 0 : 1;
   } catch (error) {
+    closeReasoning();
     if (wroteText) stdout('\n');
     const failure = signal.aborted
       ? `Timed out after ${waitMs} ms while waiting for the Turn`
@@ -1139,8 +1210,8 @@ async function runCleanup(
     if (!baseUrl) throw new CliError('CONTROL_PLANE_URL is required (or pass --purge-rows)');
   }
   const waitMs = Number(args.values['--wait-ms'] ?? 30_000);
-  if (!Number.isInteger(waitMs) || waitMs < 0 || waitMs > 600_000) {
-    throw new CliError('--wait-ms must be an integer between 0 and 600000');
+  if (!Number.isInteger(waitMs) || waitMs < 0 || waitMs > MAX_OPERATION_WAIT_MS) {
+    throw new CliError(`--wait-ms must be an integer between 0 and ${MAX_OPERATION_WAIT_MS}`);
   }
 
   let deleteStatus: number | null = null;
