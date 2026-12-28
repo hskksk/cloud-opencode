@@ -16,7 +16,13 @@ import {
   type RuntimeReadyRequest,
   type Turn,
 } from '@cloud-opencode/contracts';
-import { JournalWriter, TurnRepository } from '@cloud-opencode/db';
+import {
+  JournalWriter,
+  SessionRepository,
+  TurnRepository,
+  reserveTurnRuntime,
+  withAppOwnerScope,
+} from '@cloud-opencode/db';
 import { ProviderError } from '@cloud-opencode/runtime-provider';
 import { createApp, type AppEnv } from '../src/http/app.js';
 import { deriveRuntimeToken } from '../src/config.js';
@@ -34,6 +40,7 @@ import { createHarness, hasDatabase, makeTestConfig, type TestHarness } from './
 import type { ConversationHistoryReader } from '../src/services/history-service.js';
 import { DefaultHistoryService } from '../src/services/history-service.js';
 import { SessionService } from '../src/services/session-service.js';
+import { assertOwnerRuntimeQuotaInTransaction } from '../src/services/quota.js';
 
 const describeIntegration = hasDatabase ? describe : describe.skip;
 
@@ -342,6 +349,55 @@ async function getEvents(
 }
 
 describeIntegration('T09 Turn execution / Event Ingest / SSE Relay', () => {
+  it('enforces a single reservation when two scoped Sessions compete for owner quota', async () => {
+    const harness = await createHarness();
+    try {
+      const ownerId = 'own_a';
+      const sessions = new SessionRepository(harness.db);
+      const turns = new TurnRepository(harness.db);
+      const requests = await Promise.all(
+        ['first', 'second'].map(async (title) => {
+          const created = await sessions.create({ ownerId, title });
+          await harness.adminSql`update control.volumes set state = 'ready' where id = ${created.volume.id}`;
+          const sessionId = created.session.id;
+          const { turn } = await turns.accept({
+            ownerId,
+            sessionId,
+            text: title,
+            scoped: { deadlineAt: (now) => new Date(now.getTime() + 30_000) },
+          });
+          return { ownerId, sessionId, turnId: turn.id };
+        }),
+      );
+
+      const results = await Promise.allSettled(
+        requests.map((target) =>
+          withAppOwnerScope(harness.db, ownerId, (tx) =>
+            reserveTurnRuntime(tx, target, (quotaTx, scopedOwnerId) =>
+              assertOwnerRuntimeQuotaInTransaction(quotaTx, {
+                ownerId: scopedOwnerId,
+                maxConcurrent: 1,
+                sandboxMode: 'scoped',
+              }),
+            ),
+          ),
+        ),
+      );
+      expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+      expect(results).toContainEqual(
+        expect.objectContaining({
+          status: 'rejected',
+          reason: expect.objectContaining({ code: 'RATE_LIMITED' }),
+        }),
+      );
+      const reservations = await harness.adminSql`select current_runtime_id
+        from control.managed_sessions where current_runtime_id is not null`;
+      expect(reservations).toHaveLength(1);
+    } finally {
+      await harness.close();
+    }
+  });
+
   it('POST messages negotiates 202/SSE, stores idempotency without Accept, and enforces owner isolation', async () => {
     await withT09({}, {}, async (ctx) => {
       const sessionId = await ctx.createReadySession();

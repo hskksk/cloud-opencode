@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { generateRuntimeId, type RuntimeState } from '@cloud-opencode/contracts';
 import { transitionRuntime } from '@cloud-opencode/domain';
 import {
@@ -9,11 +9,12 @@ import {
   type DbTransaction,
 } from './client.js';
 import { DbError } from './errors.js';
-import { lockSessionForUpdate } from './locks.js';
+import { lockRuntimeForUpdate, lockSessionForUpdate, lockTurnForUpdate } from './locks.js';
 import {
   apiKeys,
   managedSessions,
   runtimes,
+  turns,
   type ApiKeyRow,
   type ManagedSessionRow,
   type RuntimeRow,
@@ -121,6 +122,7 @@ export async function createRuntimeInTransaction(
     .update(managedSessions)
     .set({
       currentRuntimeId: runtimeId,
+      nextGeneration: Math.max(session.nextGeneration, generation + 1),
       version: sql`${managedSessions.version} + 1`,
       updatedAt: now,
     })
@@ -138,6 +140,146 @@ export async function createRuntime(
   input: CreateRuntimeInput,
 ): Promise<CreateRuntimeResult> {
   return withAppOwnerScope(db, input.ownerId, (tx) => createRuntimeInTransaction(tx, input));
+}
+
+interface ScopedTurnTarget {
+  ownerId: string;
+  sessionId: string;
+  turnId: string;
+}
+
+interface ScopedRuntimeTarget extends ScopedTurnTarget {
+  runtimeId: string;
+  generation: number;
+}
+
+export async function reserveTurnRuntime(
+  tx: DbTransaction,
+  target: ScopedTurnTarget,
+  assertQuota: (tx: DbTransaction, ownerId: string) => Promise<void>,
+): Promise<CreateRuntimeResult | null> {
+  const session = await lockSessionForUpdate(tx, target.ownerId, target.sessionId);
+  if (
+    session.deletingAt !== null ||
+    session.activeTurnId !== target.turnId ||
+    session.cleanupStep !== null
+  )
+    return null;
+
+  const runtime = session.currentRuntimeId
+    ? await lockRuntimeForUpdate(tx, target.ownerId, session.currentRuntimeId)
+    : null;
+  const turn = await lockTurnForUpdate(tx, target.ownerId, target.turnId);
+  if (
+    turn.sessionId !== session.id ||
+    turn.executionMode !== 'scoped' ||
+    turn.status !== 'pending' ||
+    turn.dispatchState !== 'queued'
+  )
+    return null;
+  if (runtime || session.currentRuntimeId !== null) {
+    return runtime && turn.runtimeId === runtime.id && turn.runtimeGeneration === runtime.generation
+      ? { runtime, session }
+      : null;
+  }
+  if (turn.runtimeId !== null || turn.runtimeGeneration !== null || turn.deadlineAt === null) {
+    return null;
+  }
+
+  await assertQuota(tx, target.ownerId);
+  const [eligible] = await tx
+    .select({ id: turns.id })
+    .from(turns)
+    .where(and(eq(turns.id, turn.id), sql`${turns.deadlineAt} > clock_timestamp()`));
+  if (!eligible) return null;
+
+  const generation = session.nextGeneration;
+  const runtimeId = generateRuntimeId();
+  const [reserved] = await tx
+    .insert(runtimes)
+    .values({
+      id: runtimeId,
+      ownerId: target.ownerId,
+      sessionId: session.id,
+      generation,
+      provider: 'vercel_sandbox',
+      sandboxName: `co-sbx-${runtimeId.slice(4).toLowerCase()}`,
+      state: 'stopped',
+    })
+    .returning();
+
+  await tx
+    .update(turns)
+    .set({ runtimeId, runtimeGeneration: generation, updatedAt: sql`clock_timestamp()` })
+    .where(eq(turns.id, turn.id));
+  const [updatedSession] = await tx
+    .update(managedSessions)
+    .set({
+      currentRuntimeId: runtimeId,
+      nextGeneration: generation + 1,
+      version: session.version + 1,
+      updatedAt: sql`clock_timestamp()`,
+    })
+    .where(eq(managedSessions.id, session.id))
+    .returning();
+  if (!reserved || !updatedSession)
+    throw new DbError('INTERNAL_ERROR', 'Failed to reserve Runtime');
+  return { runtime: reserved, session: updatedSession };
+}
+
+async function claimScopedRuntimeRequest(
+  tx: DbTransaction,
+  target: ScopedRuntimeTarget,
+  step: 'create' | 'bootstrap',
+): Promise<boolean> {
+  const session = await lockSessionForUpdate(tx, target.ownerId, target.sessionId);
+  if (
+    session.deletingAt !== null ||
+    session.activeTurnId !== target.turnId ||
+    session.currentRuntimeId !== target.runtimeId ||
+    session.cleanupStep !== null
+  )
+    return false;
+  const runtime = await lockRuntimeForUpdate(tx, target.ownerId, target.runtimeId);
+  if (
+    runtime?.generation !== target.generation ||
+    (step === 'create') !== (runtime.sandboxSessionId === null)
+  )
+    return false;
+  const requestedAt = step === 'create' ? turns.createRequestedAt : turns.bootstrapRequestedAt;
+  const [claimed] = await tx
+    .update(turns)
+    .set({
+      ...(step === 'create'
+        ? { createRequestedAt: sql`clock_timestamp()` }
+        : { bootstrapRequestedAt: sql`clock_timestamp()` }),
+      updatedAt: sql`clock_timestamp()`,
+    })
+    .where(
+      and(
+        eq(turns.id, target.turnId),
+        eq(turns.ownerId, target.ownerId),
+        eq(turns.sessionId, target.sessionId),
+        eq(turns.runtimeId, target.runtimeId),
+        eq(turns.runtimeGeneration, target.generation),
+        eq(turns.executionMode, 'scoped'),
+        eq(turns.status, 'pending'),
+        eq(turns.dispatchState, 'queued'),
+        isNull(requestedAt),
+        step === 'bootstrap' ? sql`${turns.createRequestedAt} is not null` : undefined,
+        sql`${turns.deadlineAt} > clock_timestamp()`,
+      ),
+    )
+    .returning({ id: turns.id });
+  return claimed !== undefined;
+}
+
+export function claimCreate(tx: DbTransaction, target: ScopedRuntimeTarget): Promise<boolean> {
+  return claimScopedRuntimeRequest(tx, target, 'create');
+}
+
+export function claimBootstrap(tx: DbTransaction, target: ScopedRuntimeTarget): Promise<boolean> {
+  return claimScopedRuntimeRequest(tx, target, 'bootstrap');
 }
 
 export interface MarkRuntimeReadyInput {
