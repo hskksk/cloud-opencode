@@ -81,10 +81,23 @@ resume できず、`persistent: true`（既定）の Sandbox は停止時に自�
   - Vercel Sandbox は persistent の場合 stop 時に自動 snapshot を取る。
     persistent のまま snapshot 作成を無効化する API はないため、最新 1 個だけ保持して
     ストレージを増やさない
-- 再開時: `Sandbox.get({ name, resume: false })` で存在確認し、
-  必要なら `resume: true`（または最初の操作で自動 resume）
+- **scoped の stop は legacy の削除経路から分ける**
+  - 現行の `VercelSandboxHandle.stop()` は `persistent: true` の Sandbox を
+    `delete` するため、そのまま使うと初回 Turn 終了で共有 Sandbox が消える
+  - Provider に scoped 用の停止操作（例: `stopPreservingSnapshot` / `stopScoped`）を追加し、
+    `Sandbox.stop()` のみを呼んで snapshot metadata を返す
+  - legacy の `persistent: true` を削除する既存動作は維持し、legacy / scoped 両方の
+    テストを追加する
+- 再開時:
+  - **resume 前に** 停止中の Sandbox へ `Sandbox.update({ timeout, networkPolicy, tags })` を適用する。
+    起動済み session への update では timeout の短縮が効かないため、設定変更後の上限を
+    次の session に反映してから resume する
+  - `Sandbox.get({ name, resume: false })` で存在確認し、必要なら `resume: true`
+    （または最初の操作で自動 resume）
+  - `expiresAt` を live 取得して今回の Turn の期限計算・`deadline_at` と整合するか確認する。
+    期待より長ければ `extendTimeout` に頼らず、設定時点で `timeout` を正しく反映する
 - 再開後:
-  - 所有 tags（`runtimeId` / `generation` を含む）と networkPolicy / timeout を現世代向けに更新する
+  - 所有 tags（`runtimeId` / `generation` を含む）と networkPolicy を現世代向けに更新・確認する
   - `/vol` に Drive が read-write で mount されていることを確認する
   - runtime-agent を起動し、既存の bootstrap / OpenCode DB 検査 / recovery 経路を実行する
 - `snapshot_not_found` などで再開できない場合:
@@ -102,6 +115,32 @@ resume できず、`persistent: true`（既定）の Sandbox は停止時に自�
 - 前の Turn の Sandbox が停止し、Drive の read-write mount が外れていることを
   ライブ確認してから、次の Turn で同じ Sandbox を resume する
 - 停止・解放確認前に次の Turn の prompt や bootstrap を始めない
+
+### 2.5 応答喪失時の照合
+
+外部 API の副作用後に応答だけを失った場合に備え、要求前に意図を DB に残し、
+再配達・DELETE・Reaper からライブ状態で照合できるようにする。
+
+- **resume の応答喪失**
+  - resume を呼ぶ前に、今回の対象 runtime / turn と前世代の `sandbox_session_id`、
+    要求時刻を永続化する（例: `turns.resume_requested_at` など）
+  - 応答喪失後の再配達や DELETE では、ライブ取得した Sandbox の session history と
+    Drive の `currentSessionId` / `currentSandboxName` を照合する
+  - Vercel 側で新しい session が既に作成され、Drive がその session に接続済みなら、
+    同じ対象の継続として新しい `sandbox_session_id` を保存して続行する
+  - 所有タグが前世代のままでも、`managedBy` + `sessionId` が一致し、要求した Turn の
+    resume であることを確認できれば所有違反として `needs_attention` にしない。
+    tags はその後現世代へ更新する
+  - 新 session の作成有無を確認できない、または別 session と区別できない場合は
+    新規 resume / create を重ねず、cleanup 側でライブ照合して収束させる
+- **stop の応答喪失**
+  - stop 要求時刻と停止対象の `sandbox_session_id` は既存の `stop_requested_at` /
+    `sandbox_session_id` で保持する
+  - 再配達時に session が既に `stopped` で stop の戻り値（snapshot metadata）がなくても、
+    Sandbox の current snapshot が持つ `sourceSessionId` が今回停止した
+    `sandbox_session_id` と一致するかで今回の snapshot を照合する
+  - 停止と Drive 解放は確認できたが、snapshot を期限までに確認できない場合は、
+    Turn の結果を確定し、Sandbox を次回再作成対象として次 Turn で同じ名前から作り直す
 
 ## 3. 既存コンポーネントへの影響
 
@@ -146,6 +185,16 @@ resume できず、`persistent: true`（既定）の Sandbox は停止時に自�
   - 設定値は `SCOPED_SANDBOX_IDLE_DELETE_MS` 等で既定 8 日を持つ
   - 実行中 Turn、cleanup 中、DELETE 中の Session は対象外
   - 削除は `deleteOrphanSnapshots: true` で行い、snapshot も含めて不在を確認する
+- **TTL 削除と次の Turn の予約を排他にする**
+  - Reaper が idle と判定してから Vercel の削除 API を呼ぶまでに、新しい Turn が
+    同じ固定名で resume / create を始められると、Session ID と所有タグは同じままなので
+    古い削除要求が新しい Turn の Sandbox に届く
+  - TTL 削除は Turn 受理と同じ Session ロックの下で削除状態（`cleanup_step` 等）を先に
+    記録してから operation を登録する。削除状態にある Session は新規 Turn を
+    受理せず（`RUNTIME_STOPPING` 等）、Sandbox と snapshot の不在確認が終わるまで
+    同名での resume / create を待たせる
+  - Turn 受理が先にロックを取った場合は Reaper の TTL 削除をスキップする
+  - cleanup 完了後に Session を停止状態へ戻し、次の Turn は同じ固定名で作り直せる
 - owner concurrent Runtime quota は **同時に動いている Runtime 数**の制限のままとし、
   停止済み Sandbox は含めない
   - 停止済み Sandbox はユーザーに見えない内部リソースであり、`currentRuntimeId` を
@@ -184,13 +233,18 @@ resume できず、`persistent: true`（既定）の Sandbox は停止時に自�
 ## 5. 実装ステップ案
 
 1. Provider に永続 Sandbox の作成・resume・所有確認・snapshot 削除を追加し、fake / Vercel のテストを追加
-2. scoped 用の決定的な固定 Sandbox 名と、`runtimes` / `turns` の世代管理を分離
-3. scoped dispatch を「初回 create / 2 回目以降 resume + bootstrap / `snapshot_not_found` 時は同一名で再作成」に変更
-4. turn-finish の verify を stop + snapshot 確認に変更し、Session DELETE で共有 Sandbox を 1 回削除
+   - scoped の stop が `Sandbox.stop()` のみで legacy の persistent delete を呼ばないことを両モードでテストする
+2. scoped 用の決定的な固定 Sandbox 名と、`runtimes` / `turns` の世代管理を分離する
+   - resume 前に timeout / networkPolicy / tags を更新し、resume 後の `expiresAt` を確認する
+3. scoped dispatch を「初回 create / 2 回目以降 resume + bootstrap / `snapshot_not_found` 時は同一名で再作成」に変更する
+   - resume 要求を外部呼出し前に永続化し、応答喪失時に session history と Drive の接続先で照合する
+4. turn-finish の verify を stop + snapshot 確認に変更し、Session DELETE で共有 Sandbox を 1 回削除する
+   - stop 応答喪失時は current snapshot の `sourceSessionId` で照合し、確認不能でも結果確定と次回再作成に進める
 5. Reaper に `last_activity_at` から 8 日の停止済み Sandbox 回収を追加し、
-   orphan cleanup / quota を停止保持前提に更新
-6. 2 Turn 以上の再利用、resume 失敗、snapshot 不在、同時 Turn、DELETE、実機での
-   stop → resume をテストする
+   orphan cleanup / quota を停止保持前提に更新する
+   - TTL 削除は Session ロック下で cleanup 状態を予約し、不在確認まで同名 resume / create を止める
+6. 2 Turn 以上の再利用、resume 応答喪失、stop 応答喪失、snapshot 不在、TTL と Turn の競合、
+   同時 Turn、DELETE、実機での stop → resume をテストする
 
 ## 5.5 実測: 停止保持と再開のレイテンシ（2026-12-28）
 
@@ -235,4 +289,10 @@ create → stop → resume → exec → stop → resume → exec → stop した
   停止済み Sandbox は含めない。Session 総数・Sandbox 総数の上限は設けない
 - Turn 終了時は stop 完了、session の `stopped` と Drive unmount、snapshot の `created` /
   current snapshot 反映の両方を待ってから terminal を確定する
-  - snapshot 作成だけが失敗した場合は Turn 結果は完了とし、次 Turn で同一名で作り直す
+  - stop 応答喪失時は current snapshot の `sourceSessionId` で今回の停止を照合する
+  - snapshot 作成だけが失敗・未確認の場合は Turn 結果は完了とし、次 Turn で同一名で作り直す
+- scoped の停止は legacy の persistent Sandbox 削除経路と分け、`Sandbox.stop()` のみを呼ぶ
+- resume 前に timeout / networkPolicy / tags を更新し、resume 後の `expiresAt` を確認する
+- resume 要求は外部呼出し前に永続化し、応答喪失時に session history と Drive 接続先で照合する
+- TTL 削除は Turn 受理と同じ Session ロックで予約し、Sandbox と snapshot の不在確認まで
+  同名での resume / create を止める
