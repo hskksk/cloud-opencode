@@ -4,6 +4,8 @@ Status: 検討中（要件・方針の合意用）
 
 後続の提案は [基本設計・詳細設計](turn-scoped-sandbox-design.md) と
 [実装手順・移行・受け入れ試験](turn-scoped-sandbox-plan.md) を参照する。
+Sandbox を Turn 後も停止保持して再利用する方針の検討は
+[停止保持・再利用 設計メモ](turn-scoped-sandbox-reuse.md) を参照する。
 
 本書は、現行の「常駐 Runtime を維持し、Control Plane（CP）が Runtime の状態機械を持つ」設計を、
 「1 Turn = 1 Sandbox session とし、Sandbox の状態管理は Vercel に任せ、CP は Turn と終了処理の
