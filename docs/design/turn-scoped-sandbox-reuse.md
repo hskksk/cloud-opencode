@@ -174,6 +174,34 @@ resume できず、`persistent: true`（既定）の Sandbox は停止時に自�
 6. 2 Turn 以上の再利用、resume 失敗、snapshot 不在、同時 Turn、DELETE、実機での
    stop → resume をテストする
 
+## 5.5 実測: 停止保持と再開のレイテンシ（2026-12-28）
+
+`vcr.vercel.com/hskksk-6496s-projects/cloud-opencode-control-plane/cloud-opencode-runtime:latest` を
+`kix1` で使い、Vercel Sandbox CLI 5.4.1 で 1 つの persistent Sandbox を
+`keepLastSnapshots: { count: 1, deleteEvicted: true }`、`snapshotExpiration: 7d` で
+create → stop → resume → exec → stop → resume → exec → stop した結果。
+時間は CLI 起動・API 待ちを含むローカル wall-clock。
+
+| ステップ | 内容 | 時間 |
+| --- | --- | --- |
+| 1a | persistent Sandbox 作成（2 vCPU / 4 GB） | 4.30 s |
+| 1b | 初回 stop（snapshot 作成込み） | 4.41 s |
+| 2a | resume + 接続（停止後の最初の `sandbox exec ... true`） | 2.43 s |
+| 2b | コマンド実行（起動済み session に対する `node -e`） | 1.84 s |
+| 2c | stop（snapshot 作成込み） | 5.66 s |
+| 3a | 再度 resume + 接続（`sandbox exec ... true`） | 2.76 s |
+| 3b | コマンド実行（`node -e`） | 2.03 s |
+| 3c | stop（snapshot 作成込み） | 5.65 s |
+
+観測結果:
+
+- snapshot サイズはこのイメージで毎回約 **247 MiB**。`keepLastSnapshots: { count: 1, deleteEvicted: true }`
+  により、次の stop で新しい snapshot ができると古い snapshot は即座に `deleted` になった
+- 2 回目・3 回目の session はそれぞれ約 5.3 s / 5.5 s で、resume とコマンド実行を含む短時間で完了した
+- CLI の単純な list 呼び出しも約 0.9〜1.1 s かかるため、上記には CLI プロセス起動の固定費が含まれる
+- Hobby の Snapshot Storage 15 GB に対して 247 MiB/snapshot なら、`count: 1` で最大約 60 Session 分に相当する
+- 実験後の Sandbox は `sandbox remove --delete-orphan-snapshots` で削除し、snapshot も削除された
+
 ## 6. 決めること
 
 - [ ] 固定 Sandbox 名を `managed_sessions` の新列にするか、Session ID からの決定的な名前（scoped 用 prefix）にするか
