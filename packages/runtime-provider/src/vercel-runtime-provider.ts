@@ -135,7 +135,7 @@ export function buildVercelNetworkPolicy(options: {
         }
       }
       // github.com stays reachable without credentials; only allowlisted Git
-      // smart-HTTP endpoints receive the brokered read-only token.
+      // smart-HTTP endpoints receive the brokered token. Push is opt-in.
       allow[domain] = rules;
       continue;
     }
