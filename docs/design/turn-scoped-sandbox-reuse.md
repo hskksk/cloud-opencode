@@ -1,6 +1,6 @@
 # Turn-scoped Sandbox の停止保持・再利用 設計メモ
 
-Status: 提案（方針決定用）
+Status: 方針決定済み（実装前）
 
 [Turn-scoped Sandbox 再設計](turn-scoped-sandbox.md) ｜
 [基本設計・詳細設計](turn-scoped-sandbox-design.md) ｜
@@ -31,7 +31,7 @@ resume できず、`persistent: true`（既定）の Sandbox は停止時に自�
 
 - **1 ManagedSession = 1 永続 Sandbox** とし、Turn 終了時は Sandbox を停止するだけにする
 - 次の Turn では同じ Sandbox を再開して使う。Turn ごとに新しい Sandbox を作らない
-- Sandbox の削除は Session の DELETE（および異常時の cleanup）だけで行う
+- Sandbox の削除は Session の DELETE、異常時の cleanup、放置 Session の TTL 回収で行う
 - Drive（`/vol`）と OpenCode の状態は従来どおり Turn をまたいで再利用する
 - `opencode serve` と runtime-agent のプロセスは停止で消えるため、Turn ごとに再起動する
 
@@ -46,24 +46,26 @@ resume できず、`persistent: true`（既定）の Sandbox は停止時に自�
 3. Turn 終了:
    - 従来どおり interrupt / drain / agent finalize / flush 確認を行う
    - Sandbox は **stop のみ**（delete しない）
-   - 停止と Drive unmount を確認して terminal を確定する
+   - `stop()` の完了、live 取得での `stopped` と Drive unmount、返却 snapshot の
+     `created` と current snapshot への反映を確認して terminal を確定する
 4. 次の Turn:
    - 既存の Sandbox をライブ取得し、所有確認と Drive unmount を確認する
    - 同じ Sandbox を再開し、runtime-agent / OpenCode を起動する
+   - 所有 tags と networkPolicy / timeout を今回の世代向けに更新する
    - 新しい generation / runtime token で認証し、prompt を送る
+   - `snapshot_not_found` の場合は同じ名前で Sandbox を作り直して bootstrap する
 5. Session DELETE:
    - 共有している Sandbox を削除し、snapshot と Drive の不在を確認する
 
 ### 2.2 名前と所有確認
 
-- 推奨: `managed_sessions` に固定の Sandbox 名（例: `sandbox_name`）を追加し、
-  最初の Turn で一度だけ確定する。以降の `runtimes` 行は同じ `sandbox_name` を共有する
-- 既存の `co-sbx-<runtimeId>` 名は generation ごとに変わるため再利用できない
-- 既存の legacy 固定名 `co-sbx-<sessionId>` と衝突しないよう、scoped 用の固定名は
-  別形式または column で管理する
-- 所有確認は `managedBy` / `sessionId` を必須とし、`runtimeId` / `generation` は
-  「現在の session がどの世代か」の照合用に更新する。同じ物理 Sandbox を複数 Turn で
-  使うため、tag の世代が古いことを「別所有物」と判定しないようにする
+- 固定 Sandbox 名は **Session ID から決定的に生成する**。DB に列は追加しない
+  - scoped 用 prefix を使い、例: `co-sbx-scoped-<sessionId>`
+  - legacy の `co-sbx-<sessionId>` と旧 scoped の `co-sbx-<runtimeId>` とは衝突させない
+  - 1 Session = 1 Sandbox なので、名前から一意に引ける
+- 所有権の判定は **`managedBy` + `sessionId` tag と DB の current 世代**を正とする
+  - `runtimeId` / `generation` tag は観測・Reaper 用として毎 Turn 更新する
+  - `runtimeId` / `generation` tag が古いことを「別所有物」と判定しない
 - resume 時は current session ID が前世代の `sandboxSessionId` と異なる。
   `runtimes.sandbox_session_id` は Turn（resume session）ごとに更新し、
   監査用に過去行を残す
@@ -74,20 +76,24 @@ resume できず、`persistent: true`（既定）の Sandbox は停止時に自�
 既存の `createOnce` / `bootstrapExisting` を流用するか、`resumeOrCreate` のような
 新しい操作にするかを実装時に決める。
 
-- 作成時: `persistent: true` で `Sandbox.create`
+- 作成時: `persistent: true`、`snapshotExpiration: 7日`、
+  `keepLastSnapshots: { count: 1, deleteEvicted: true }` で `Sandbox.create`
+  - Vercel Sandbox は persistent の場合 stop 時に自動 snapshot を取る。
+    persistent のまま snapshot 作成を無効化する API はないため、最新 1 個だけ保持して
+    ストレージを増やさない
 - 再開時: `Sandbox.get({ name, resume: false })` で存在確認し、
   必要なら `resume: true`（または最初の操作で自動 resume）
 - 再開後:
-  - 所有 tags と networkPolicy を現世代向けに更新する
+  - 所有 tags（`runtimeId` / `generation` を含む）と networkPolicy / timeout を現世代向けに更新する
   - `/vol` に Drive が read-write で mount されていることを確認する
-  - timeout を今回の Turn 用に更新する
   - runtime-agent を起動し、既存の bootstrap / OpenCode DB 検査 / recovery 経路を実行する
 - `snapshot_not_found` などで再開できない場合:
-  - Drive に Workspace / OpenCode DB があるため、同じ名前で新規 Sandbox を作り直して
-    bootstrap し直すフォールバックを検討する
-  - 自動再作成するか、いったん error にして cleanup するかは要決定
-- snapshot は停止のたびに作られる。`snapshotExpiration` や保持数、Session DELETE 時の
-  snapshot 削除をどう扱うかを決める
+  - **同じ名前で Sandbox を作り直して bootstrap する**
+  - Drive に Workspace / OpenCode DB があるため、Workspace や会話データは失われない
+- 停止は `stop()` の完了、live 取得で session が `stopped` かつ Drive unmount 済み、
+  snapshot が `created` で current snapshot に反映されていることを確認して terminal を確定する
+  - snapshot 作成だけが失敗した場合は Turn の実行結果は完了としつつ、
+    Sandbox を「次回再作成が必要」として次 Turn で作り直す
 
 ### 2.4 単一 read-write mount と停止確認
 
@@ -101,7 +107,7 @@ resume できず、`persistent: true`（既定）の Sandbox は停止時に自�
 
 ### 3.1 DB / schema
 
-- `managed_sessions.sandbox_name`（または同等の固定名）の追加を検討
+- 固定 Sandbox 名は Session ID から決定的に生成するため、`managed_sessions` への列追加は不要
 - `runtimes` は Turn ごとの対応履歴として維持しつつ、複数行が同じ `sandbox_name` を共有する
   - `sandbox_name` は一意制約にしない（現在も `(provider, sandbox_name)` の非一意 index）
 - `turns.runtime_id / runtime_generation` の関係、`managed_sessions.current_runtime_id` は
@@ -120,7 +126,7 @@ resume できず、`persistent: true`（既定）の Sandbox は停止時に自�
   - `createRequestedAt` / `bootstrapRequestedAt` の意味を
     「物理作成」と「今回の Turn での起動」に分けるか、再開用の claim を追加する
 - `t10/handlers/turn-finish.ts`:
-  - verify で delete せず、stop と Drive unmount の確認だけを行う
+  - verify で delete せず、stop、Drive unmount、snapshot の利用可能確認だけを行う
   - 停止済みの Sandbox は Session の共有資源として残す
   - 起動失敗・未使用 Turn・異常終了時の扱いを「Sandbox を削除する」ではなく
     「次回再開できる状態にする / 必要なら作り直す」に変更する
@@ -133,10 +139,18 @@ resume できず、`persistent: true`（既定）の Sandbox は停止時に自�
 - `t10/scoped-reaper.ts` の orphan 検出は「DB に存在しない Sandbox」を対象にし、
   Session が所有する停止済み Sandbox を orphan として削除しない
 - Session が存在しない・deleting の Sandbox だけを cleanup 対象にする
-- 停止済み Sandbox を保持し続けるため、放置 Session の Sandbox / snapshot を
-  いつ回収するか（明示 DELETE のみか、TTL を設けるか）を決める
-- owner quota が「実行中の Runtime」なのか「保持している Sandbox」なのかを整理する
-  - 停止済み Sandbox を Session ごとに保持するため、quota の数え方を変える必要があるか確認する
+- 放置 Session の停止済み Sandbox は **`last_activity_at` から 8 日**
+  （snapshot expiration 7 日 + 1 日の猶予）で Reaper が削除する
+  - `snapshotExpiration` を過ぎた snapshot は削除され、Sandbox は resume 不能になるため
+    その後始末として削除する
+  - 設定値は `SCOPED_SANDBOX_IDLE_DELETE_MS` 等で既定 8 日を持つ
+  - 実行中 Turn、cleanup 中、DELETE 中の Session は対象外
+  - 削除は `deleteOrphanSnapshots: true` で行い、snapshot も含めて不在を確認する
+- owner concurrent Runtime quota は **同時に動いている Runtime 数**の制限のままとし、
+  停止済み Sandbox は含めない
+  - 停止済み Sandbox はユーザーに見えない内部リソースであり、`currentRuntimeId` を
+    持たない Session は数えない
+  - Session 総数や Sandbox 総数の上限は設けない（必要になったら別 quota として設計する）
 
 ### 3.4 runtime-agent / OpenCode
 
@@ -152,7 +166,10 @@ resume できず、`persistent: true`（既定）の Sandbox は停止時に自�
 - Sandbox 内の実 credential を置かない方針は維持する（egress brokering のみ）
 - persistent snapshot には rootfs の内容が残るため、agent が作ったファイルや
   一時ファイルの扱いを確認する
-- 停止ごとに自動 snapshot が作られるため、ストレージ課金と保持期間を設定する
+- 停止ごとに自動 snapshot が作られる。`snapshotExpiration: 7日`、
+  `keepLastSnapshots: { count: 1, deleteEvicted: true }` で最新 1 個だけ保持する
+  - 実測ではこのイメージの snapshot は約 247 MiB で、次の stop で旧 snapshot が削除された
+  - Hobby の Snapshot Storage 15 GB に対して約 60 Session 分に相当する
 - 再開時に networkPolicy / tags / timeout を今回の設定へ更新する
 
 ## 4. 移行
@@ -167,10 +184,11 @@ resume できず、`persistent: true`（既定）の Sandbox は停止時に自�
 ## 5. 実装ステップ案
 
 1. Provider に永続 Sandbox の作成・resume・所有確認・snapshot 削除を追加し、fake / Vercel のテストを追加
-2. 固定 Sandbox 名の保存と、`runtimes` / `turns` の世代管理を分離
-3. scoped dispatch を「初回 create / 2 回目以降 resume + bootstrap」に変更
-4. turn-finish の verify を stop のみに変更し、Session DELETE で共有 Sandbox を 1 回削除
-5. Reaper / cleanup / quota を停止保持前提に更新
+2. scoped 用の決定的な固定 Sandbox 名と、`runtimes` / `turns` の世代管理を分離
+3. scoped dispatch を「初回 create / 2 回目以降 resume + bootstrap / `snapshot_not_found` 時は同一名で再作成」に変更
+4. turn-finish の verify を stop + snapshot 確認に変更し、Session DELETE で共有 Sandbox を 1 回削除
+5. Reaper に `last_activity_at` から 8 日の停止済み Sandbox 回収を追加し、
+   orphan cleanup / quota を停止保持前提に更新
 6. 2 Turn 以上の再利用、resume 失敗、snapshot 不在、同時 Turn、DELETE、実機での
    stop → resume をテストする
 
@@ -202,12 +220,19 @@ create → stop → resume → exec → stop → resume → exec → stop した
 - Hobby の Snapshot Storage 15 GB に対して 247 MiB/snapshot なら、`count: 1` で最大約 60 Session 分に相当する
 - 実験後の Sandbox は `sandbox remove --delete-orphan-snapshots` で削除し、snapshot も削除された
 
-## 6. 決めること
+## 6. 決定事項
 
-- [ ] 固定 Sandbox 名を `managed_sessions` の新列にするか、Session ID からの決定的な名前（scoped 用 prefix）にするか
-- [ ] 停止ごとの自動 snapshot の保持期間（`snapshotExpiration` / keep 数）
-- [ ] `snapshot_not_found` 時の扱い（同じ名前で作り直すか、error / 手動復旧にするか）
-- [ ] 放置 Session の停止済み Sandbox を TTL で回収するか、明示 DELETE のみにするか
-- [ ] owner concurrent Runtime quota に停止済み Sandbox を含めるか
-- [ ] 所有 tag の `runtimeId` / `generation` を毎 Turn 更新するか、`sessionId` + DB の current だけで判定するか
-- [ ] Turn 終了後に Sandbox を stop する場合、停止確認と snapshot 完了のどちらを待つか
+- 固定 Sandbox 名は Session ID からの決定的な名前とし、scoped 用 prefix
+  （`co-sbx-scoped-<sessionId>`）を使う。`managed_sessions` への列追加は不要
+- 所有権は `managedBy` + `sessionId` tag と DB の current 世代で判定し、
+  `runtimeId` / `generation` tag は毎 Turn 更新する。tag の世代が古いことを別所有物とみなさない
+- persistent Sandbox の snapshot は `snapshotExpiration: 7日`、
+  `keepLastSnapshots: { count: 1, deleteEvicted: true }` で最新 1 個だけ保持する
+- `snapshot_not_found` 時は同じ名前で Sandbox を作り直して bootstrap する
+- 放置 Session の停止済み Sandbox は `last_activity_at` から 8 日後に Reaper が削除する
+  （snapshot expiration 7 日 + 1 日の猶予、snapshot も削除）
+- owner concurrent Runtime quota は同時に動いている Runtime 数だけを数え、
+  停止済み Sandbox は含めない。Session 総数・Sandbox 総数の上限は設けない
+- Turn 終了時は stop 完了、session の `stopped` と Drive unmount、snapshot の `created` /
+  current snapshot 反映の両方を待ってから terminal を確定する
+  - snapshot 作成だけが失敗した場合は Turn 結果は完了とし、次 Turn で同一名で作り直す
