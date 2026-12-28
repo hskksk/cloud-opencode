@@ -1,6 +1,10 @@
 begin;
 
 create extension if not exists pgtap with schema extensions;
+
+-- Test-local privilege so assertions can run after SET ROLE (rolled back).
+grant usage on schema extensions to control_plane_worker;
+
 select extensions.plan(3);
 
 insert into control.owners (id, name) values ('own_scoped_1', 'Scoped 1'), ('own_scoped_2', 'Scoped 2');
