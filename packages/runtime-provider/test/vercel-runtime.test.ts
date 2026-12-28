@@ -120,7 +120,7 @@ class FakeSdkSandbox {
   };
 }
 
-function makeBackend(options: { opencodeGoApiKey?: string } = {}) {
+function makeBackend(options: { opencodeGoApiKey?: string; githubToken?: string } = {}) {
   const sandboxes = new Map<string, FakeSdkSandbox>();
   const createParams: Array<Record<string, unknown>> = [];
   const deletedSnapshotIds: string[] = [];
@@ -134,6 +134,7 @@ function makeBackend(options: { opencodeGoApiKey?: string } = {}) {
     ...(options.opencodeGoApiKey === undefined
       ? {}
       : { opencodeGoApiKey: options.opencodeGoApiKey }),
+    ...(options.githubToken === undefined ? {} : { githubToken: options.githubToken }),
     sandboxSdk: {
       async get(params) {
         if (params.name === 'missing') throw apiError(404);
@@ -277,6 +278,34 @@ describe('VercelSandboxBackend mapping', () => {
           { response: { statusCode: 403 } },
         ],
         'github.com': [],
+      },
+    });
+  });
+
+  it('brokers GitHub tokens only for allowlisted repository Git endpoints', async () => {
+    const token = 'gh-secret';
+    const f = makeBackend({ githubToken: token });
+    await f.backend.create({
+      name: 'sandbox-1',
+      region: 'hnd1',
+      mounts: { '/vol': { drive: 'drive-1', mode: 'read-write' } },
+      tags: {},
+      timeoutMs: 60_000,
+      ports: [8080],
+      allowedDomains: ['control-plane.test', 'github.com'],
+      githubAllowedRepositories: ['example/repo', 'invalid entry'],
+      image,
+    });
+    const authorization = `Basic ${Buffer.from(`x-access-token:${token}`).toString('base64')}`;
+    expect(f.createParams[0]?.networkPolicy).toEqual({
+      allow: {
+        'control-plane.test': [],
+        'github.com': [
+          {
+            match: { path: { regex: '^/example/repo(?:\\.git)?/(?:info/refs|git-upload-pack)$' } },
+            transform: [{ headers: { authorization } }],
+          },
+        ],
       },
     });
   });

@@ -4,6 +4,7 @@ import {
   OPENCODE_API_KEY_PLACEHOLDER,
   buildBootstrapConfig,
   buildEnsureRuntimeInput,
+  buildGithubAllowedRepositories,
   buildScopedBootstrapInput,
   buildScopedRuntimeInput,
 } from '../src/services/runtime-bootstrap.js';
@@ -51,21 +52,28 @@ describe('runtime bootstrap egress settings', () => {
       runtime: runtime as never,
       volume: volume as never,
     });
-    expect(input.allowedDomains).toEqual(['cp.example', 'opencode.ai']);
+    expect(input.allowedDomains).toEqual(['cp.example', 'opencode.ai', 'github.com']);
   });
 
-  it('allows github.com only when a repository source is configured', () => {
-    const config = configWith({ OPENCODE_GO_API_KEY: 'go-secret' });
+  it('extracts owner-scoped GitHub repositories for egress brokering without exposing the token', () => {
+    const config = configWith({
+      GITHUB_TOKEN: 'gh-secret',
+      GITHUB_ALLOWED_REPOSITORIES: 'own_a:Example/Repo, *:shared/library',
+    });
+    expect(config.githubToken).toBe('gh-secret');
+
     const input = buildEnsureRuntimeInput({
       config,
-      session: {
-        ...session,
-        repositoryUrl: 'https://github.com/example/repo.git',
-      } as never,
+      session: { ...session, ownerId: 'own_a' } as never,
       runtime: runtime as never,
       volume: volume as never,
     });
     expect(input.allowedDomains).toEqual(['cp.example', 'opencode.ai', 'github.com']);
+    expect(input.githubAllowedRepositories).toEqual(['shared/library', 'example/repo']);
+    expect(JSON.stringify(input)).not.toContain('gh-secret');
+    expect(
+      buildGithubAllowedRepositories({ ...session, ownerId: 'own_b' } as never, config),
+    ).toEqual(['shared/library']);
   });
 
   it('requires stored scoped identity and preserves brokered credentials', () => {

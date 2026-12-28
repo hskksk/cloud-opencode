@@ -56,10 +56,22 @@ function isFsNotFoundError(error: unknown): boolean {
 
 export const OPENCODE_AI_DOMAIN = 'opencode.ai';
 export const OPENCODE_BROKERED_INFERENCE_PATHS = ['/inference/openai/', '/inference/go/'] as const;
+export const GITHUB_DOMAIN = 'github.com';
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function githubBrokeredRepositoryPathRegex(repository: string): string {
+  const escaped = escapeRegex(repository.trim().toLowerCase());
+  return `^/${escaped}(?:\\.git)?/(?:info/refs|git-upload-pack)$`;
+}
 
 export function buildVercelNetworkPolicy(options: {
   allowedDomains: readonly string[];
   opencodeGoApiKey?: string | null;
+  githubToken?: string | null;
+  githubAllowedRepositories?: readonly string[];
 }): NetworkPolicy {
   const allow: Record<string, NetworkPolicyRule[]> = {};
   const domains = [
@@ -69,7 +81,31 @@ export function buildVercelNetworkPolicy(options: {
         .filter((domain) => domain.length > 0),
     ),
   ];
+  const githubToken = options.githubToken?.trim();
+  const githubRepositories = [
+    ...new Set(
+      (options.githubAllowedRepositories ?? [])
+        .map((repository) => repository.trim().toLowerCase())
+        .filter((repository) => /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/.test(repository)),
+    ),
+  ];
   for (const domain of domains) {
+    if (domain === GITHUB_DOMAIN) {
+      const rules: NetworkPolicyRule[] = [];
+      if (githubToken && githubToken.length > 0) {
+        const authorization = `Basic ${Buffer.from(`x-access-token:${githubToken}`).toString('base64')}`;
+        for (const repository of githubRepositories) {
+          rules.push({
+            match: { path: { regex: githubBrokeredRepositoryPathRegex(repository) } },
+            transform: [{ headers: { authorization } }],
+          });
+        }
+      }
+      // github.com stays reachable without credentials; only allowlisted Git
+      // smart-HTTP endpoints receive the brokered read-only token.
+      allow[domain] = rules;
+      continue;
+    }
     if (domain !== OPENCODE_AI_DOMAIN) {
       allow[domain] = [];
       continue;
@@ -282,6 +318,8 @@ export interface VercelSandboxBackendOptions {
   readinessProbe?: AgentReadinessProbe;
   /** Secret injected by the Sandbox firewall for brokered OpenCode inference requests. */
   opencodeGoApiKey?: string | null;
+  /** Secret injected by the Sandbox firewall for allowlisted GitHub Git requests. */
+  githubToken?: string | null;
   /** Injectable factories for tests; defaults use the pinned SDK. */
   sandboxSdk?: {
     get(params: { name: string; resume?: boolean }): Promise<Sandbox>;
@@ -312,6 +350,7 @@ export class VercelSandboxBackend implements RuntimeBackend {
   readonly clock: RuntimeClock | undefined;
   private readonly readinessProbe: AgentReadinessProbe;
   private readonly opencodeGoApiKey: string | undefined;
+  private readonly githubToken: string | undefined;
   private readonly sandboxSdk: NonNullable<VercelSandboxBackendOptions['sandboxSdk']>;
   private readonly snapshotSdk: NonNullable<VercelSandboxBackendOptions['snapshotSdk']>;
 
@@ -320,6 +359,8 @@ export class VercelSandboxBackend implements RuntimeBackend {
     this.readinessProbe = options.readinessProbe ?? httpAgentReadinessProbe;
     const key = options.opencodeGoApiKey?.trim();
     this.opencodeGoApiKey = key && key.length > 0 ? key : undefined;
+    const token = options.githubToken?.trim();
+    this.githubToken = token && token.length > 0 ? token : undefined;
     this.sandboxSdk = options.sandboxSdk ?? defaultSandboxSdk;
     this.snapshotSdk = options.snapshotSdk ?? defaultSnapshotSdk;
   }
@@ -372,6 +413,10 @@ export class VercelSandboxBackend implements RuntimeBackend {
         : buildVercelNetworkPolicy({
             allowedDomains: params.allowedDomains,
             opencodeGoApiKey: this.opencodeGoApiKey,
+            githubToken: this.githubToken,
+            ...(params.githubAllowedRepositories === undefined
+              ? {}
+              : { githubAllowedRepositories: params.githubAllowedRepositories }),
           });
     try {
       const sandbox = await this.sandboxSdk.create({
@@ -431,6 +476,7 @@ export interface VercelRuntimeProviderOptions extends RuntimeProviderCoreOptions
   volumes: VolumeProvider;
   readinessProbe?: AgentReadinessProbe;
   opencodeGoApiKey?: string | null;
+  githubToken?: string | null;
   sandboxSdk?: VercelSandboxBackendOptions['sandboxSdk'];
   snapshotSdk?: VercelSandboxBackendOptions['snapshotSdk'];
 }
@@ -443,6 +489,7 @@ export class VercelRuntimeProvider extends RuntimeProviderCore implements Runtim
       ...(options.opencodeGoApiKey === undefined
         ? {}
         : { opencodeGoApiKey: options.opencodeGoApiKey }),
+      ...(options.githubToken === undefined ? {} : { githubToken: options.githubToken }),
       ...(options.sandboxSdk === undefined ? {} : { sandboxSdk: options.sandboxSdk }),
       ...(options.snapshotSdk === undefined ? {} : { snapshotSdk: options.snapshotSdk }),
     });

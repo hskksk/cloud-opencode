@@ -48,6 +48,7 @@ export interface BackendCreateSandboxParams {
   timeoutMs: number;
   ports: number[];
   allowedDomains?: readonly string[];
+  githubAllowedRepositories?: readonly string[];
   image?: string;
 }
 
@@ -672,6 +673,10 @@ export class RuntimeProviderCore implements RuntimeProvider {
         ...(input.allowedDomains === undefined || input.allowedDomains.length === 0
           ? {}
           : { allowedDomains: input.allowedDomains }),
+        ...(input.githubAllowedRepositories === undefined ||
+        input.githubAllowedRepositories.length === 0
+          ? {}
+          : { githubAllowedRepositories: input.githubAllowedRepositories }),
         ...(input.image === undefined ? {} : { image: input.image }),
       });
     } catch (error) {

@@ -84,6 +84,8 @@ export interface EnsureRuntimeInput {
   timeoutMs: number;
   /** Exact egress hosts allowed for the Sandbox, when configured. */
   allowedDomains?: readonly string[];
+  /** Repositories eligible for brokered read-only GitHub credentials at egress. */
+  githubAllowedRepositories?: readonly string[];
   bootstrap: RuntimeBootstrapConfig;
   /** Git source used only when initializing metadata on a fresh Drive. */
   source?: GitSource | null;
@@ -95,7 +97,7 @@ export interface EnsureRuntimeInput {
 
 export type CreateSandboxInput = Pick<
   EnsureRuntimeInput,
-  'ref' | 'volume' | 'timeoutMs' | 'allowedDomains' | 'image'
+  'ref' | 'volume' | 'timeoutMs' | 'allowedDomains' | 'githubAllowedRepositories' | 'image'
 >;
 
 export type ConfirmedRuntimeRef = RuntimeRef & Required<Pick<RuntimeRef, 'ownership'>>;
