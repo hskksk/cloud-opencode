@@ -26,6 +26,7 @@ export interface ControlPlaneConfig {
   readonly allowedModels: readonly string[];
   readonly githubAllowedRepositories: Readonly<Record<string, readonly string[]>>;
   readonly githubToken?: string | null;
+  readonly githubAllowPush?: boolean;
   readonly maxConcurrentRuntimesPerOwner: number;
   readonly journalTtlHours: number;
   readonly idempotencyTtlHours: number;
@@ -76,6 +77,13 @@ function optionalString(env: NodeJS.ProcessEnv, name: string): string | null {
   const value = env[name];
   if (value === undefined || value.trim().length === 0) return null;
   return value.trim();
+}
+
+function githubAllowPushFromEnv(env: NodeJS.ProcessEnv): boolean {
+  const value = optionalString(env, 'GITHUB_ALLOW_PUSH');
+  if (value === null || value === 'false') return false;
+  if (value === 'true') return true;
+  throw new Error('GITHUB_ALLOW_PUSH must be true or false');
 }
 
 function intFromEnv(
@@ -281,6 +289,7 @@ export function loadConfigFromEnv(
     allowedModels: listFromEnv(env.OPENCODE_ALLOWED_MODELS),
     githubAllowedRepositories: parseGithubAllowedRepositories(env.GITHUB_ALLOWED_REPOSITORIES),
     githubToken: optionalString(env, 'GITHUB_TOKEN'),
+    githubAllowPush: githubAllowPushFromEnv(env),
     maxConcurrentRuntimesPerOwner: intFromEnv(env, 'MAX_CONCURRENT_RUNTIMES_PER_OWNER', 1, {
       min: 0,
     }),

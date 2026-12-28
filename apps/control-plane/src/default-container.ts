@@ -71,6 +71,7 @@ export function createDefaultControlPlane(
       volumes,
       ...(config.opencodeGoApiKey ? { opencodeGoApiKey: config.opencodeGoApiKey } : {}),
       ...(config.githubToken ? { githubToken: config.githubToken } : {}),
+      ...(config.githubAllowPush ? { githubAllowPush: true } : {}),
     });
   const queue =
     options.queue ??

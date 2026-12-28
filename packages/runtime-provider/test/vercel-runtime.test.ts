@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { Sandbox } from '@vercel/sandbox';
 import { DRIVE_META_PATH, parseDriveMeta } from '../src/bootstrap.js';
-import { VercelSandboxBackend } from '../src/vercel-runtime-provider.js';
+import {
+  VercelSandboxBackend,
+  githubBrokeredRepositoryPathRegex,
+} from '../src/vercel-runtime-provider.js';
 import { ManualClock } from './helpers.js';
 
 const image = 'vcr.vercel.com/team/project/cloud-opencode-runtime:commit';
@@ -351,6 +354,14 @@ describe('VercelSandboxBackend mapping', () => {
     ]) {
       expect(path.test(other)).toBe(false);
     }
+  });
+
+  it('allows Git push only when explicitly enabled and only for the selected repository', () => {
+    const readOnly = new RegExp(githubBrokeredRepositoryPathRegex('example/repo'));
+    const writable = new RegExp(githubBrokeredRepositoryPathRegex('example/repo', true));
+    expect(readOnly.test('/example/repo.git/git-receive-pack')).toBe(false);
+    expect(writable.test('/example/repo.git/git-receive-pack')).toBe(true);
+    expect(writable.test('/example/other.git/git-receive-pack')).toBe(false);
   });
 
   it('blocks uncredentialed opencode.ai paths when no brokered key is configured', async () => {

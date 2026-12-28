@@ -70,15 +70,16 @@ function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-export function githubBrokeredRepositoryPathRegex(repository: string): string {
+export function githubBrokeredRepositoryPathRegex(repository: string, allowPush = false): string {
   const escaped = escapeRegex(repository.trim().toLowerCase());
-  return `^/${escaped}(?:\\.git)?/(?:info/refs|git-upload-pack)$`;
+  return `^/${escaped}(?:\\.git)?/(?:info/refs|git-upload-pack${allowPush ? '|git-receive-pack' : ''})$`;
 }
 
 export function buildVercelNetworkPolicy(options: {
   allowedDomains: readonly string[];
   opencodeGoApiKey?: string | null;
   githubToken?: string | null;
+  githubAllowPush?: boolean;
   githubAllowedRepositories?: readonly string[];
 }): NetworkPolicy {
   const allow: Record<string, NetworkPolicyRule[]> = {};
@@ -124,7 +125,11 @@ export function buildVercelNetworkPolicy(options: {
         const authorization = `Basic ${Buffer.from(`x-access-token:${githubToken}`).toString('base64')}`;
         for (const repository of githubRepositories) {
           rules.push({
-            match: { path: { regex: githubBrokeredRepositoryPathRegex(repository) } },
+            match: {
+              path: {
+                regex: githubBrokeredRepositoryPathRegex(repository, options.githubAllowPush),
+              },
+            },
             transform: [{ headers: { authorization } }],
           });
         }
@@ -384,6 +389,7 @@ export interface VercelSandboxBackendOptions {
   opencodeGoApiKey?: string | null;
   /** Secret injected by the Sandbox firewall for allowlisted GitHub Git requests. */
   githubToken?: string | null;
+  githubAllowPush?: boolean;
   /** Injectable factories for tests; defaults use the pinned SDK. */
   sandboxSdk?: {
     get(params: { name: string; resume?: boolean; signal?: AbortSignal }): Promise<Sandbox>;
@@ -418,6 +424,7 @@ export class VercelSandboxBackend implements RuntimeBackend {
   private readonly readinessProbe: AgentReadinessProbe;
   private readonly opencodeGoApiKey: string | undefined;
   private readonly githubToken: string | undefined;
+  private readonly githubAllowPush: boolean;
   private readonly sandboxSdk: NonNullable<VercelSandboxBackendOptions['sandboxSdk']>;
   private readonly snapshotSdk: NonNullable<VercelSandboxBackendOptions['snapshotSdk']>;
 
@@ -428,6 +435,7 @@ export class VercelSandboxBackend implements RuntimeBackend {
     this.opencodeGoApiKey = key && key.length > 0 ? key : undefined;
     const token = options.githubToken?.trim();
     this.githubToken = token && token.length > 0 ? token : undefined;
+    this.githubAllowPush = options.githubAllowPush === true;
     this.sandboxSdk = options.sandboxSdk ?? defaultSandboxSdk;
     this.snapshotSdk = options.snapshotSdk ?? defaultSnapshotSdk;
   }
@@ -500,6 +508,7 @@ export class VercelSandboxBackend implements RuntimeBackend {
       allowedDomains: params.allowedDomains,
       opencodeGoApiKey: this.opencodeGoApiKey,
       githubToken: this.githubToken,
+      githubAllowPush: this.githubAllowPush,
       ...(params.githubAllowedRepositories === undefined
         ? {}
         : { githubAllowedRepositories: params.githubAllowedRepositories }),
@@ -631,6 +640,7 @@ export interface VercelRuntimeProviderOptions extends RuntimeProviderCoreOptions
   readinessProbe?: AgentReadinessProbe;
   opencodeGoApiKey?: string | null;
   githubToken?: string | null;
+  githubAllowPush?: boolean;
   sandboxSdk?: VercelSandboxBackendOptions['sandboxSdk'];
   snapshotSdk?: VercelSandboxBackendOptions['snapshotSdk'];
 }
@@ -644,6 +654,9 @@ export class VercelRuntimeProvider extends RuntimeProviderCore implements Runtim
         ? {}
         : { opencodeGoApiKey: options.opencodeGoApiKey }),
       ...(options.githubToken === undefined ? {} : { githubToken: options.githubToken }),
+      ...(options.githubAllowPush === undefined
+        ? {}
+        : { githubAllowPush: options.githubAllowPush }),
       ...(options.sandboxSdk === undefined ? {} : { sandboxSdk: options.sandboxSdk }),
       ...(options.snapshotSdk === undefined ? {} : { snapshotSdk: options.snapshotSdk }),
     });
