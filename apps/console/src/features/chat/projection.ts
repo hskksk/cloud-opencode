@@ -1,3 +1,4 @@
+import { isOpencodeExecutionTerminalType } from '@cloud-opencode/contracts';
 import type {
   FailureReason,
   RuntimeStartingStep,
@@ -77,6 +78,9 @@ export function project(
       return { ...next, status: event.data.status, reason: event.data.reason, progress: undefined };
     case 'opencode.event': {
       const { type, data } = event.data;
+      if (isOpencodeExecutionTerminalType(type)) {
+        return { ...next, progress: '後片付け中です（Sandbox を停止しています）' };
+      }
       if (typeof data.assistantMessageID !== 'string') return next;
       const messageId = data.assistantMessageID;
       if (type === 'session.text.delta' || type === 'session.text.ended') {
