@@ -3,6 +3,9 @@ import { SessionRepository, TurnRepository } from '@cloud-opencode/db';
 import type { Hono } from 'hono';
 import {
   EventBatchRequestSchema,
+  generateRuntimeId,
+  scopedSandboxName,
+  SessionIdSchema,
   ProblemSchema,
   PromptAcceptedRequestSchema,
   RuntimeSchema,
@@ -17,6 +20,7 @@ import {
   type Turn,
 } from '@cloud-opencode/contracts';
 import { deriveRuntimeToken } from '../src/config.js';
+import { driveNameForSession } from '../src/services/runtime-service.js';
 import { createApp, type AppEnv } from '../src/http/app.js';
 import { createT09RouteExtensions, createT09Services } from '../src/t09/routes.js';
 import { WorkerRetryError } from '../src/workers/operation-worker.js';
@@ -334,6 +338,87 @@ describeIntegration('T10 lifecycle / abort / stop / delete / Reaper / fault inje
       const [updated] =
         await harness.adminSql`select result_reason from control.turns where id = ${turn.id}`;
       expect(updated?.result_reason).toBe('turn_timeout');
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('serializes retained Sandbox TTL deletion with Turn acceptance and waits for snapshot removal', async () => {
+    const harness = await createHarness({
+      configOverrides: { sandboxMode: 'scoped', sandboxTimeoutMs: 30_000, turnTimeoutMs: 25_000 },
+    });
+    try {
+      const ownerId = 'own_a';
+      const created = await new SessionRepository(harness.db).create({ ownerId });
+      const sessionId = SessionIdSchema.parse(created.session.id);
+      const { runtimes, volumes, state } = harness.providers;
+      const volume = await volumes.create({
+        sessionId,
+        name: driveNameForSession(sessionId),
+        region: 'hnd1',
+      });
+      const ref = {
+        sessionId,
+        runtimeId: generateRuntimeId(),
+        generation: 1,
+        sandboxName: scopedSandboxName(sessionId),
+        region: volume.region,
+        agentPort: 8080,
+      };
+      const live = await runtimes.createOnce({ ref, volume, timeoutMs: 30_000 });
+      if (!live.sandboxSessionId) throw new Error('Missing sandbox session');
+      await runtimes.stopScoped({
+        ...ref,
+        ownership: { sandboxSessionId: live.sandboxSessionId, driveName: volume.name },
+      });
+      await harness.adminSql`update control.volumes set state = 'ready', provider_ref = ${volume.name}
+        where id = ${created.volume.id}`;
+      await harness.adminSql`insert into control.runtimes (
+        id, owner_id, session_id, generation, provider, sandbox_name, sandbox_session_id, ended_at
+      ) values (${ref.runtimeId}, ${ownerId}, ${sessionId}, 1, 'vercel_sandbox', ${ref.sandboxName},
+        ${live.sandboxSessionId}, clock_timestamp())`;
+      const age = () => harness.adminSql`update control.managed_sessions
+        set last_activity_at = clock_timestamp() - interval '9 days', next_generation = 2
+        where id = ${sessionId}`;
+      const turns = new TurnRepository(harness.db);
+      const accept = () =>
+        turns.accept({
+          ownerId,
+          sessionId,
+          text: 'new turn',
+          scoped: { deadlineAt: (now) => new Date(now.getTime() + 25_000) },
+        });
+      const accepted = await accept();
+      await age();
+      expect(await harness.container.reaper.runOnce()).toMatchObject({
+        scheduledRuntimeStops: 0,
+        errors: [],
+      });
+      await turns.abort({ ownerId, sessionId, requestedTurnId: accepted.turn.id });
+      await age();
+
+      expect(await harness.container.reaper.runOnce()).toMatchObject({
+        scheduledRuntimeStops: 1,
+        errors: [],
+      });
+      await expect(accept()).rejects.toMatchObject({ code: 'RUNTIME_STOPPING' });
+      const [cleanup] = await harness.adminSql`select id from control.operations
+        where session_id = ${sessionId} and type = 'sandbox.cleanup'`;
+      if (!cleanup) throw new Error('Missing idle cleanup operation');
+      state.autoCompleteSnapshotDeletion = false;
+      const runCleanup = () =>
+        harness.container.worker.handleMessage({ operationId: String(cleanup.id) });
+      await expect(runCleanup()).rejects.toBeInstanceOf(WorkerRetryError);
+      expect(state.sandboxes.has(ref.sandboxName)).toBe(false);
+      await expect(runCleanup()).rejects.toBeInstanceOf(WorkerRetryError);
+      await expect(accept()).rejects.toMatchObject({ code: 'RUNTIME_STOPPING' });
+      state.completePendingSnapshotDeletions(ref.sandboxName);
+      await expect(runCleanup()).resolves.toMatchObject({ outcome: 'succeeded' });
+      await expect(accept()).resolves.toMatchObject({ turn: { status: 'pending' } });
+      expect((await volumes.describe(volume)).exists).toBe(true);
+      expect(
+        state.calls.filter(({ provider, method }) => provider === 'runtime' && method === 'delete'),
+      ).toHaveLength(1);
     } finally {
       await harness.close();
     }

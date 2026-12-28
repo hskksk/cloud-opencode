@@ -56,7 +56,7 @@ See docs/runbook.md for setup and the remaining acceptance checks.`);
   }
   if (values.list) {
     for (const [id, files] of cases) console.log(`${id}: ${files.join(', ')}`);
-    console.log('G1: real Drive mount, SQLite lock/recovery/durability, release timing');
+    console.log('G1: real Drive mount, SQLite recovery, persistent Sandbox stop/resume');
   }
   if (values.help || positionals.length === 0) return;
 

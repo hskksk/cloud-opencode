@@ -8,6 +8,7 @@ import {
   PromptAcceptedResponseSchema,
   RuntimeStartingDataSchema,
   RuntimeStartingStepSchema,
+  scopedSandboxName,
   SessionSchema,
   SessionResponseSchema,
   ScopedSessionSchema,
@@ -590,7 +591,7 @@ describeIntegration('T09 Turn execution / Event Ingest / SSE Relay', () => {
     );
   });
 
-  it('observes ambiguous scoped creation and bootstrap without sending a second prompt', async () => {
+  it('reuses a scoped Sandbox through lost create, bootstrap, resume and stop responses', async () => {
     const harness = await createHarness({
       configOverrides: {
         sandboxMode: 'scoped',
@@ -617,20 +618,22 @@ describeIntegration('T09 Turn execution / Event Ingest / SSE Relay', () => {
         scoped: { deadlineAt: (now) => new Date(now.getTime() + 25_000) },
       });
       let prompts = 0;
+      let agentTurnId = accepted.turn.id;
+      let agentGeneration = 1;
       const fakeFetch: typeof fetch = async (url) => {
         if (String(url).endsWith('/interrupt'))
           return Response.json({
             ok: true,
-            turnId: accepted.turn.id,
-            runtimeGeneration: 1,
+            turnId: agentTurnId,
+            runtimeGeneration: agentGeneration,
             promptSent: false,
           });
         if (String(url).endsWith('/prepare')) return Response.json({ ok: true });
         if (String(url).endsWith('/finalize'))
           return Response.json({
             ok: true,
-            turnId: accepted.turn.id,
-            runtimeGeneration: 1,
+            turnId: agentTurnId,
+            runtimeGeneration: agentGeneration,
             processExited: true,
             forced: false,
             dbChecked: true,
@@ -639,8 +642,8 @@ describeIntegration('T09 Turn execution / Event Ingest / SSE Relay', () => {
           });
         if (String(url).endsWith('/status'))
           return Response.json({
-            turnId: accepted.turn.id,
-            runtimeGeneration: 1,
+            turnId: agentTurnId,
+            runtimeGeneration: agentGeneration,
             ready: true,
             recoveryRequired: false,
             opencode: { version: harness.config.opencodeVersion },
@@ -720,10 +723,126 @@ describeIntegration('T09 Turn execution / Event Ingest / SSE Relay', () => {
         status: 'aborted',
       });
       expect(harness.providers.state.getDrive('scoped-drive')?.currentSessionId).toBeNull();
+
+      const state = harness.providers.state;
+      const sandboxName = scopedSandboxName(created.session.id);
+      const sandbox = state.sandboxes.get(sandboxName);
+      if (!sandbox) throw new Error('Missing retained Sandbox');
+      const firstSessionId = sandbox.sessionId;
+      const firstTags = { ...sandbox.tags };
+      const firstSnapshot = sandbox.currentSnapshotId;
+      expect(state.snapshots.get(sandboxName)).toContainEqual(
+        expect.objectContaining({
+          id: firstSnapshot,
+          sourceSessionId: firstSessionId,
+          status: 'created',
+        }),
+      );
+      const acceptNext = (text: string) =>
+        new TurnRepository(harness.db).accept({
+          ownerId,
+          sessionId: created.session.id,
+          text,
+          scoped: { deadlineAt: (now) => new Date(now.getTime() + 25_000) },
+        });
+      const abortCurrent = async (turnId: string) => {
+        const result = await new TurnRepository(harness.db).abort({
+          ownerId,
+          sessionId: created.session.id,
+          requestedTurnId: turnId,
+        });
+        const operationId = result.operations[0]?.operation.id;
+        if (!operationId) throw new Error('Missing finish operation');
+        return { operationId };
+      };
+      const next = await acceptNext('resume the same Sandbox');
+      agentTurnId = next.turn.id;
+      agentGeneration = 2;
+      state.failNextResumeResponse = true;
+      const dispatchNext = () => worker.handleMessage({ operationId: next.operation.id });
+      await expect(dispatchNext()).rejects.toBeInstanceOf(WorkerRetryError);
+      await expect(dispatchNext()).rejects.toBeInstanceOf(WorkerRetryError);
+      expect(sandbox.sessionId).not.toBe(firstSessionId);
+      sandbox.tags = firstTags;
+      const secondSessionId = sandbox.sessionId;
+      for (let attempt = 0; attempt < 7; attempt += 1) {
+        await expect(dispatchNext()).rejects.toBeInstanceOf(WorkerRetryError);
+      }
+      expect(prompts).toBe(2);
+      expect(sandbox.tags.generation).toBe('2');
+      expect(sandbox.agentStarts.map(({ generation }) => generation)).toEqual([1, 2]);
+      expect(state.calls.filter(({ method }) => method === 'resume')).toHaveLength(1);
+      expect(
+        state.calls.filter(({ provider, method }) => provider === 'runtime' && method === 'create'),
+      ).toHaveLength(1);
+      const nextFinish = await abortCurrent(next.turn.id);
+      state.failNextStopResponse = true;
+      await expect(finish.handleMessage(nextFinish)).rejects.toBeInstanceOf(WorkerRetryError);
+      await expect(finish.handleMessage(nextFinish)).rejects.toBeInstanceOf(WorkerRetryError);
+      expect(sandbox.status).toBe('stopped');
+      await expect(finish.handleMessage(nextFinish)).resolves.toMatchObject({
+        outcome: 'succeeded',
+      });
+      expect(state.snapshots.get(sandboxName)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: firstSnapshot, status: 'deleted' }),
+          expect.objectContaining({
+            id: sandbox.currentSnapshotId,
+            sourceSessionId: secondSessionId,
+            status: 'created',
+          }),
+        ]),
+      );
+
+      const currentSnapshot = state.snapshots
+        .get(sandboxName)
+        ?.find(({ id }) => id === sandbox.currentSnapshotId);
+      if (!currentSnapshot) throw new Error('Missing current snapshot');
+      state.expireSnapshotOnResume = true;
+      const replacement = await acceptNext('recreate after snapshot expiry');
+      agentTurnId = replacement.turn.id;
+      agentGeneration = 3;
+      const dispatchReplacement = () =>
+        worker.handleMessage({ operationId: replacement.operation.id });
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        await expect(dispatchReplacement()).rejects.toBeInstanceOf(WorkerRetryError);
+      }
+      expect(prompts).toBe(3);
+      const recreated = state.sandboxes.get(sandboxName);
+      expect(recreated?.sessionId).not.toBe(secondSessionId);
+      expect(recreated?.agentStarts[0]?.generation).toBe(3);
+      expect(sandbox.deleteCount).toBe(1);
+      state.failNextSnapshot = true;
+      const replacementFinish = await abortCurrent(replacement.turn.id);
+      await expect(finish.handleMessage(replacementFinish)).rejects.toBeInstanceOf(
+        WorkerRetryError,
+      );
+      await expect(finish.handleMessage(replacementFinish)).resolves.toMatchObject({
+        outcome: 'succeeded',
+      });
+      const [replacementRuntime] = await harness.adminSql`select sandbox_needs_recreate
+        from control.runtimes where session_id = ${created.session.id} and generation = 3`;
+      expect(replacementRuntime?.sandbox_needs_recreate).toBe(true);
+
+      state.autoCompleteSnapshotDeletion = true;
+      const deletion = await harness.container.deletion.requestDelete({
+        ownerId,
+        sessionId: created.session.id,
+      });
+      const deletionOperationId = deletion.outbox?.operationId;
+      if (!deletionOperationId) throw new Error('Missing Session DELETE operation');
+      await expect(
+        harness.container.worker.handleMessage({ operationId: deletionOperationId }),
+      ).resolves.toMatchObject({
+        outcome: 'succeeded',
+      });
+      expect(state.sandboxes.has(sandboxName)).toBe(false);
+      expect(state.getDrive('scoped-drive')).toMatchObject({ deleted: true });
+      expect(recreated?.deleteCount).toBe(1);
     } finally {
       await harness.close();
     }
-  });
+  }, 15_000);
 
   it('enforces a single reservation when two scoped Sessions compete for owner quota', async () => {
     const harness = await createHarness();

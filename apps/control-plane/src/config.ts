@@ -32,6 +32,7 @@ export interface ControlPlaneConfig {
   readonly idleTimeoutMs: number;
   readonly workerLeaseSeconds: number;
   readonly workerRetryDelayMs: number;
+  readonly scopedSandboxIdleDeleteMs?: number;
   readonly workerMaxAttempts: number;
   readonly workerId: string | null;
   readonly reaperCronSecret?: string | null;
@@ -288,6 +289,12 @@ export function loadConfigFromEnv(
     idleTimeoutMs: intFromEnv(env, 'IDLE_TIMEOUT_MS', 600_000, { min: 0 }),
     workerLeaseSeconds: intFromEnv(env, 'WORKER_LEASE_SECONDS', 60, { min: 1 }),
     workerRetryDelayMs: intFromEnv(env, 'WORKER_RETRY_DELAY_MS', 1_000, { min: 0 }),
+    scopedSandboxIdleDeleteMs: intFromEnv(
+      env,
+      'SCOPED_SANDBOX_IDLE_DELETE_MS',
+      8 * 24 * 60 * 60 * 1000,
+      { min: 1 },
+    ),
     workerMaxAttempts: intFromEnv(env, 'WORKER_MAX_ATTEMPTS', 5, { min: 1 }),
     workerId: optionalString(env, 'WORKER_ID'),
     reaperCronSecret:

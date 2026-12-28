@@ -1,4 +1,4 @@
-import { MessageSchema } from '@cloud-opencode/contracts';
+import { MessageSchema, scopedSandboxName } from '@cloud-opencode/contracts';
 import { eq, sql } from 'drizzle-orm';
 import {
   acquireJournalLocks,
@@ -132,6 +132,7 @@ export class TurnFinishHandler implements OperationHandler {
       const commit = async (
         release: Parameters<typeof finalizeScopedTurn>[1]['release'],
         observation: { runtimeLifetimeExceeded?: boolean; runtimeCrashed?: boolean } = {},
+        sandboxNeedsRecreate = false,
       ) => {
         const result = await withOperationLease(db, lease, async (tx) => {
           const current = await acquireJournalLocks(tx, target);
@@ -150,6 +151,12 @@ export class TurnFinishHandler implements OperationHandler {
               cause: turn.finishCause,
               candidate: { status: 'aborted', failureReason: null },
             });
+          }
+          if (sandboxNeedsRecreate && current.runtime) {
+            await tx
+              .update(runtimes)
+              .set({ sandboxNeedsRecreate: true })
+              .where(eq(runtimes.id, current.runtime.id));
           }
           return finalizeScopedTurn(
             tx,
@@ -182,22 +189,31 @@ export class TurnFinishHandler implements OperationHandler {
         return { status: 'needs_attention', error: 'scoped_resource_missing' };
 
       const input = buildScopedRuntimeInput({ config, session, runtime, volume });
-      const live = await this.options.runtimes.describe({
-        ...input.ref,
-        ...(runtime.sandboxSessionId
-          ? {
-              ownership: {
-                sandboxSessionId: runtime.sandboxSessionId,
-                driveName: input.volume.name,
-              },
-            }
-          : {}),
-      });
+      const reusableName = input.ref.sandboxName === scopedSandboxName(session.id);
+      const resumed = turn.resumeFromSandboxSessionId;
+      const live =
+        resumed && !runtime.sandboxSessionId
+          ? await this.options.runtimes.observeScopedResume(input, resumed)
+          : await this.options.runtimes.describe({
+              ...input.ref,
+              ...(runtime.sandboxSessionId
+                ? {
+                    ownership: {
+                      sandboxSessionId: runtime.sandboxSessionId,
+                      driveName: input.volume.name,
+                    },
+                  }
+                : {}),
+            });
+      // Keep the reservation and reconcile on the next delivery. The old stopped
+      // session is not evidence that a resume request had no side effect.
+      if (!live) return wait;
       const mount = live.mounts['/vol'];
       if (
         live.exists &&
-        (live.runtimeId !== runtime.id ||
-          live.runtimeGeneration !== runtime.generation ||
+        ((!resumed &&
+          (live.runtimeId !== runtime.id || live.runtimeGeneration !== runtime.generation)) ||
+          (live.runtimeGeneration !== null && live.runtimeGeneration > runtime.generation) ||
           live.sessionId !== session.id ||
           live.managedBy !== 'cloud-opencode' ||
           live.region !== input.volume.region ||
@@ -368,7 +384,17 @@ export class TurnFinishHandler implements OperationHandler {
           continue;
         }
         try {
-          await this.options.runtimes.stop(ref);
+          if (reusableName) {
+            await this.options.runtimes.stopScoped(ref);
+            const stopped = await this.options.runtimes.describe(ref);
+            if (
+              stopped.exists &&
+              !['stopped', 'failed', 'aborted'].includes(stopped.sessionStatus ?? '')
+            )
+              return wait;
+          } else {
+            await this.options.runtimes.stop(ref);
+          }
         } catch (error) {
           if (isProviderError(error) && error.retryable) return wait;
           throw error;
@@ -378,6 +404,28 @@ export class TurnFinishHandler implements OperationHandler {
       }
 
       if (step !== 'verify' || !providerStopped || attachment !== 'released') return wait;
+      let sandboxNeedsRecreate = reusableName;
+      if (reusableName && live.exists && live.sessionStatus === 'stopped') {
+        const reserveMs = config.sandboxTimeoutMs - (config.turnTimeoutMs ?? 1_500_000);
+        const stopRequestedAt = turn.stopRequestedAt ?? session.cleanupSince ?? snapshot.now;
+        const snapshotDeadline = Math.min(
+          stopRequestedAt.getTime() + 15_000,
+          (session.cleanupSince ?? stopRequestedAt).getTime() + reserveMs,
+          (turn.deadlineAt ?? stopRequestedAt).getTime() + reserveMs,
+        );
+        const saved = await this.options.runtimes.scopedSnapshot(ref).catch((error: unknown) => {
+          if (isProviderError(error) && error.retryable) return null;
+          throw error;
+        });
+        const belongsToTurn = saved?.sourceSessionId === runtime.sandboxSessionId;
+        sandboxNeedsRecreate = !belongsToTurn || saved?.status !== 'created';
+        if (
+          sandboxNeedsRecreate &&
+          !(belongsToTurn && saved?.status === 'failed') &&
+          snapshot.now.getTime() < snapshotDeadline
+        )
+          return wait;
+      }
       return commit(
         {
           kind: 'verified',
@@ -393,6 +441,7 @@ export class TurnFinishHandler implements OperationHandler {
             !turn.stopAckAt &&
             (!live.exists || live.sessionStatus === 'failed' || live.stopReason === 'exited'),
         },
+        sandboxNeedsRecreate,
       );
     }
     return wait;

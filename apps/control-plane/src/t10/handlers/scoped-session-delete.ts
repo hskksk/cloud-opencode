@@ -1,7 +1,8 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
-import type { RuntimeId, SessionId } from '@cloud-opencode/contracts';
+import { scopedSandboxName, type RuntimeId, type SessionId } from '@cloud-opencode/contracts';
 import {
   abortTurnInTransaction,
+  claimScopedSandboxDeletion,
   enqueueOperationInTransaction,
   lockRuntimeForUpdate,
   lockSessionForUpdate,
@@ -111,6 +112,7 @@ export async function deleteScopedSession(
 
   const { session, volume, history } = snapshot;
   const legacyName = sandboxNameForSession(sessionId);
+  const sharedName = scopedSandboxName(sessionId);
   const sandboxNames = new Set([
     legacyName,
     ...history.map((runtime) => runtime.sandboxName ?? legacyName),
@@ -129,6 +131,54 @@ export async function deleteScopedSession(
       const candidates = history.filter(
         (runtime) => (runtime.sandboxName ?? legacyName) === sandboxName,
       );
+      if (sandboxName === sharedName) {
+        const known =
+          candidates.find((runtime) => runtime.sandboxSessionId === observed.sandboxSessionId) ??
+          (!observed.exists
+            ? candidates.find((runtime) => runtime.sandboxSessionId !== null)
+            : undefined);
+        const sandboxSessionId = known?.sandboxSessionId;
+        if (!known || !sandboxSessionId) {
+          if (!observed.exists) continue;
+          return { status: 'needs_attention', error: 'sandbox_session_unconfirmed' };
+        }
+        const newest = candidates.reduce(
+          (latest, runtime) => (runtime.generation > latest.generation ? runtime : latest),
+          known,
+        );
+        const ref = {
+          sessionId: drive.sessionId,
+          sandboxName,
+          region: drive.region,
+          agentPort: options.config.agentPort,
+          runtimeId: newest.id as RuntimeId,
+          generation: newest.generation,
+          ownership: { sandboxSessionId, driveName: drive.name },
+        };
+        if (
+          observed.exists &&
+          !['stopped', 'aborted', 'failed'].includes(observed.sessionStatus ?? '')
+        ) {
+          await options.runtimes.stopScoped(ref);
+          return wait;
+        }
+        if (observed.exists || !(await options.runtimes.confirmDeleted(ref))) {
+          await options.runtimes.deleteScoped(ref, {
+            claim: () =>
+              withOperationLease(db, lease, (tx) =>
+                claimScopedSandboxDeletion(tx, {
+                  ownerId,
+                  sessionId,
+                  sessionVersion: session.version,
+                  runtimeId: known.id,
+                  sandboxSessionId,
+                }),
+              ),
+          });
+          if (!(await options.runtimes.confirmDeleted(ref))) return wait;
+        }
+        continue;
+      }
       const match = observed.exists
         ? candidates.find(
             (runtime) =>

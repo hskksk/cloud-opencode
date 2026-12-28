@@ -1,18 +1,19 @@
 # Turn-scoped Sandbox の停止保持・再利用 設計メモ
 
-Status: 方針決定済み（実装前）
+Status: 実装済み（Vercel 実環境での受け入れ検証前）
 
 [Turn-scoped Sandbox 再設計](turn-scoped-sandbox.md) ｜
 [基本設計・詳細設計](turn-scoped-sandbox-design.md) ｜
-[実装手順・移行・受け入れ試験](turn-scoped-sandbox-plan.md)
+[実装手順・移行・受け入れ試験](turn-scoped-sandbox-plan.md) ｜
+[停止保持・再利用の実装計画](turn-scoped-sandbox-reuse-plan.md)
 
-このメモは、現在の「Turn ごとに新しい非永続 Sandbox を作成して停止する」実装を、
+このメモは、「Turn ごとに新しい非永続 Sandbox を作成して停止する」実装を、
 「Session ごとに 1 つの永続 Sandbox を保持し、Turn ごとに停止・再開する」方式へ
-変更するための設計方針を整理する。実装はまだ行っていない。
+変更するための設計方針を整理する。
 
 ## 1. 背景と問題
 
-### 1.1 現在の実装
+### 1.1 変更前の実装
 
 - turn-scoped では 1 Turn ごとに `runtimes` 行を作り、generation 固有の名前
   `co-sbx-<runtimeId>` で Sandbox を `persistent: false` で作成する

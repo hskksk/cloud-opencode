@@ -796,7 +796,9 @@ pnpm scoped:acceptance G1 --test-environment
 
 実行ごとに専用 Drive と Sandbox を作成し、二重 read-write mount の拒否、SQLite の
 WAL と rollback journal の排他、プロセス強制終了時の commit/rollback、再 mount 後の
-整合性、stop から接続情報が消えるまでの時間を検査します。標準出力の JSON 行を試験記録に
+整合性、stop から接続情報が消えるまでの時間を検査します。永続 Sandbox では停止した
+session から作成された snapshot と、同名での再開時に新しい session ID・timeout・Drive の
+接続先が反映されることも確認します。標準出力の JSON 行を試験記録に
 保存し、複数回の観測値を比較してください。作成したリソースは終了時に削除します。
 失敗時に出力された Drive 名で試験 Project 上の残存 Sandbox と Drive を確認できます。
 

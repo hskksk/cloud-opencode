@@ -246,7 +246,10 @@ export function createControlPlane(options: CreateControlPlaneOptions): ControlP
           .update(managedSessions)
           .set({
             cleanupStep: 'blocked',
-            cleanupError: 'scoped_orphan_unconfirmed',
+            cleanupError:
+              session.cleanupStep === 'idle_delete'
+                ? 'scoped_idle_delete_unconfirmed'
+                : 'scoped_orphan_unconfirmed',
             version: sql`version + 1`,
             updatedAt: sql`clock_timestamp()`,
           })
