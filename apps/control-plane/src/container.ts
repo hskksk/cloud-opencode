@@ -1,6 +1,6 @@
 import type { Db } from '@cloud-opencode/db';
 import type { RuntimeProvider, VolumeProvider } from '@cloud-opencode/runtime-provider';
-import type { ControlPlaneConfig } from './config.js';
+import { validateScopedTurnLimits, type ControlPlaneConfig } from './config.js';
 import { DbApiKeyService, type ApiKeyService } from './services/api-keys.js';
 import { SessionService } from './services/session-service.js';
 import {
@@ -98,6 +98,7 @@ export interface ControlPlaneContainer {
  * - route extensions passed to `createApp`.
  */
 export function createControlPlane(options: CreateControlPlaneOptions): ControlPlaneContainer {
+  if (options.config.sandboxMode === 'scoped') validateScopedTurnLimits(options.config);
   const logger = options.logger ?? silentLogger;
   const apiKeys =
     options.apiKeys ??
