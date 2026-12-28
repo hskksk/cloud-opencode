@@ -4,6 +4,8 @@ import {
   OPENCODE_API_KEY_PLACEHOLDER,
   buildBootstrapConfig,
   buildEnsureRuntimeInput,
+  buildScopedBootstrapInput,
+  buildScopedRuntimeInput,
 } from '../src/services/runtime-bootstrap.js';
 
 function configWith(env: NodeJS.ProcessEnv = {}) {
@@ -64,6 +66,36 @@ describe('runtime bootstrap egress settings', () => {
       volume: volume as never,
     });
     expect(input.allowedDomains).toEqual(['cp.example', 'opencode.ai', 'github.com']);
+  });
+
+  it('requires stored scoped identity and preserves brokered credentials', () => {
+    const config = configWith({ SANDBOX_MODE: 'scoped', OPENCODE_GO_API_KEY: 'go-secret' });
+    const input = {
+      config,
+      session: session as never,
+      runtime: { ...runtime, sandboxSessionId: 'actual-vm' } as never,
+      volume: volume as never,
+    };
+    expect(buildScopedBootstrapInput(input)).toMatchObject({
+      ref: {
+        sandboxName: runtime.sandboxName,
+        ownership: { sandboxSessionId: 'actual-vm', driveName: volume.providerRef },
+      },
+      bootstrap: { extraEnv: { OPENCODE_API_KEY: OPENCODE_API_KEY_PLACEHOLDER } },
+    });
+    expect(JSON.stringify(buildScopedBootstrapInput(input))).not.toContain('go-secret');
+    expect(() =>
+      buildScopedRuntimeInput({
+        ...input,
+        runtime: { ...runtime, sandboxName: null } as never,
+      }),
+    ).toThrow('names must be reserved');
+    expect(() =>
+      buildScopedBootstrapInput({
+        ...input,
+        runtime: runtime as never,
+      }),
+    ).toThrow('session ID must be confirmed');
   });
 
   it('omits the placeholder when no egress credential is configured', () => {

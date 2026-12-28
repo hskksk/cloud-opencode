@@ -200,6 +200,11 @@ class VercelSandboxHandle implements BackendSandboxHandle {
     }
   }
 
+  async probeReady(port: number, runtimeToken: string): Promise<boolean> {
+    const endpoint = this.endpoint(port);
+    return endpoint !== null && this.readinessProbe.isReady(endpoint, runtimeToken);
+  }
+
   async stop(): Promise<void> {
     // Retire legacy persistent Sandboxes without asking them to snapshot on stop.
     if (this.sandbox.persistent) {
