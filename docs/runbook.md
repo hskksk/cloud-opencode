@@ -766,3 +766,47 @@ CREATE TEMP TABLE scoped_volume_evidence (
 `\copy scoped_volume_evidence FROM 'verified-volumes.csv' CSV HEADER` で記録を読み込み、`\i scripts/scoped-cutover.sql` を実行します。事前条件が成立すると、確定済み provision 記録と次世代番号を補完し、旧会話を DB 照合対象にします。リハーサルは `ROLLBACK` で終え、同じデータに対して再実行できることを確認します。本番の `COMMIT` は M2 の運用者が実行します。
 
 G1、障害注入、切替後の既定の保持期間を満たすまで、旧 API・worker・RLS の廃止は保留します。本番切替後に未解決の Drive 予約や dirty が残る場合は scoped 対応版に切り戻します。
+
+### G1 と F01〜F12 の検証 CLI
+
+リポジトリのルートで `pnpm scoped:acceptance --list` を実行すると、F01〜F12 と
+割り当て済みの自動テストを確認できます。migration を適用済みの使い捨て PostgreSQL を
+用意し、その接続先を `TEST_DATABASE_URL` に設定してください。
+
+```sh
+pnpm scoped:acceptance F03 F06
+pnpm scoped:acceptance faults
+```
+
+`faults` は F01〜F12 に関連する既存の Vitest スイートをまとめて実行します。
+指定したケースでスイートが重なる場合は一度だけ実行します。これは自動回帰確認です。
+各ケースの合否は [受け入れ試験の一覧](design/turn-scoped-sandbox-plan.md#受け入れ試験の一覧)
+の注入条件・期待結果と照合してください。特に F09 の Webhook 導入時の試験と、
+F12 の旧 Control Plane と更新済み Console を組み合わせた試験は別途実施します。
+新規環境で旧データ・旧クライアントの移行がない場合は、F12 の移行固有部分を対象外として記録します。
+
+G1 の Drive 検査では、専用 Vercel 試験 Project の ID、Team ID、トークンをそれぞれ
+`G1_VERCEL_PROJECT_ID`、`G1_VERCEL_TEAM_ID`、`G1_VERCEL_TOKEN` に設定します。
+`G1_REGION` と、Node.js 24 を含む固定 runtime イメージ
+`G1_SANDBOX_IMAGE`（`@sha256:…` で固定）も設定します。
+
+```sh
+pnpm scoped:acceptance G1 --test-environment
+```
+
+実行ごとに専用 Drive と Sandbox を作成し、二重 read-write mount の拒否、SQLite の
+WAL と rollback journal の排他、プロセス強制終了時の commit/rollback、再 mount 後の
+整合性、stop から接続情報が消えるまでの時間を検査します。標準出力の JSON 行を試験記録に
+保存し、複数回の観測値を比較してください。作成したリソースは終了時に削除します。
+失敗時に出力された Drive 名で試験 Project 上の残存 Sandbox と Drive を確認できます。
+
+通常の実 OpenCode 2 Turn は、scoped モードの検証用 Control Plane と API キーを
+`CONTROL_PLANE_URL`、`POC_API_KEY` に設定し、次のコマンドで確認できます。
+
+```sh
+pnpm poc:verify --execute --stage poc1,poc2 --allow-remote --create-test-session --run-turn
+```
+
+G1 の合否には、設計書にある 25 分の interrupt、30 分の Sandbox 強制終了、
+Control Plane の解放前 create の抑止、Cron/Queue 障害注入の結果も必要です。
+上のコマンドの実行結果と合わせて試験記録に残してください。
