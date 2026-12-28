@@ -128,6 +128,13 @@ export interface SandboxMountInfo {
   snapshot?: string;
 }
 
+export interface SandboxSnapshot {
+  id: string;
+  sourceSessionId: string | null;
+  status: 'created' | 'deleted' | 'failed';
+  expiresAt?: number | null;
+}
+
 export interface RuntimeStatus {
   exists: boolean;
   sandboxName: string;
@@ -146,6 +153,7 @@ export interface RuntimeStatus {
   /** Read-write mounts currently attached to an active session. */
   activeReadWriteMounts: readonly string[];
   expiresAt: string | null;
+  startedAt?: string | null;
 }
 
 export type RuntimeObservationRef = Pick<RuntimeRef, 'sandboxName' | 'agentPort' | 'ownership'>;
@@ -157,6 +165,21 @@ export interface RuntimeProvider {
   }>;
   ensureRunning(input: EnsureRuntimeInput): Promise<RuntimeHandle>;
   createOnce(input: CreateSandboxInput): Promise<RuntimeStatus>;
+  resumeScoped(input: CreateSandboxInput, previousSessionId: string): Promise<void>;
+  observeScopedResume(
+    input: CreateSandboxInput,
+    previousSessionId: string,
+  ): Promise<RuntimeStatus | null>;
+  updateScopedTags(ref: ConfirmedRuntimeRef): Promise<void>;
+  scopedSnapshot(ref: ConfirmedRuntimeRef): Promise<SandboxSnapshot | null>;
+  stopScoped(ref: ConfirmedRuntimeRef): Promise<SandboxSnapshot | null>;
+  deleteScoped(
+    ref: ConfirmedRuntimeRef,
+    options?: {
+      allowMissingDrive?: boolean;
+      claim?: () => Promise<boolean>;
+    },
+  ): Promise<void>;
   bootstrapExisting(input: BootstrapExistingInput): Promise<RuntimeHandle>;
   probeExisting(ref: ConfirmedRuntimeRef, runtimeToken: string): Promise<boolean>;
   describe(ref: RuntimeObservationRef): Promise<RuntimeStatus>;

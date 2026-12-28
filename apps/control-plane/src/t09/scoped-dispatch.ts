@@ -1,10 +1,11 @@
-import { and, desc, eq, isNull, sql } from 'drizzle-orm';
-import { deriveEventId } from '@cloud-opencode/contracts';
+import { and, desc, eq, isNotNull, isNull, lt, sql } from 'drizzle-orm';
+import { deriveEventId, scopedSandboxName } from '@cloud-opencode/contracts';
 import {
   acquireJournalLocks,
   appendJournalEventInTransaction,
   claimBootstrap,
   claimCreate,
+  claimScopedSandboxDeletion,
   managedSessions,
   requestFinish,
   reserveTurnRuntime,
@@ -70,6 +71,22 @@ export async function dispatchScopedTurn(
           .where(eq(runtimes.sessionId, sessionId))
           .orderBy(desc(runtimes.generation))
           .limit(1);
+    const [retained] =
+      locks.runtime?.sandboxName === scopedSandboxName(sessionId)
+        ? await tx
+            .select()
+            .from(runtimes)
+            .where(
+              and(
+                eq(runtimes.sessionId, sessionId),
+                eq(runtimes.sandboxName, scopedSandboxName(sessionId)),
+                lt(runtimes.generation, locks.runtime.generation),
+                isNotNull(runtimes.sandboxSessionId),
+              ),
+            )
+            .orderBy(desc(runtimes.generation))
+            .limit(1)
+        : [];
     const [recoveryTurn] = locks.session.recoverTurnId
       ? await tx.select().from(turns).where(eq(turns.id, locks.session.recoverTurnId))
       : [];
@@ -77,9 +94,9 @@ export async function dispatchScopedTurn(
       .select({ now: sql`clock_timestamp()`.mapWith(turns.updatedAt) })
       .from(turns)
       .where(eq(turns.id, turnId));
-    return { ...locks, volume, previous, recoveryTurn, now: clock?.now ?? new Date() };
+    return { ...locks, volume, previous, retained, recoveryTurn, now: clock?.now ?? new Date() };
   });
-  const { session, turn, runtime, volume, previous, recoveryTurn } = snapshot;
+  const { session, turn, runtime, volume, previous, retained, recoveryTurn } = snapshot;
   if (turn.dispatchState === 'accepted') return { status: 'succeeded' };
   if (
     session.activeTurnId !== turnId ||
@@ -103,7 +120,7 @@ export async function dispatchScopedTurn(
         classifyDriveAttachment(volumeRef, await options.volumes.describe(volumeRef)) !== 'released'
       )
         return wait;
-      if (previous?.sandboxName) {
+      if (previous?.sandboxName && previous.sandboxName !== scopedSandboxName(sessionId)) {
         const live = await options.runtimes.describe({
           sandboxName: previous.sandboxName,
           agentPort: config.agentPort,
@@ -138,34 +155,128 @@ export async function dispatchScopedTurn(
         'released'
       )
         return wait;
-      const claimed = await withOperationLease(db, lease, (tx) => claimCreate(tx, runtimeTarget));
-      if (!claimed) return wait;
+      let resumeFrom: string | null = null;
+      if (input.ref.sandboxName === scopedSandboxName(sessionId)) {
+        const live = await options.runtimes.describe(input.ref);
+        const sandboxSessionId = retained?.sandboxSessionId;
+        const previousRef = sandboxSessionId
+          ? {
+              ...input.ref,
+              ownership: { sandboxSessionId, driveName: input.volume.name },
+            }
+          : null;
+        const retire = (ref: NonNullable<typeof previousRef>) =>
+          options.runtimes.deleteScoped(ref, {
+            claim: () =>
+              retained
+                ? withOperationLease(db, lease, (tx) =>
+                    claimScopedSandboxDeletion(tx, {
+                      ...target,
+                      sessionVersion: session.version,
+                      runtimeId: retained.id,
+                      sandboxSessionId: ref.ownership.sandboxSessionId,
+                    }),
+                  )
+                : Promise.resolve(false),
+          });
+        if (live.exists) {
+          if (
+            !previousRef ||
+            !retained ||
+            live.sandboxSessionId !== sandboxSessionId ||
+            live.sessionId !== sessionId ||
+            live.managedBy !== 'cloud-opencode'
+          ) {
+            return finish('runtime_start_failed');
+          }
+          if (!['stopped', 'failed', 'aborted'].includes(live.sessionStatus ?? '')) return wait;
+          const reusable =
+            live.sessionStatus === 'stopped' &&
+            !retained.sandboxNeedsRecreate &&
+            !retained.sandboxDeleteRequestedAt
+              ? await options.runtimes.scopedSnapshot(previousRef)
+              : null;
+          if (
+            reusable?.status === 'created' &&
+            reusable.sourceSessionId === retained.sandboxSessionId &&
+            (reusable.expiresAt == null || reusable.expiresAt > snapshot.now.getTime())
+          ) {
+            resumeFrom = retained.sandboxSessionId;
+          } else {
+            await retire(previousRef);
+            return wait;
+          }
+        } else if (previousRef) {
+          if (!(await options.runtimes.confirmDeleted(previousRef))) {
+            await retire(previousRef);
+            return wait;
+          }
+        }
+      }
       const steps = ['volume_attach', 'sandbox_boot', 'agent_start', 'opencode_start'] as const;
-      await withOperationLease(db, lease, async (tx) => {
+      const claimed = await withOperationLease(db, lease, async (tx) => {
+        if (!(await claimCreate(tx, runtimeTarget, resumeFrom))) return false;
         for (const step of steps) {
           await appendJournalEventInTransaction(tx, {
             ...target,
             runtimeId: runtime.id,
             type: 'runtime.starting',
             eventId: deriveEventId('runtime.starting', turnId, step, String(runtime.generation)),
-            payload: {
-              step,
-              generation: runtime.generation,
-            },
+            payload: { step, generation: runtime.generation },
           });
         }
+        return true;
       });
-      // An ambiguous response consumes the creation right. A later delivery observes the same name.
-      await options.runtimes.createOnce(input);
+      if (!claimed) return wait;
+      if (!resumeFrom) {
+        await options.runtimes.createOnce(input);
+        return wait;
+      }
+      try {
+        await options.runtimes.resumeScoped(input, resumeFrom);
+      } catch (error) {
+        if (
+          !isProviderError(error) ||
+          !['SANDBOX_SNAPSHOT_MISSING', 'SANDBOX_RESUME_NOT_REQUESTED'].includes(error.code)
+        )
+          throw error;
+        const replace = error.code === 'SANDBOX_SNAPSHOT_MISSING';
+        // The provider explicitly rejected the resume. A lost reply must keep its original claim.
+        await withOperationLease(db, lease, async (tx) => {
+          const current = await acquireJournalLocks(tx, target);
+          if (
+            current.session.activeTurnId !== turnId ||
+            current.runtime?.id !== runtime.id ||
+            current.runtime.sandboxSessionId ||
+            current.turn.resumeFromSandboxSessionId !== resumeFrom ||
+            !retained
+          )
+            return;
+          if (replace)
+            await tx
+              .update(runtimes)
+              .set({ sandboxNeedsRecreate: true })
+              .where(eq(runtimes.id, retained.id));
+          await tx
+            .update(turns)
+            .set({ createRequestedAt: null, resumeFromSandboxSessionId: null })
+            .where(eq(turns.id, turnId));
+        });
+        if (!replace && !error.retryable) return finish('runtime_start_failed');
+      }
       return wait;
     }
 
-    const live = await options.runtimes.describe(input.ref);
-    if (!live.exists || !live.sandboxSessionId || live.sessionStatus === 'pending') return wait;
+    const live =
+      turn.resumeFromSandboxSessionId && !runtime.sandboxSessionId
+        ? await options.runtimes.observeScopedResume(input, turn.resumeFromSandboxSessionId)
+        : await options.runtimes.describe(input.ref);
+    if (!live?.exists || !live.sandboxSessionId || live.sessionStatus === 'pending') return wait;
     const mount = live.mounts['/vol'];
+    const tagsMatch =
+      live.runtimeId === runtime.id && live.runtimeGeneration === runtime.generation;
     if (
-      live.runtimeId !== runtime.id ||
-      live.runtimeGeneration !== runtime.generation ||
+      (!tagsMatch && !turn.resumeFromSandboxSessionId) ||
       live.sessionId !== session.id ||
       live.managedBy !== 'cloud-opencode' ||
       live.region !== input.volume.region ||
@@ -178,6 +289,12 @@ export async function dispatchScopedTurn(
     if (live.sessionStatus !== 'running') return finish('runtime_start_failed');
     if (!live.expiresAt || !Number.isFinite(Date.parse(live.expiresAt)))
       return finish('runtime_start_failed');
+    if (turn.resumeFromSandboxSessionId && live.startedAt) {
+      const lifetime = Date.parse(live.expiresAt) - Date.parse(live.startedAt);
+      if (!Number.isFinite(lifetime) || lifetime > input.timeoutMs + 1_000) {
+        return finish('runtime_start_failed');
+      }
+    }
     const { deadlineAt } = computeDeadline(
       {
         turnTimeoutMs: config.turnTimeoutMs ?? 1_500_000,
@@ -205,6 +322,14 @@ export async function dispatchScopedTurn(
           .update(turns)
           .set({ deadlineAt, updatedAt: sql`clock_timestamp()` })
           .where(eq(turns.id, turnId));
+      });
+      return wait;
+    }
+
+    if (!tagsMatch) {
+      await options.runtimes.updateScopedTags({
+        ...input.ref,
+        ownership: { sandboxSessionId: runtime.sandboxSessionId, driveName: input.volume.name },
       });
       return wait;
     }

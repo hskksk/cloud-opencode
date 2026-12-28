@@ -1,3 +1,4 @@
+import { scopedSandboxName, type SessionId } from '@cloud-opencode/contracts';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import {
   acquireJournalLocks,
@@ -6,13 +7,19 @@ import {
   lookupRuntimeForAuth,
   managedSessions,
   operations,
+  runtimes,
   requestFinish,
   withWorkerOwnerScope,
   withWorkerScope,
   type Db,
   type OutboxEventRow,
 } from '@cloud-opencode/db';
-import type { RuntimeProvider } from '@cloud-opencode/runtime-provider';
+import {
+  isProviderError,
+  type RuntimeProvider,
+  type RuntimeStatus,
+} from '@cloud-opencode/runtime-provider';
+import { driveNameForSession } from '../services/runtime-service.js';
 import type { ControlPlaneConfig } from '../config.js';
 
 export async function recoverScopedSessions(input: {
@@ -163,34 +170,76 @@ export async function scanScopedOrphans(input: {
       !live.exists ||
       live.managedBy !== 'cloud-opencode' ||
       !live.runtimeId ||
-      !live.sandboxSessionId ||
+      !live.sessionId ||
+      !live.sandboxSessionId
+    )
+      continue;
+    const sandboxSessionId = live.sandboxSessionId;
+    const reusable = sandboxName === scopedSandboxName(live.sessionId);
+    const stopped = ['stopped', 'failed', 'aborted'].includes(live.sessionStatus ?? '');
+    if (stopped && !reusable) continue;
+    if (
+      !stopped &&
       !['pending', 'running', 'stopping', 'snapshotting'].includes(live.sessionStatus ?? '')
     )
       continue;
-    const runtime = await lookupRuntimeForAuth(db, live.runtimeId);
+
+    const tagged = await lookupRuntimeForAuth(db, live.runtimeId);
+    if (!tagged) {
+      if (reusable && (await recoverUntrackedSandbox(input, live, stopped))) scheduled += 1;
+      continue;
+    }
     if (
-      !runtime ||
-      runtime.sandboxName !== sandboxName ||
-      runtime.generation !== live.runtimeGeneration ||
-      runtime.sessionId !== live.sessionId ||
-      runtime.sandboxSessionId !== live.sandboxSessionId
+      tagged.sandboxName !== sandboxName ||
+      tagged.generation !== live.runtimeGeneration ||
+      tagged.sessionId !== live.sessionId
     )
       continue;
-    const operation = await withWorkerOwnerScope(db, workerId, runtime.ownerId, async (tx) => {
-      const session = await lockSessionForUpdate(tx, runtime.ownerId, runtime.sessionId);
-      if (session.activeTurnId || session.currentRuntimeId || session.cleanupStep) return null;
+    const operation = await withWorkerOwnerScope(db, workerId, tagged.ownerId, async (tx) => {
+      const session = await lockSessionForUpdate(tx, tagged.ownerId, tagged.sessionId);
+      if (
+        session.activeTurnId ||
+        session.currentRuntimeId ||
+        session.cleanupStep ||
+        session.deletingAt
+      )
+        return null;
+      const [runtime] = reusable
+        ? await tx
+            .select()
+            .from(runtimes)
+            .where(
+              and(
+                eq(runtimes.sessionId, session.id),
+                eq(runtimes.sandboxName, sandboxName),
+                eq(runtimes.sandboxSessionId, sandboxSessionId),
+              ),
+            )
+            .limit(1)
+        : tagged.sandboxSessionId === sandboxSessionId
+          ? [tagged]
+          : [];
+      if (!runtime) return null;
+      if (stopped) {
+        const idleDeleteMs = config.scopedSandboxIdleDeleteMs ?? 8 * 24 * 60 * 60 * 1000;
+        if (
+          !session.lastActivityAt ||
+          session.lastActivityAt.getTime() + idleDeleteMs > input.now.getTime()
+        )
+          return null;
+      }
       await tx
         .update(managedSessions)
         .set({
           currentRuntimeId: runtime.id,
-          cleanupStep: 'stop',
+          cleanupStep: stopped ? 'idle_delete' : 'stop',
           cleanupSince: input.now,
           nextProbeAt: input.now,
           version: session.version + 1,
         })
         .where(eq(managedSessions.id, session.id));
       return enqueueOperationInTransaction(tx, {
-        ownerId: runtime.ownerId,
+        ownerId: session.ownerId,
         sessionId: session.id,
         runtimeGeneration: runtime.generation,
         type: 'sandbox.cleanup',
@@ -209,4 +258,51 @@ export async function scanScopedOrphans(input: {
   `),
   );
   return scheduled;
+}
+
+async function recoverUntrackedSandbox(
+  { db, workerId, runtimeProvider, config }: Parameters<typeof scanScopedOrphans>[0],
+  live: RuntimeStatus,
+  stopped: boolean,
+): Promise<boolean> {
+  if (
+    !live.sessionId ||
+    !live.runtimeId ||
+    !live.runtimeGeneration ||
+    !live.sandboxSessionId ||
+    !live.region
+  )
+    return false;
+  const sessionId = live.sessionId as SessionId;
+  const driveName = driveNameForSession(sessionId);
+  if (live.mounts['/vol']?.drive !== driveName || live.mounts['/vol']?.mode !== 'read-write')
+    return false;
+  const tracked = await withWorkerScope(db, workerId, async (tx) => {
+    await tx.execute(
+      sql`select set_config('control.scoped_orphan_session_id', ${sessionId}, true)`,
+    );
+    const [session] = await tx
+      .select({ id: managedSessions.id })
+      .from(managedSessions)
+      .where(eq(managedSessions.id, sessionId));
+    return session !== undefined;
+  });
+  if (tracked) return false;
+  const ref = {
+    sessionId,
+    runtimeId: live.runtimeId,
+    generation: live.runtimeGeneration,
+    sandboxName: live.sandboxName,
+    region: live.region,
+    agentPort: config.agentPort,
+    ownership: { sandboxSessionId: live.sandboxSessionId, driveName },
+  };
+  try {
+    if (stopped) await runtimeProvider.deleteScoped(ref, { allowMissingDrive: true });
+    else await runtimeProvider.stopScoped(ref);
+    return true;
+  } catch (error) {
+    if (isProviderError(error) && error.retryable) return false;
+    throw error;
+  }
 }

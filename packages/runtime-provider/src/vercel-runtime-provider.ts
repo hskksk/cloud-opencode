@@ -18,7 +18,13 @@ import type {
   RuntimeProviderCoreOptions,
 } from './core.js';
 import { RuntimeProviderCore } from './core.js';
-import { isProviderError, ProviderError, readHttpStatus, wrapProviderError } from './errors.js';
+import {
+  isProviderError,
+  ProviderError,
+  readApiErrorCode,
+  readHttpStatus,
+  wrapProviderError,
+} from './errors.js';
 import {
   httpAgentReadinessProbe,
   waitForAgentReady,
@@ -29,6 +35,7 @@ import type {
   RuntimeHandle,
   RuntimeProvider,
   SandboxSessionStatus,
+  SandboxSnapshot,
   VolumeProvider,
   VolumeRef,
 } from './types.js';
@@ -162,18 +169,21 @@ function readMounts(sandbox: Sandbox): Record<string, BackendMount> {
 interface VercelSandboxHandleOptions {
   sandbox: Sandbox;
   readinessProbe: AgentReadinessProbe;
-  previousSession?: { id: string; stopReason?: string };
+  historicalSession?: { id: string; stopReason?: string; startedAt?: number; createdAt?: number };
+  previousSessionId?: string;
 }
 
 class VercelSandboxHandle implements BackendSandboxHandle {
   private readonly sandbox: Sandbox;
   private readonly readinessProbe: AgentReadinessProbe;
-  private readonly previousSession: VercelSandboxHandleOptions['previousSession'];
+  private readonly historicalSession: VercelSandboxHandleOptions['historicalSession'];
+  readonly previousSessionId: string | null;
 
   constructor(options: VercelSandboxHandleOptions) {
     this.sandbox = options.sandbox;
     this.readinessProbe = options.readinessProbe;
-    this.previousSession = options.previousSession;
+    this.historicalSession = options.historicalSession;
+    this.previousSessionId = options.previousSessionId ?? null;
   }
 
   get name(): string {
@@ -200,7 +210,7 @@ class VercelSandboxHandle implements BackendSandboxHandle {
     try {
       return this.sandbox.currentSession().sessionId;
     } catch {
-      return this.previousSession?.id ?? null;
+      return this.historicalSession?.id ?? null;
     }
   }
 
@@ -208,7 +218,7 @@ class VercelSandboxHandle implements BackendSandboxHandle {
     try {
       return this.sandbox.currentSession().stopReason ?? null;
     } catch {
-      return this.previousSession?.stopReason ?? null;
+      return this.historicalSession?.stopReason ?? null;
     }
   }
 
@@ -217,8 +227,13 @@ class VercelSandboxHandle implements BackendSandboxHandle {
       const session = this.sandbox.currentSession();
       return (session.startedAt ?? session.createdAt).toISOString();
     } catch {
-      return null;
+      const startedAt = this.historicalSession?.startedAt ?? this.historicalSession?.createdAt;
+      return startedAt === undefined ? null : new Date(startedAt).toISOString();
     }
+  }
+
+  get currentSnapshotId(): string | null {
+    return this.sandbox.currentSnapshotId ?? null;
   }
 
   get expiresAt(): string | null {
@@ -250,8 +265,36 @@ class VercelSandboxHandle implements BackendSandboxHandle {
     await this.sandbox.stop();
   }
 
-  async delete(opts: { deleteOrphanSnapshots: boolean }): Promise<void> {
-    await this.sandbox.delete({ deleteOrphanSnapshots: opts.deleteOrphanSnapshots });
+  async stopPreservingSnapshot(): Promise<SandboxSnapshot | null> {
+    try {
+      const { snapshot } = await this.sandbox.stop({ signal: AbortSignal.timeout(20_000) });
+      return snapshot
+        ? {
+            id: snapshot.id,
+            sourceSessionId: snapshot.sourceSessionId,
+            status: snapshot.status,
+            ...(snapshot.expiresAt === undefined ? {} : { expiresAt: snapshot.expiresAt }),
+          }
+        : null;
+    } catch (error) {
+      throw wrapProviderError(error, 'Failed to stop scoped Sandbox', { retryable: true });
+    }
+  }
+
+  async updateTags(tags: Record<string, string>): Promise<void> {
+    await this.sandbox.update({ tags }, { signal: AbortSignal.timeout(10_000) });
+  }
+
+  async prepareResume(config: {
+    timeout: number;
+    tags: Record<string, string>;
+    networkPolicy: NetworkPolicy;
+  }) {
+    await this.sandbox.update(config, { signal: AbortSignal.timeout(10_000) });
+  }
+
+  async delete(opts: { deleteOrphanSnapshots: boolean; signal?: AbortSignal }): Promise<void> {
+    await this.sandbox.delete(opts);
   }
 
   async extendTimeout(ms: number): Promise<void> {
@@ -322,14 +365,17 @@ export interface VercelSandboxBackendOptions {
   githubToken?: string | null;
   /** Injectable factories for tests; defaults use the pinned SDK. */
   sandboxSdk?: {
-    get(params: { name: string; resume?: boolean }): Promise<Sandbox>;
+    get(params: { name: string; resume?: boolean; signal?: AbortSignal }): Promise<Sandbox>;
     create(params: Parameters<typeof Sandbox.create>[0]): Promise<Sandbox>;
   };
   snapshotSdk?: {
-    list(params: {
-      name: string;
-    }): Promise<AsyncIterable<{ id: string; status: 'created' | 'deleted' | 'failed' }>>;
-    get(params: { snapshotId: string }): Promise<{ delete(): Promise<void> }>;
+    list(params: { name: string }): Promise<AsyncIterable<BackendSnapshotSummary>>;
+    get(params: { snapshotId: string }): Promise<{
+      delete(): Promise<void>;
+      status?: SandboxSnapshot['status'];
+      sourceSessionId?: string;
+      expiresAt?: Date;
+    }>;
   };
 }
 
@@ -341,7 +387,7 @@ const defaultSandboxSdk: NonNullable<VercelSandboxBackendOptions['sandboxSdk']> 
 const defaultSnapshotSdk: NonNullable<VercelSandboxBackendOptions['snapshotSdk']> = {
   list: async (params) => {
     const paginator = await Snapshot.list({ name: params.name });
-    return paginator as AsyncIterable<{ id: string; status: 'created' | 'deleted' | 'failed' }>;
+    return paginator;
   },
   get: async (params) => Snapshot.get({ snapshotId: params.snapshotId }),
 };
@@ -381,7 +427,11 @@ export class VercelSandboxBackend implements RuntimeBackend {
     }
   }
 
-  async get(name: string, expectedSessionId?: string): Promise<BackendSandboxHandle | null> {
+  async get(
+    name: string,
+    expectedSessionId?: string,
+    includeHistory = false,
+  ): Promise<BackendSandboxHandle | null> {
     let sandbox: Sandbox;
     try {
       sandbox = await this.sandboxSdk.get({ name, resume: false });
@@ -391,13 +441,31 @@ export class VercelSandboxBackend implements RuntimeBackend {
     }
     const options = { sandbox, readinessProbe: this.readinessProbe };
     const handle = new VercelSandboxHandle(options);
-    if (!expectedSessionId || handle.sessionId !== null) return handle;
-    if (!['stopped', 'failed', 'aborted'].includes(handle.status)) return handle;
+    const fixedName = name.startsWith('co-sbx-scoped-');
+    if (!includeHistory && (handle.sessionId !== null || (!fixedName && !expectedSessionId)))
+      return handle;
+    if (!includeHistory && !['stopped', 'failed', 'aborted'].includes(handle.status)) return handle;
     try {
+      if (fixedName) {
+        const { sessions } = await sandbox.listSessions({
+          sortOrder: 'desc',
+          limit: 2,
+          signal: AbortSignal.timeout(10_000),
+        });
+        const [latest, previous] = sessions;
+        // GET and list are separate observations. Never join different generations.
+        if (!latest || (handle.sessionId !== null && handle.sessionId !== latest.id)) return handle;
+        return new VercelSandboxHandle({
+          ...options,
+          historicalSession: latest,
+          ...(previous ? { previousSessionId: previous.id } : {}),
+        });
+      }
       const sessions = await sandbox.listSessions();
       for await (const session of sessions) {
-        if (session.id !== expectedSessionId) continue;
-        return new VercelSandboxHandle({ ...options, previousSession: session });
+        if (session.id === expectedSessionId) {
+          return new VercelSandboxHandle({ ...options, historicalSession: session });
+        }
       }
       return handle;
     } catch (error) {
@@ -405,19 +473,61 @@ export class VercelSandboxBackend implements RuntimeBackend {
     }
   }
 
+  private networkPolicy(params: BackendCreateSandboxParams): NetworkPolicy | undefined {
+    if (!params.allowedDomains?.length) return undefined;
+    return buildVercelNetworkPolicy({
+      allowedDomains: params.allowedDomains,
+      opencodeGoApiKey: this.opencodeGoApiKey,
+      githubToken: this.githubToken,
+      ...(params.githubAllowedRepositories === undefined
+        ? {}
+        : { githubAllowedRepositories: params.githubAllowedRepositories }),
+    });
+  }
+
+  async resume(params: BackendCreateSandboxParams, handle: BackendSandboxHandle): Promise<void> {
+    if (!(handle instanceof VercelSandboxHandle)) throw new Error('Expected a Vercel Sandbox');
+    try {
+      await handle.prepareResume({
+        timeout: params.timeoutMs,
+        tags: params.tags,
+        networkPolicy: this.networkPolicy(params) ?? 'deny-all',
+      });
+    } catch (error) {
+      const status = readHttpStatus(error);
+      const failure = wrapProviderError(error, 'Failed to prepare scoped Sandbox resume', {
+        retryable: status === null || status === 429 || status >= 500,
+      });
+      throw new ProviderError('SANDBOX_RESUME_NOT_REQUESTED', failure.message, {
+        cause: error,
+        retryable: failure.retryable,
+      });
+    }
+    try {
+      await this.sandboxSdk.get({
+        name: params.name,
+        resume: true,
+        signal: AbortSignal.timeout(20_000),
+      });
+    } catch (error) {
+      if (readApiErrorCode(error) === 'snapshot_not_found') {
+        throw new ProviderError('SANDBOX_SNAPSHOT_MISSING', 'Scoped Sandbox snapshot is missing', {
+          cause: error,
+        });
+      }
+      if (isVercelNotFoundError(error)) {
+        throw new ProviderError('SANDBOX_RESUME_NOT_REQUESTED', 'Scoped Sandbox no longer exists', {
+          cause: error,
+          retryable: true,
+        });
+      }
+      throw wrapProviderError(error, 'Failed to resume scoped Sandbox', { retryable: true });
+    }
+  }
+
   async create(params: BackendCreateSandboxParams): Promise<BackendSandboxHandle> {
     const image = requireImage(params.image);
-    const networkPolicy =
-      params.allowedDomains === undefined || params.allowedDomains.length === 0
-        ? undefined
-        : buildVercelNetworkPolicy({
-            allowedDomains: params.allowedDomains,
-            opencodeGoApiKey: this.opencodeGoApiKey,
-            githubToken: this.githubToken,
-            ...(params.githubAllowedRepositories === undefined
-              ? {}
-              : { githubAllowedRepositories: params.githubAllowedRepositories }),
-          });
+    const networkPolicy = this.networkPolicy(params);
     try {
       const sandbox = await this.sandboxSdk.create({
         name: params.name,
@@ -426,7 +536,14 @@ export class VercelSandboxBackend implements RuntimeBackend {
         tags: params.tags,
         timeout: params.timeoutMs,
         ports: params.ports,
-        persistent: false,
+        persistent: params.persistent ?? false,
+        ...(params.persistent
+          ? {
+              snapshotExpiration: 7 * 24 * 60 * 60 * 1000,
+              keepLastSnapshots: { count: 1, deleteEvicted: true },
+              signal: AbortSignal.timeout(20_000),
+            }
+          : {}),
         image,
         ...(networkPolicy === undefined ? {} : { networkPolicy }),
       });
@@ -439,12 +556,28 @@ export class VercelSandboxBackend implements RuntimeBackend {
     }
   }
 
+  async getSnapshot(id: string): Promise<SandboxSnapshot | null> {
+    try {
+      const snapshot = await this.snapshotSdk.get({ snapshotId: id });
+      if (!snapshot.status) return null;
+      return {
+        id,
+        status: snapshot.status,
+        sourceSessionId: snapshot.sourceSessionId ?? null,
+        expiresAt: snapshot.expiresAt?.getTime() ?? null,
+      };
+    } catch (error) {
+      if (isVercelNotFoundError(error)) return null;
+      throw wrapProviderError(error, 'Failed to get scoped Sandbox snapshot', { retryable: true });
+    }
+  }
+
   async listSnapshotsBySandboxName(name: string): Promise<readonly BackendSnapshotSummary[]> {
     try {
       const iterable = await this.snapshotSdk.list({ name });
       const result: BackendSnapshotSummary[] = [];
       for await (const snapshot of iterable) {
-        result.push({ id: snapshot.id, status: snapshot.status });
+        result.push(snapshot);
       }
       return result;
     } catch (error) {
