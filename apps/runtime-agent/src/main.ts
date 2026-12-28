@@ -16,12 +16,13 @@ export function buildOpencodeServeEnv(
   baseEnv: NodeJS.ProcessEnv,
 ): Record<string, string> {
   return {
-    PATH: baseEnv.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+    PATH: `${paths.driveRoot}/home/.local/share/mise/shims:${baseEnv.PATH ?? '/usr/local/bin:/usr/bin:/bin'}`,
     HOME: `${paths.driveRoot}/home`,
     XDG_DATA_HOME: `${paths.driveRoot}/home/.local/share`,
     XDG_CONFIG_HOME: `${paths.driveRoot}/home/.config`,
     XDG_STATE_HOME: `${paths.driveRoot}/home/.local/state`,
     XDG_CACHE_HOME: `${paths.driveRoot}/home/.cache`,
+    MISE_DATA_DIR: `${paths.driveRoot}/home/.local/share/mise`,
     OPENCODE_DB: opencodeDatabasePath(paths.driveRoot),
     ...(baseEnv.LANG === undefined ? {} : { LANG: baseEnv.LANG }),
     ...(baseEnv.TMPDIR === undefined ? {} : { TMPDIR: baseEnv.TMPDIR }),

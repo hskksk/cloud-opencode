@@ -54,6 +54,12 @@ Sandbox へ出さないでください。
 コミット SHA と `latest` の両方のタグで公開します。
 初回や再実行時には `main` を指定して GitHub Actions の Run workflow から実行できます。
 
+Runtime は Ubuntu 24.04 ベースで、Node.js 24 / npm / pnpm、Python 3 / venv / uv、
+mise、Git / Git LFS、GitHub CLI、curl、jq、ripgrep、C/C++ ビルドツールを同梱します。
+OpenCode の非対話シェルでは mise のデータと shims を Drive 上の
+`/vol/home/.local/share/mise` に置きます。プロジェクトのランタイム導入やパッケージ取得は
+Sandbox の許可ドメインに依存します。`gh` のインストールは GitHub API 認証を意味しません。
+
 1. [VCR の GitHub OIDC 設定](https://vercel.com/docs/container-registry/github-actions) に従い、
    対象の Control Plane プロジェクトに `vercel-container-registry` の read-write ポリシーを作ります。
    issuer は `https://token.actions.githubusercontent.com`、claims は
