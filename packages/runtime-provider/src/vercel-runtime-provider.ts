@@ -126,15 +126,18 @@ function readMounts(sandbox: Sandbox): Record<string, BackendMount> {
 interface VercelSandboxHandleOptions {
   sandbox: Sandbox;
   readinessProbe: AgentReadinessProbe;
+  previousSession?: { id: string; stopReason?: string };
 }
 
 class VercelSandboxHandle implements BackendSandboxHandle {
   private readonly sandbox: Sandbox;
   private readonly readinessProbe: AgentReadinessProbe;
+  private readonly previousSession: VercelSandboxHandleOptions['previousSession'];
 
   constructor(options: VercelSandboxHandleOptions) {
     this.sandbox = options.sandbox;
     this.readinessProbe = options.readinessProbe;
+    this.previousSession = options.previousSession;
   }
 
   get name(): string {
@@ -161,7 +164,15 @@ class VercelSandboxHandle implements BackendSandboxHandle {
     try {
       return this.sandbox.currentSession().sessionId;
     } catch {
-      return null;
+      return this.previousSession?.id ?? null;
+    }
+  }
+
+  get stopReason(): string | null {
+    try {
+      return this.sandbox.currentSession().stopReason ?? null;
+    } catch {
+      return this.previousSession?.stopReason ?? null;
     }
   }
 
@@ -308,7 +319,7 @@ export class VercelSandboxBackend implements RuntimeBackend {
     this.snapshotSdk = options.snapshotSdk ?? defaultSnapshotSdk;
   }
 
-  async get(name: string): Promise<BackendSandboxHandle | null> {
+  async get(name: string, expectedSessionId?: string): Promise<BackendSandboxHandle | null> {
     let sandbox: Sandbox;
     try {
       sandbox = await this.sandboxSdk.get({ name, resume: false });
@@ -316,7 +327,20 @@ export class VercelSandboxBackend implements RuntimeBackend {
       if (isVercelNotFoundError(error)) return null;
       throw wrapProviderError(error, 'Failed to get Sandbox');
     }
-    return new VercelSandboxHandle({ sandbox, readinessProbe: this.readinessProbe });
+    const options = { sandbox, readinessProbe: this.readinessProbe };
+    const handle = new VercelSandboxHandle(options);
+    if (!expectedSessionId || handle.sessionId !== null) return handle;
+    if (!['stopped', 'failed', 'aborted'].includes(handle.status)) return handle;
+    try {
+      const sessions = await sandbox.listSessions();
+      for await (const session of sessions) {
+        if (session.id !== expectedSessionId) continue;
+        return new VercelSandboxHandle({ ...options, previousSession: session });
+      }
+      return handle;
+    } catch (error) {
+      throw wrapProviderError(error, 'Failed to observe Sandbox session history');
+    }
   }
 
   async create(params: BackendCreateSandboxParams): Promise<BackendSandboxHandle> {

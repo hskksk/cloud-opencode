@@ -48,6 +48,8 @@ export interface RuntimeRef {
   region: string;
   /** Public agent port exposed by the Sandbox and used to re-resolve `domain(port)`. */
   agentPort: number;
+  /** Confirmed Vercel session and Drive for a turn-scoped Sandbox. */
+  ownership?: { sandboxSessionId: string; driveName: string };
 }
 
 export interface RuntimeBootstrapConfig {
@@ -118,6 +120,9 @@ export interface RuntimeStatus {
   region: string | null;
   runtimeGeneration: RuntimeGeneration | null;
   runtimeId: RuntimeId | null;
+  managedBy: string | null;
+  sessionId: string | null;
+  stopReason: string | null;
   /** Configured mounts from the Sandbox resource metadata. */
   mounts: Readonly<Record<string, SandboxMountInfo>>;
   /** Read-write mounts currently attached to an active session. */
@@ -125,9 +130,11 @@ export interface RuntimeStatus {
   expiresAt: string | null;
 }
 
+export type RuntimeObservationRef = Pick<RuntimeRef, 'sandboxName' | 'agentPort' | 'ownership'>;
+
 export interface RuntimeProvider {
   ensureRunning(input: EnsureRuntimeInput): Promise<RuntimeHandle>;
-  describe(ref: Pick<RuntimeRef, 'sandboxName' | 'agentPort'>): Promise<RuntimeStatus>;
+  describe(ref: RuntimeObservationRef): Promise<RuntimeStatus>;
   extendTimeout(ref: RuntimeRef, ms: number): Promise<void>;
   /** Idempotent stop. Rejects with RUNTIME_STOP_NOT_CONFIRMED if the stop cannot be confirmed. */
   stop(ref: RuntimeRef): Promise<void>;

@@ -26,6 +26,8 @@ class FakeSdkSandbox {
   readonly createdAt = new Date('2026-12-19T00:00:00.000Z');
   extending: number[] = [];
   stopCalls = 0;
+  sessionUnavailable = false;
+  previousSessions: Array<{ id: string; stopReason?: string }> = [];
   deleteCalls: Array<{ deleteOrphanSnapshots?: boolean }> = [];
   commands: Array<Record<string, unknown>> = [];
   persistent = false;
@@ -42,6 +44,7 @@ class FakeSdkSandbox {
   }
 
   currentSession() {
+    if (this.sessionUnavailable) throw new Error('No current VM');
     const name = this.name;
     const sessionId = this.sessionId;
     return {
@@ -56,6 +59,10 @@ class FakeSdkSandbox {
         this.extending.push(ms);
       },
     };
+  }
+
+  async *listSessions() {
+    yield* this.previousSessions;
   }
 
   async stop() {
@@ -190,6 +197,29 @@ function makeBackend(options: { opencodeGoApiKey?: string } = {}) {
 }
 
 describe('VercelSandboxBackend mapping', () => {
+  it('reads the exact saved session stop reason when there is no current VM', async () => {
+    const { backend, sandboxes } = makeBackend();
+    const sandbox = new FakeSdkSandbox('observed', 'hnd1');
+    sandbox.status = 'stopped';
+    sandbox.sessionUnavailable = true;
+    sandbox.previousSessions = [
+      { id: 'other', stopReason: 'exited' },
+      { id: 'saved', stopReason: 'timeout' },
+    ];
+    sandboxes.set(sandbox.name, sandbox);
+
+    expect(await backend.get(sandbox.name, 'saved')).toMatchObject({
+      sessionId: 'saved',
+      stopReason: 'timeout',
+      status: 'stopped',
+    });
+    expect(await backend.get(sandbox.name, 'missing')).toMatchObject({
+      sessionId: null,
+      stopReason: null,
+    });
+    expect(sandbox.commands).toHaveLength(0);
+  });
+
   it('creates a non-persistent Sandbox from the custom image with /vol mount and tags', async () => {
     const f = makeBackend();
     const handle = await f.backend.create({
