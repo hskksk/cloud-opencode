@@ -6,6 +6,7 @@ import {
   ProblemSchema,
   PromptAcceptedRequestSchema,
   PromptAcceptedResponseSchema,
+  RuntimeStartingDataSchema,
   RuntimeStartingStepSchema,
   SessionSchema,
   SessionResponseSchema,
@@ -514,6 +515,25 @@ describeIntegration('T09 Turn execution / Event Ingest / SSE Relay', () => {
             status: 'completed',
             opencodeEndCursor: { seq: generation },
           });
+          const journal = await harness.adminSql`
+            select type, payload from control.turn_events
+            where turn_id = ${turn.id} and type = 'runtime.starting'
+            order by seq
+          `;
+          expect(journal.map((row) => RuntimeStartingDataSchema.parse(row.payload))).toEqual([
+            { step: 'volume_attach', generation },
+            { step: 'sandbox_boot', generation },
+            { step: 'agent_start', generation },
+            { step: 'opencode_start', generation },
+          ]);
+          const eventsResponse = await app.request(
+            buildRequest('GET', `${url}/turns/${turn.id}/events`, { token }),
+          );
+          expect(eventsResponse.status).toBe(200);
+          const eventsReader = createSseReader(eventsResponse);
+          const streamed = await eventsReader.readAll();
+          expect(streamed.events.at(-1)?.event).toBe('turn.completed');
+          await eventsReader.cancel();
         }
         expect(new Set(sandboxSessions).size).toBe(2);
         expect(
