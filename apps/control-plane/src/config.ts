@@ -25,6 +25,7 @@ export interface ControlPlaneConfig {
   readonly defaultModel: string | null;
   readonly allowedModels: readonly string[];
   readonly githubAllowedRepositories: Readonly<Record<string, readonly string[]>>;
+  readonly githubToken?: string | null;
   readonly maxConcurrentRuntimesPerOwner: number;
   readonly journalTtlHours: number;
   readonly idempotencyTtlHours: number;
@@ -278,6 +279,7 @@ export function loadConfigFromEnv(
     defaultModel: optionalString(env, 'OPENCODE_DEFAULT_MODEL'),
     allowedModels: listFromEnv(env.OPENCODE_ALLOWED_MODELS),
     githubAllowedRepositories: parseGithubAllowedRepositories(env.GITHUB_ALLOWED_REPOSITORIES),
+    githubToken: optionalString(env, 'GITHUB_TOKEN'),
     maxConcurrentRuntimesPerOwner: intFromEnv(env, 'MAX_CONCURRENT_RUNTIMES_PER_OWNER', 1, {
       min: 0,
     }),

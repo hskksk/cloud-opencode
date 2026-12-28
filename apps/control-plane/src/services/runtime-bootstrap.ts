@@ -71,6 +71,19 @@ export function buildBootstrapConfig(
   };
 }
 
+export function buildGithubAllowedRepositories(
+  session: ManagedSessionRow,
+  config: ControlPlaneConfig,
+): string[] {
+  const ownerId = typeof session.ownerId === 'string' ? session.ownerId : null;
+  return [
+    ...new Set([
+      ...(config.githubAllowedRepositories['*'] ?? []),
+      ...(ownerId === null ? [] : (config.githubAllowedRepositories[ownerId] ?? [])),
+    ]),
+  ];
+}
+
 export function buildGitSource(session: ManagedSessionRow): GitSource | null {
   if (session.repositoryUrl === null) return null;
   return {
@@ -92,14 +105,16 @@ export function buildEnsureRuntimeInput(input: {
     ...new Set([
       new URL(config.controlPlaneUrl).hostname.toLowerCase(),
       'opencode.ai',
-      ...(source ? ['github.com'] : []),
+      'github.com',
     ]),
   ];
+  const githubAllowedRepositories = buildGithubAllowedRepositories(session, config);
   return {
     ref: buildRuntimeRef(session.id, runtime, volume, config),
     volume: buildVolumeRef(session.id, volume),
     timeoutMs: config.sandboxTimeoutMs,
     allowedDomains,
+    ...(githubAllowedRepositories.length === 0 ? {} : { githubAllowedRepositories }),
     ...(config.sandboxImage ? { image: config.sandboxImage } : {}),
     bootstrap: buildBootstrapConfig(session, session.id, runtime.generation, config),
     ...(source ? { source } : {}),

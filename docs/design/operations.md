@@ -19,8 +19,8 @@
 | `OPENCODE_GO_API_KEY` | Vercel secret | egress brokering 元。OpenCode の `OPENCODE_API_KEY` としても使う。Sandbox へは渡さず placeholder のみ渡す |
 | `OPENCODE_DEFAULT_MODEL` | Vercel | `opencode-go/<model-id>` |
 | `OPENCODE_ALLOWED_MODELS` | Vercel | model 許可リスト |
-| `GITHUB_TOKEN` | Vercel secret | private clone 用 read-only token。Sandbox へ渡さない |
-| `GITHUB_ALLOWED_REPOSITORIES` | Vercel | clone を許可する owner 別の `owner/repository` リスト |
+| `GITHUB_TOKEN` | Vercel secret | egress brokering 元。private clone 用 read-only token。Sandbox へは渡さない |
+| `GITHUB_ALLOWED_REPOSITORIES` | Vercel | clone / GitHub brokering を許可する owner 別の `owner/repository` リスト |
 | `JOURNAL_TTL_HOURS` | Vercel | 既定 24 |
 | `IDEMPOTENCY_TTL_HOURS` | Vercel | 既定 48 |
 | `IDLE_TIMEOUT_MS` | Vercel | 既定 10 分 |
