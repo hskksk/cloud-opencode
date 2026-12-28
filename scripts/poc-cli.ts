@@ -9,9 +9,9 @@ import { ProblemCodeSchema, type ProblemCode } from '../packages/contracts/src/e
 import {
   CreateSessionRequestSchema,
   RuntimeSchema,
-  RuntimeStateCheckSchema,
   SendMessageRequestSchema,
   SessionSchema,
+  SessionResponseSchema,
   TurnSchema,
   type CreateSessionRequest,
 } from '../packages/contracts/src/public-api.js';
@@ -51,11 +51,11 @@ const USAGE = `Usage: poc <command> [options]
 Commands:
   health                             Check GET /v1/health on CONTROL_PLANE_URL (no API key needed)
   preflight                          Check PoC environment variables, Control Plane health, DB schema
-  start [--session <ses_...>]        Create a PoC Session or start an existing one; wait for Runtime
+  start [--session <ses_...>]        Create or find a PoC Session and wait for provisioning
     [--title <title>] [--repository-url <url>] [--repository-ref <ref>]
     [--wait-ms <n>]                  Startup timeout in milliseconds (default 180000)
                                     Delete a newly created Session if startup fails
-  ensure-state --session <ses_...>  Compare Sandbox with its Runtime and record a confirmed stop
+  ensure-state --session <ses_...>  Read the Session phase and active Turn without changing state
     [--wait-ms <n>]                  Time to wait for an ongoing transition (default 15000 ms)
   send --session <ses_...> --text <message>
     [--model <provider/model>]      Model for this Turn
@@ -868,7 +868,7 @@ async function runStart(
     new Promise<void>((resolve) => setTimeout(resolve, Math.min(500, remainingMs())));
 
   try {
-    let session = SessionSchema.safeParse(
+    let session = SessionResponseSchema.safeParse(
       sessionId === undefined
         ? await request('/v1/sessions', createBody.data)
         : await request(`/v1/sessions/${sessionId}`),
@@ -883,10 +883,21 @@ async function runStart(
     // Let the Drive provision before enqueueing Runtime startup.
     while (session.data.phase === 'provisioning') {
       await pause();
-      session = SessionSchema.safeParse(await request(sessionPath));
+      session = SessionResponseSchema.safeParse(await request(sessionPath));
       if (!session.success || session.data.id !== sessionId) {
         throw new Error('Control Plane returned an invalid Session');
       }
+    }
+
+    if (!('runtime' in session.data)) {
+      const result = {
+        sessionId,
+        created,
+        phase: session.data.phase,
+        activeTurnId: session.data.activeTurnId,
+      };
+      emit(args, stdout, result, () => stdout(`Session ${sessionId}: ${result.phase}\n`));
+      return 0;
     }
 
     const runtimePath = `${sessionPath}/runtime`;
@@ -1025,29 +1036,18 @@ async function runEnsureState(
   const api = controlPlaneFetch(args, env);
   const waitMs = readOperationWaitMs(args, 15_000);
   const signal = AbortSignal.timeout(waitMs);
-  const path = `/v1/sessions/${sessionId}/runtime/ensure-state`;
+  const path = `/v1/sessions/${sessionId}`;
   try {
-    let result;
-    do {
-      const response = await api(path, { method: 'POST', signal });
-      const parsed = RuntimeStateCheckSchema.safeParse(
-        await readApiJson(response, 'Ensure Runtime state'),
-      );
-      if (!parsed.success) throw new Error('Control Plane returned an invalid Runtime state check');
-      result = parsed.data;
-      if (result.outcome !== 'pending') break;
-      await delay(1000, undefined, { signal }).catch((error: unknown) => {
-        if (!signal.aborted) throw error;
-      });
-    } while (!signal.aborted);
-    emit(args, stdout, { sessionId, ...result }, () => {
-      const sandbox = result.sandbox.sessionId === null ? '' : ` (${result.sandbox.sessionId})`;
-      const reason = result.reason === null ? '' : ` (${result.reason})`;
-      stdout(
-        `Session ${sessionId}: ${result.outcome}${reason}, Sandbox ${result.sandbox.state}${sandbox}, Runtime ${result.runtime.state}\n`,
-      );
-    });
-    return result.outcome === 'aligned' || result.outcome === 'reconciled' ? 0 : 1;
+    const response = await api(path, { method: 'GET', signal });
+    const parsed = SessionResponseSchema.safeParse(
+      await readApiJson(response, 'Read Session state'),
+    );
+    if (!parsed.success || parsed.data.id !== sessionId) {
+      throw new Error('Control Plane returned an invalid Session');
+    }
+    const result = { sessionId, phase: parsed.data.phase, activeTurnId: parsed.data.activeTurnId };
+    emit(args, stdout, result, () => stdout(`Session ${sessionId}: ${result.phase}\n`));
+    return result.phase === 'error' ? 1 : 0;
   } catch (error) {
     const reason = signal.aborted
       ? `Runtime state check timed out after ${waitMs} ms`

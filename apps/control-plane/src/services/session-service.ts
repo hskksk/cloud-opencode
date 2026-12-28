@@ -3,12 +3,12 @@ import {
   decodeListCursor,
   encodeListCursor,
   SESSION_ID_PATTERN,
-  SessionListSchema,
+  SessionListResponseSchema,
   SessionPhaseSchema,
   UpdateSessionRequestSchema,
   type CreateSessionRequest,
-  type Session,
-  type SessionList,
+  type SessionResponse as Session,
+  type SessionListResponse as SessionList,
   type SessionPhase,
   type UpdateSessionRequest,
 } from '@cloud-opencode/contracts';
@@ -96,12 +96,16 @@ export class SessionService {
       metadata: body.metadata ?? {},
       idempotency,
     });
-    const detail = await this.repository.detail(ownerId, result.session.id);
+    const detail = await this.repository.detail(
+      ownerId,
+      result.session.id,
+      this.config.sandboxMode,
+    );
     if (!detail) {
       throw new Error('Session disappeared after creation');
     }
     return {
-      session: toSessionDto(detail),
+      session: toSessionDto(detail, this.config.sandboxMode),
       outbox: result.outbox ?? null,
       operationId: result.operation.id,
       replayed: result.replayed,
@@ -141,10 +145,13 @@ export class SessionService {
       });
       if (rows.length === 0) break;
       for (const row of rows) {
-        const detail = await this.repository.detail(input.ownerId, row.id);
+        const detail = await this.repository.detail(input.ownerId, row.id, this.config.sandboxMode);
         if (!detail) continue;
         if (phase !== null && detail.phase !== phase) continue;
-        collected.push({ session: toSessionDto(detail), createdAt: detail.session.createdAt });
+        collected.push({
+          session: toSessionDto(detail, this.config.sandboxMode),
+          createdAt: detail.session.createdAt,
+        });
         if (collected.length > limit) {
           hasMore = true;
           break;
@@ -177,19 +184,19 @@ export class SessionService {
         );
       }
     }
-    return SessionListSchema.parse({ items, nextCursor });
+    return SessionListResponseSchema.parse({ items, nextCursor });
   }
 
   async get(ownerId: string, sessionId: string): Promise<Session> {
     const detail = await this.getDetail(ownerId, sessionId);
-    return toSessionDto(detail);
+    return toSessionDto(detail, this.config.sandboxMode);
   }
 
   async getDetail(ownerId: string, sessionId: string): Promise<SessionDetail> {
     if (!SESSION_ID_PATTERN.test(sessionId)) {
       throw new ApiProblemError('SESSION_NOT_FOUND');
     }
-    const detail = await this.repository.detail(ownerId, sessionId);
+    const detail = await this.repository.detail(ownerId, sessionId, this.config.sandboxMode);
     if (!detail) {
       throw new ApiProblemError('SESSION_NOT_FOUND');
     }
@@ -205,11 +212,15 @@ export class SessionService {
       ...(patch.title !== undefined ? { title: patch.title } : {}),
       ...(patch.metadata !== undefined ? { metadata: patch.metadata } : {}),
     });
-    const detail = await this.repository.detail(input.ownerId, input.sessionId);
+    const detail = await this.repository.detail(
+      input.ownerId,
+      input.sessionId,
+      this.config.sandboxMode,
+    );
     if (!detail) {
       throw new ApiProblemError('SESSION_NOT_FOUND');
     }
-    return toSessionDto(detail);
+    return toSessionDto(detail, this.config.sandboxMode);
   }
 }
 

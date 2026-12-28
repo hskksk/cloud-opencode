@@ -8,6 +8,8 @@ import {
   PromptAcceptedResponseSchema,
   RuntimeStartingStepSchema,
   SessionSchema,
+  SessionResponseSchema,
+  ScopedSessionSchema,
   TurnListSchema,
   TurnSchema,
   type EventBatchRequest,
@@ -18,6 +20,7 @@ import {
 } from '@cloud-opencode/contracts';
 import {
   JournalWriter,
+  getTurnById,
   SessionRepository,
   TurnRepository,
   reserveTurnRuntime,
@@ -40,6 +43,9 @@ import { createHarness, hasDatabase, makeTestConfig, type TestHarness } from './
 import type { ConversationHistoryReader } from '../src/services/history-service.js';
 import { DefaultHistoryService } from '../src/services/history-service.js';
 import { SessionService } from '../src/services/session-service.js';
+import { TurnFinishHandler } from '../src/t10/handlers/turn-finish.js';
+import { TurnDispatchHandler } from '../src/t09/turn-dispatch.js';
+import { OperationWorker, WorkerRetryError } from '../src/workers/operation-worker.js';
 import { assertOwnerRuntimeQuotaInTransaction } from '../src/services/quota.js';
 
 const describeIntegration = hasDatabase ? describe : describe.skip;
@@ -196,7 +202,7 @@ async function withT09<T>(
       },
     });
     expect(created.status).toBe(201);
-    const session = SessionSchema.parse(created.body);
+    const session = SessionResponseSchema.parse(created.body);
     await drainQueue();
     return session.id;
   };
@@ -349,6 +355,357 @@ async function getEvents(
 }
 
 describeIntegration('T09 Turn execution / Event Ingest / SSE Relay', () => {
+  it('completes two scoped Turns on distinct Sandboxes and the same Drive', async () => {
+    await withT09(
+      {
+        configOverrides: {
+          sandboxMode: 'scoped',
+          sandboxTimeoutMs: 30_000,
+          turnTimeoutMs: 25_000,
+          workerRetryDelayMs: 0,
+        },
+      },
+      {},
+      async ({ app, harness, createReadySession, realtime }) => {
+        const token = harness.tokens.own_a;
+        const sessionId = await createReadySession({ title: 'Turn-scoped rehearsal' });
+        const url = `/v1/sessions/${sessionId}`;
+        const sandboxSessions: string[] = [];
+        for (const generation of [1, 2]) {
+          const sent = await api(app, 'POST', `${url}/messages`, {
+            token,
+            body: { text: `Turn ${generation}` },
+          });
+          expect(sent.status).toBe(202);
+          const turn = TurnSchema.parse(sent.body);
+          const [registered] = await harness.adminSql`select id from control.operations
+          where turn_id = ${turn.id} and type = 'turn.dispatch'`;
+          if (typeof registered?.id !== 'string') throw new Error('Missing dispatch operation');
+          const fetchAgent: typeof fetch = async (address, init) => {
+            const path = String(address);
+            if (path.endsWith('/status'))
+              return Response.json({
+                ready: true,
+                opencodeReady: true,
+                turnId: turn.id,
+                runtimeGeneration: generation,
+                recoveryRequired: false,
+                opencode: { version: harness.config.opencodeVersion },
+              });
+            if (path.endsWith('/prepare')) return Response.json({ ok: true });
+            if (path.endsWith('/finalize'))
+              return Response.json({
+                ok: true,
+                turnId: turn.id,
+                runtimeGeneration: generation,
+                processExited: true,
+                forced: false,
+                dbChecked: true,
+                spoolSynced: true,
+                lastAgentSeq: 0,
+              });
+            if (!path.endsWith('/internal/turns') || typeof init?.body !== 'string') {
+              throw new Error('Unexpected agent route');
+            }
+            const command = JSON.parse(init.body) as {
+              opencodeSessionId: string;
+              opencodeUserMessageId: string;
+              startCursor: { seq: number } | null;
+            };
+            expect(command.startCursor?.seq ?? null).toBe(generation === 1 ? null : 1);
+            const [runtime] =
+              await harness.adminSql`select id, sandbox_session_id from control.runtimes
+            where session_id = ${sessionId} and generation = ${generation}`;
+            if (
+              !runtime ||
+              typeof runtime.id !== 'string' ||
+              typeof runtime.sandbox_session_id !== 'string'
+            ) {
+              throw new Error('Missing observed Sandbox');
+            }
+            sandboxSessions.push(runtime.sandbox_session_id);
+            const runtimeToken = deriveRuntimeToken(
+              harness.config.runtimeTokenSecret,
+              sessionId,
+              generation,
+            );
+            const base = `/internal/v1/runtimes/${runtime.id}`;
+            const accepted = await api(app, 'POST', `${base}/turns/${turn.id}/prompt-accepted`, {
+              token: runtimeToken,
+              body: {
+                sessionId,
+                runtimeGeneration: generation,
+                opencodeSessionId: command.opencodeSessionId,
+                opencodeUserMessageId: command.opencodeUserMessageId,
+              },
+            });
+            expect(accepted.status).toBe(200);
+            const batch = await api(app, 'POST', `${base}/events:batch`, {
+              token: runtimeToken,
+              body: {
+                sessionId,
+                runtimeGeneration: generation,
+                turnId: turn.id,
+                firstAgentSeq: 0,
+                lastAgentSeq: 0,
+                events: [
+                  {
+                    agentSeq: 0,
+                    eventId: `evt_scopedrehearsal${generation}`,
+                    rawEvent: {
+                      id: `oc_rehearsal${generation}`,
+                      type: 'session.execution.succeeded',
+                      created: Date.now(),
+                      data: {},
+                    },
+                  },
+                ],
+                terminalCursor: {
+                  opencodeEndCursor: { aggregateID: command.opencodeSessionId, seq: generation },
+                },
+              },
+            });
+            expect(batch.status).toBe(200);
+            return Response.json({ ok: true, turnId: turn.id });
+          };
+          const providerOptions = {
+            config: harness.config,
+            runtimes: harness.providers.runtimes,
+            volumes: harness.providers.volumes,
+            fetch: fetchAgent,
+          };
+          const worker = new OperationWorker({
+            db: harness.db,
+            workerId: 'scoped-rehearsal',
+            retryDelayMs: 0,
+            handlers: [
+              new TurnDispatchHandler({ ...providerOptions, db: harness.db }),
+              new TurnFinishHandler({ ...providerOptions, realtime }),
+            ],
+          });
+          async function execute(operationId: string) {
+            for (let delivery = 0; delivery < 12; delivery += 1) {
+              try {
+                const result = await worker.handleMessage({ operationId });
+                expect(result.outcome).toBe('succeeded');
+                return;
+              } catch (error) {
+                if (!(error instanceof WorkerRetryError)) throw error;
+              }
+            }
+            throw new Error('Operation did not settle in rehearsal');
+          }
+          await execute(registered.id);
+          expect(await getTurnById(harness.db, 'own_a', turn.id)).toMatchObject({
+            status: 'running',
+            resultStatus: 'completed',
+          });
+          const tooSoon = await api(app, 'POST', `${url}/messages`, {
+            token,
+            body: { text: 'Too soon' },
+          });
+          expect(ProblemSchema.parse(tooSoon.body).code).toBe('RUNTIME_STOPPING');
+          const [finish] = await harness.adminSql`select id from control.operations
+          where turn_id = ${turn.id} and type = 'turn.finish'`;
+          if (typeof finish?.id !== 'string') throw new Error('Missing finish operation');
+          await execute(finish.id);
+          const complete = await getTurnById(harness.db, 'own_a', turn.id);
+          expect(complete).toMatchObject({
+            status: 'completed',
+            opencodeEndCursor: { seq: generation },
+          });
+        }
+        expect(new Set(sandboxSessions).size).toBe(2);
+        expect(
+          harness.providers.state.calls.filter(
+            (call) => call.provider === 'volume' && call.method === 'create',
+          ),
+        ).toHaveLength(1);
+        expect(
+          ScopedSessionSchema.parse((await api(app, 'GET', url, { token })).body),
+        ).toMatchObject({
+          phase: 'stopped',
+          activeTurnId: null,
+        });
+      },
+    );
+  });
+
+  it('accepts a scoped message only after Drive provisioning and omits legacy runtime state', async () => {
+    await withT09(
+      {
+        configOverrides: { sandboxMode: 'scoped', sandboxTimeoutMs: 30_000, turnTimeoutMs: 25_000 },
+      },
+      {},
+      async ({ app, harness, drainQueue }) => {
+        const token = harness.tokens.own_a;
+        const created = await api(app, 'POST', '/v1/sessions', {
+          token,
+          body: { title: 'Scoped API' },
+        });
+        expect(created.status).toBe(201);
+        const session = ScopedSessionSchema.parse(created.body);
+        expect(session.phase).toBe('provisioning');
+        const url = `/v1/sessions/${session.id}`;
+        const early = await api(app, 'POST', `${url}/messages`, { token, body: { text: 'one' } });
+        expect(early.status).toBe(409);
+        await drainQueue();
+        const gone = await api(app, 'POST', `${url}/runtime/start`, { token, body: {} });
+        expect(gone.status).toBe(410);
+        expect(ProblemSchema.parse(gone.body).code).toBe('RUNTIME_API_GONE');
+        const first = await api(app, 'POST', `${url}/messages`, {
+          token,
+          body: { text: 'one' },
+          headers: { 'idempotency-key': 'scoped-1' },
+        });
+        expect(first.status).toBe(202);
+        const second = await api(app, 'POST', `${url}/messages`, { token, body: { text: 'two' } });
+        expect(second.status).toBe(409);
+        const current = await api(app, 'GET', url, { token });
+        expect(ScopedSessionSchema.parse(current.body)).toMatchObject({ phase: 'starting' });
+        const [turn] =
+          await harness.adminSql`select execution_mode, runtime_id from control.turns where session_id = ${session.id}`;
+        expect(turn).toEqual({ execution_mode: 'scoped', runtime_id: null });
+      },
+    );
+  });
+
+  it('observes ambiguous scoped creation and bootstrap without sending a second prompt', async () => {
+    const harness = await createHarness({
+      configOverrides: {
+        sandboxMode: 'scoped',
+        sandboxTimeoutMs: 30_000,
+        turnTimeoutMs: 25_000,
+        workerRetryDelayMs: 0,
+      },
+    });
+    try {
+      const ownerId = 'own_a';
+      const created = await new SessionRepository(harness.db).create({ ownerId });
+      await harness.adminSql`update control.volumes set state = 'ready', provider_ref = 'scoped-drive'
+        where id = ${created.volume.id}`;
+      const volumeProvider = harness.providers.volumes;
+      await volumeProvider.create({
+        sessionId: created.session.id as never,
+        name: 'scoped-drive',
+        region: 'hnd1',
+      });
+      const accepted = await new TurnRepository(harness.db).accept({
+        ownerId,
+        sessionId: created.session.id,
+        text: 'scoped dispatch',
+        scoped: { deadlineAt: (now) => new Date(now.getTime() + 25_000) },
+      });
+      let prompts = 0;
+      const fakeFetch: typeof fetch = async (url) => {
+        if (String(url).endsWith('/interrupt'))
+          return Response.json({
+            ok: true,
+            turnId: accepted.turn.id,
+            runtimeGeneration: 1,
+            promptSent: false,
+          });
+        if (String(url).endsWith('/prepare')) return Response.json({ ok: true });
+        if (String(url).endsWith('/finalize'))
+          return Response.json({
+            ok: true,
+            turnId: accepted.turn.id,
+            runtimeGeneration: 1,
+            processExited: true,
+            forced: false,
+            dbChecked: true,
+            spoolSynced: true,
+            lastAgentSeq: -1,
+          });
+        if (String(url).endsWith('/status'))
+          return Response.json({
+            turnId: accepted.turn.id,
+            runtimeGeneration: 1,
+            ready: true,
+            recoveryRequired: false,
+            opencode: { version: harness.config.opencodeVersion },
+          });
+        prompts += 1;
+        throw new Error('Prompt response lost');
+      };
+      harness.providers.state.failNextCreateResponse = true;
+      harness.providers.state.failNextBootstrapResponse = true;
+      const worker = new OperationWorker({
+        db: harness.db,
+        workerId: 'scoped-test',
+        retryDelayMs: 0,
+        handlers: [
+          new TurnDispatchHandler({
+            db: harness.db,
+            config: harness.config,
+            runtimes: harness.providers.runtimes,
+            volumes: volumeProvider,
+            fetch: fakeFetch,
+          }),
+        ],
+      });
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        await expect(
+          worker.handleMessage({ operationId: accepted.operation.id }),
+        ).rejects.toBeInstanceOf(WorkerRetryError);
+      }
+      expect(prompts).toBe(1);
+      expect(
+        harness.providers.state.calls.filter(
+          (call) => call.provider === 'runtime' && call.method === 'create',
+        ),
+      ).toHaveLength(1);
+      expect(
+        harness.providers.state.calls.filter(
+          (call) => call.provider === 'runtime' && call.method === 'bootstrap',
+        ),
+      ).toHaveLength(1);
+      const abort = await new TurnRepository(harness.db).abort({
+        ownerId,
+        sessionId: created.session.id,
+        requestedTurnId: accepted.turn.id,
+      });
+      expect(abort.status).toBe('aborting');
+      const operationId = abort.operations[0]?.operation.id;
+      if (!operationId) throw new Error('Missing finish operation');
+      const finish = new OperationWorker({
+        db: harness.db,
+        workerId: 'scoped-finish-test',
+        retryDelayMs: 0,
+        handlers: [
+          new TurnFinishHandler({
+            config: harness.config,
+            runtimes: harness.providers.runtimes,
+            volumes: volumeProvider,
+            realtime: new FakeRealtimeService(),
+            fetch: fakeFetch,
+          }),
+        ],
+      });
+      harness.providers.state.stopBehavior = 'remain_stopping';
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        await expect(finish.handleMessage({ operationId })).rejects.toBeInstanceOf(
+          WorkerRetryError,
+        );
+      }
+      expect(await getTurnById(harness.db, ownerId, accepted.turn.id)).toMatchObject({
+        status: 'aborting',
+      });
+      expect(harness.providers.state.getDrive('scoped-drive')?.currentSessionId).not.toBeNull();
+      harness.providers.state.stopBehavior = 'stop';
+      await expect(finish.handleMessage({ operationId })).rejects.toBeInstanceOf(WorkerRetryError);
+      await expect(finish.handleMessage({ operationId })).resolves.toMatchObject({
+        outcome: 'succeeded',
+      });
+      expect(await getTurnById(harness.db, ownerId, accepted.turn.id)).toMatchObject({
+        status: 'aborted',
+      });
+      expect(harness.providers.state.getDrive('scoped-drive')?.currentSessionId).toBeNull();
+    } finally {
+      await harness.close();
+    }
+  });
+
   it('enforces a single reservation when two scoped Sessions compete for owner quota', async () => {
     const harness = await createHarness();
     try {

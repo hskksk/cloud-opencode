@@ -506,6 +506,10 @@ class FakeSandboxHandle implements BackendSandboxHandle {
               throw this.state.agentStartFailure;
             }
             this.record.agentRunning = true;
+            if (options.bootstrap.scopedTurn) {
+              this.record.opencodeReady =
+                this.state.readiness.agentReady && this.state.readiness.opencodeReady;
+            }
             this.record.agentStarts.push({
               generation: options.ref.generation,
               runtimeId: options.ref.runtimeId,
@@ -567,6 +571,16 @@ export class FakeSandboxBackend implements RuntimeBackend {
   constructor(state: FakeProviderState) {
     this.state = state;
     this.clock = state.clock;
+  }
+
+  async listManagedSandboxNames(input: { cursor: string | null; limit: number }) {
+    const available = [...this.state.sandboxes.values()]
+      .filter((sandbox) => sandbox.tags.managedBy === 'cloud-opencode')
+      .map((sandbox) => sandbox.name)
+      .sort()
+      .filter((name) => input.cursor === null || name > input.cursor);
+    const names = available.slice(0, input.limit);
+    return { names, nextCursor: available.length > input.limit ? (names.at(-1) ?? null) : null };
   }
 
   async get(name: string): Promise<BackendSandboxHandle | null> {

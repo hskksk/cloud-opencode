@@ -1,4 +1,10 @@
-import type { GitSource, RuntimeGeneration, RuntimeId, SessionId } from '@cloud-opencode/contracts';
+import type {
+  GitSource,
+  RuntimeGeneration,
+  RuntimeId,
+  ScopedTurnBootstrap,
+  SessionId,
+} from '@cloud-opencode/contracts';
 
 export const RUNTIME_DRIVE_MOUNT_PATH = '/vol';
 
@@ -55,6 +61,7 @@ export interface RuntimeRef {
 export interface RuntimeBootstrapConfig {
   opencodeVersion: string;
   runtimeToken: string;
+  scopedTurn?: ScopedTurnBootstrap;
   controlPlaneUrl: string;
   /** Default model in the public `provider/model` form, when configured. */
   model?: string;
@@ -142,6 +149,10 @@ export interface RuntimeStatus {
 export type RuntimeObservationRef = Pick<RuntimeRef, 'sandboxName' | 'agentPort' | 'ownership'>;
 
 export interface RuntimeProvider {
+  listManagedSandboxNames(input: { cursor: string | null; limit: number }): Promise<{
+    names: readonly string[];
+    nextCursor: string | null;
+  }>;
   ensureRunning(input: EnsureRuntimeInput): Promise<RuntimeHandle>;
   createOnce(input: CreateSandboxInput): Promise<RuntimeStatus>;
   bootstrapExisting(input: BootstrapExistingInput): Promise<RuntimeHandle>;

@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import {
+  ScopedFinalizeResponseSchema,
+  type ScopedFinalizeResponse,
+} from '@cloud-opencode/contracts';
 import type { RuntimeRow } from '@cloud-opencode/db';
 import { deriveRuntimeToken, type ControlPlaneConfig } from '../config.js';
 
@@ -23,12 +27,16 @@ const InterruptResponseSchema = z
     interrupted: z.boolean().optional(),
     alreadyTerminal: z.boolean().optional(),
     confirmedAborted: z.boolean().optional(),
+    runtimeGeneration: z.number().int().positive().optional(),
+    promptSent: z.literal(false).optional(),
     syntheticTerminal: z.boolean().optional(),
     unconfirmed: z.boolean().optional(),
   })
   .passthrough();
 
 export type InterruptResponse = z.infer<typeof InterruptResponseSchema>;
+
+type RuntimeAgentTarget = Pick<RuntimeRow, 'id' | 'sessionId' | 'generation' | 'agentEndpoint'>;
 
 export interface RuntimeAgentClientOptions {
   readonly config: ControlPlaneConfig;
@@ -61,14 +69,14 @@ export class RuntimeAgentHttpClient {
     this.timeoutMs = options.timeoutMs ?? options.config.agentCallbackTimeoutMs ?? 15_000;
   }
 
-  private endpoint(runtime: RuntimeRow, path: string): string {
+  private endpoint(runtime: RuntimeAgentTarget, path: string): string {
     if (!runtime.agentEndpoint) {
       throw new AgentHttpError('AGENT_ENDPOINT_UNAVAILABLE', null, false);
     }
     return `${runtime.agentEndpoint.replace(/\/+$/, '')}${path}`;
   }
 
-  private tokenFor(runtime: RuntimeRow): string {
+  private tokenFor(runtime: RuntimeAgentTarget): string {
     return deriveRuntimeToken(
       this.config.runtimeTokenSecret,
       runtime.sessionId,
@@ -76,7 +84,7 @@ export class RuntimeAgentHttpClient {
     );
   }
 
-  private claimsBody(runtime: RuntimeRow, operationId?: string | null): RuntimeAgentClaims {
+  private claimsBody(runtime: RuntimeAgentTarget, operationId?: string | null): RuntimeAgentClaims {
     return {
       sessionId: runtime.sessionId,
       runtimeGeneration: runtime.generation,
@@ -85,7 +93,7 @@ export class RuntimeAgentHttpClient {
   }
 
   private async request(
-    runtime: RuntimeRow,
+    runtime: RuntimeAgentTarget,
     method: 'GET' | 'POST',
     path: string,
     body?: Record<string, unknown>,
@@ -138,7 +146,7 @@ export class RuntimeAgentHttpClient {
   }
 
   async interrupt(
-    runtime: RuntimeRow,
+    runtime: RuntimeAgentTarget,
     turnId: string,
     operationId?: string | null,
   ): Promise<InterruptResponse> {
@@ -166,7 +174,7 @@ export class RuntimeAgentHttpClient {
   }
 
   async prepareShutdown(
-    runtime: RuntimeRow,
+    runtime: RuntimeAgentTarget,
     operationId?: string | null,
   ): Promise<Record<string, unknown>> {
     const path = '/internal/shutdown/prepare';
@@ -183,7 +191,7 @@ export class RuntimeAgentHttpClient {
   }
 
   async finalizeShutdown(
-    runtime: RuntimeRow,
+    runtime: RuntimeAgentTarget,
     operationId?: string | null,
   ): Promise<Record<string, unknown>> {
     const path = '/internal/shutdown/finalize';
@@ -199,7 +207,26 @@ export class RuntimeAgentHttpClient {
     return this.parseObject(text, response.status);
   }
 
-  async status(runtime: RuntimeRow): Promise<Record<string, unknown>> {
+  async finalizeScopedShutdown(
+    runtime: RuntimeAgentTarget,
+    expectedTurnId: string,
+    lastAgentSeq: number,
+    operationId?: string | null,
+  ): Promise<ScopedFinalizeResponse> {
+    const body = await this.finalizeShutdown(runtime, operationId);
+    const proof = ScopedFinalizeResponseSchema.safeParse(body);
+    if (
+      !proof.success ||
+      proof.data.turnId !== expectedTurnId ||
+      proof.data.runtimeGeneration !== runtime.generation ||
+      proof.data.lastAgentSeq !== lastAgentSeq
+    ) {
+      throw new AgentHttpError('INVALID_FINALIZE_PROOF', 502, false);
+    }
+    return proof.data;
+  }
+
+  async status(runtime: RuntimeAgentTarget): Promise<Record<string, unknown>> {
     const { response, text } = await this.request(runtime, 'GET', '/internal/status');
     if (!response.ok) {
       throw this.errorFromResponse(response, text);
@@ -207,7 +234,11 @@ export class RuntimeAgentHttpClient {
     return this.parseObject(text, response.status);
   }
 
-  async drainSpool(runtime: RuntimeRow, turnId: string, afterAgentSeq: number): Promise<unknown[]> {
+  async drainSpool(
+    runtime: RuntimeAgentTarget,
+    turnId: string,
+    afterAgentSeq: number,
+  ): Promise<unknown[]> {
     const path = `/internal/turns/${encodeURIComponent(turnId)}/events?afterAgentSeq=${afterAgentSeq}`;
     const { response, text } = await this.request(runtime, 'GET', path);
     if (!response.ok) {

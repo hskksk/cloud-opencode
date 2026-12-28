@@ -1,5 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import {
   RUNTIME_ID_PATTERN,
   checkTerminalEventPlacement,
@@ -13,12 +13,19 @@ import {
   type PromptAcceptedRequest,
   type PromptAcceptedResponse,
   type RuntimeReadyRequest,
+  type ScopedRecoveryRequest,
+  type ScopedRecoveryResponse,
+  type TurnTimeoutRequest,
 } from '@cloud-opencode/contracts';
 import {
   DbError,
   JournalWriter,
+  acquireJournalLocks,
   beginReconciliationInTransaction,
+  completeScopedRecovery,
   enqueueOperationInTransaction,
+  getTurnById,
+  requestFinish,
   lockRuntimeForUpdate,
   lockSessionForUpdate,
   lookupRuntimeForAuth,
@@ -77,6 +84,8 @@ function mapDbError(error: unknown): never {
         throw new InternalApiError('STALE_RUNTIME_GENERATION', { detail: error.message });
       case 'TURN_NOT_FOUND':
         throw new InternalApiError('TURN_NOT_FOUND', { detail: error.message });
+      case 'SESSION_RECOVERY_REQUIRED':
+        throw new InternalApiError('SESSION_RECOVERY_REQUIRED', { detail: error.message });
       case 'SESSION_NOT_FOUND':
         throw new InternalApiError('SESSION_NOT_FOUND', { detail: error.message });
       default:
@@ -210,6 +219,14 @@ export class InternalIngestServiceImpl implements InternalIngestService {
       const outcome = await withAppOwnerScope(this.db, authenticated.ownerId, async (tx) => {
         const locked = await this.lockCurrentRuntime(tx, authenticated.ownerId, authenticated);
         const { session, runtime } = locked;
+        if (session.activeTurnId) {
+          const [active] = await tx
+            .select({ mode: turns.executionMode })
+            .from(turns)
+            .where(eq(turns.id, session.activeTurnId));
+          if (active?.mode === 'scoped')
+            return { updatedRuntime: runtime, wakeSeq: null, appendedTurnId: null };
+        }
         let nextState = runtime.state;
         if (runtime.state === 'starting') {
           const transition = transitionRuntime(runtime.state, { type: 'ready' });
@@ -357,7 +374,17 @@ export class InternalIngestServiceImpl implements InternalIngestService {
           { journalTtlHours: this.config.journalTtlHours },
         );
         let outbox: OutboxEventRow | null = null;
-        if (result.action === 'interrupt') {
+        if (result.turn.executionMode === 'scoped' && result.action === 'interrupt') {
+          const finish = await requestFinish(tx, {
+            ownerId: authenticated.ownerId,
+            sessionId: body.sessionId,
+            turnId,
+            runtimeId: authenticated.id,
+            runtimeGeneration: body.runtimeGeneration,
+            cause: 'abort',
+          });
+          outbox = finish?.finish.outbox ?? null;
+        } else if (result.action === 'interrupt') {
           const existing = await tx
             .select({ id: operations.id })
             .from(operations)
@@ -381,7 +408,7 @@ export class InternalIngestServiceImpl implements InternalIngestService {
             });
             outbox = enqueued.outbox;
           }
-        } else if (result.action === 'drain_only') {
+        } else if (result.action === 'drain_only' && result.turn.executionMode === 'legacy') {
           await beginReconciliationInTransaction(tx, {
             ownerId: authenticated.ownerId,
             turnId,
@@ -404,6 +431,70 @@ export class InternalIngestServiceImpl implements InternalIngestService {
         await this.wake(turnId, outcome.eventSeq);
       }
       return { action: outcome.action };
+    } catch (error) {
+      mapDbError(error);
+    }
+  }
+
+  async timeout(
+    runtimeId: string,
+    turnId: string,
+    body: TurnTimeoutRequest,
+    token: string,
+  ): Promise<void> {
+    const runtime = await this.authenticate(runtimeId, token);
+    this.assertGeneration(runtime, body.sessionId, body.runtimeGeneration);
+    try {
+      const result = await withAppOwnerScope(this.db, runtime.ownerId, async (tx) => {
+        const target = {
+          ownerId: runtime.ownerId,
+          sessionId: runtime.sessionId,
+          turnId,
+          runtimeId,
+        };
+        const { turn } = await acquireJournalLocks(tx, target);
+        if (
+          turn.executionMode !== 'scoped' ||
+          turn.runtimeId !== runtimeId ||
+          turn.runtimeGeneration !== body.runtimeGeneration
+        )
+          throw new DbError('RUNTIME_NOT_CURRENT');
+        if (turn.resultStatus !== null || turn.endedAt !== null) return null;
+        const [expired] = await tx
+          .select({ id: turns.id })
+          .from(turns)
+          .where(and(eq(turns.id, turnId), sql`deadline_at <= clock_timestamp()`));
+        if (!expired)
+          throw new InternalApiError('INVALID_REQUEST', {
+            status: 409,
+            detail: 'Turn deadline has not elapsed',
+          });
+        return requestFinish(tx, {
+          ...target,
+          runtimeGeneration: body.runtimeGeneration,
+          cause: 'timeout',
+          candidate: { status: 'failed', failureReason: 'turn_timeout' },
+        });
+      });
+      await this.publish(result?.finish.outbox);
+    } catch (error) {
+      mapDbError(error);
+    }
+  }
+
+  async recoveryComplete(
+    runtimeId: string,
+    body: ScopedRecoveryRequest,
+    token: string,
+  ): Promise<ScopedRecoveryResponse> {
+    const runtime = await this.authenticate(runtimeId, token);
+    this.assertGeneration(runtime, body.sessionId, body.runtimeGeneration);
+    try {
+      const result = await withAppOwnerScope(this.db, runtime.ownerId, (tx) =>
+        completeScopedRecovery(tx, runtime.ownerId, runtime.id, body),
+      );
+      await this.publish(result.finish?.finish.outbox);
+      return result.response;
     } catch (error) {
       mapDbError(error);
     }
@@ -451,6 +542,27 @@ export class InternalIngestServiceImpl implements InternalIngestService {
       const overflowSuspected = hasOverflowSignal(body);
       const missingTerminalCursor = hasExecutionTerminal(body) && body.terminalCursor === undefined;
       if (overflowSuspected || missingTerminalCursor) {
+        const turn = await getTurnById(this.db, authenticated.ownerId, body.turnId);
+        if (turn?.executionMode === 'scoped') {
+          const result = await withAppOwnerScope(this.db, authenticated.ownerId, (tx) =>
+            requestFinish(tx, {
+              ownerId: authenticated.ownerId,
+              sessionId: authenticated.sessionId,
+              turnId: body.turnId,
+              runtimeId: authenticated.id,
+              runtimeGeneration: body.runtimeGeneration,
+              cause: 'journal',
+              candidate: { status: 'failed', failureReason: 'journal_sync_failed' },
+            }),
+          );
+          await this.publish(result?.finish.outbox);
+          throw new InternalApiError('INVALID_REQUEST', {
+            status: 409,
+            detail: overflowSuspected
+              ? 'Agent event stream overflowed'
+              : 'Execution terminal cursor is missing',
+          });
+        }
         const reconciled = await this.coordinator.reconcileTurn({
           ownerId: authenticated.ownerId,
           sessionId: authenticated.sessionId,
@@ -487,6 +599,7 @@ export class InternalIngestServiceImpl implements InternalIngestService {
           : result.ackAgentSeq,
         lastSeq: Math.max(0, result.lastSeq),
       };
+      await this.publish(result.finish?.outbox);
       if (result.applied) {
         await this.wake(body.turnId, response.lastSeq);
       }

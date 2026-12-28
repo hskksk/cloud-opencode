@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import {
+  bigint,
   boolean,
   index,
   integer,
@@ -10,7 +11,7 @@ import {
   timestamp,
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
-import type { DurableCursor } from '@cloud-opencode/contracts';
+import type { DurableCursor, Message, ScopedRecoverySuccess } from '@cloud-opencode/contracts';
 
 /**
  * Private Control Plane schema. It is never exposed through the Supabase Data
@@ -87,6 +88,8 @@ export const managedSessions = controlSchema.table(
     dbDirty: boolean('db_dirty').notNull().default(false),
     recoverTurnId: text('recover_turn_id'),
     nextProbeAt: timestamptz('next_probe_at'),
+    historyGeneration: integer('history_generation'),
+    historyExpiresAt: timestamptz('history_expires_at'),
     version: integer('version').notNull().default(0),
     metadata: jsonb('metadata')
       .$type<Record<string, string>>()
@@ -200,7 +203,9 @@ export const turns = controlSchema.table(
     resultStatus: text('result_status'),
     resultReason: text('result_reason'),
     resultCursor: jsonb('result_cursor').$type<DurableCursor>(),
+    recoveryReceipt: jsonb('recovery_receipt').$type<ScopedRecoverySuccess>(),
     interruptRequestedAt: timestamptz('interrupt_requested_at'),
+    promptNotSentAt: timestamptz('prompt_not_sent_at'),
     flushConfirmedAt: timestamptz('flush_confirmed_at'),
     stopRequestedAt: timestamptz('stop_requested_at'),
     stopAckAt: timestamptz('stop_ack_at'),
@@ -372,6 +377,7 @@ export const outboxEvents = controlSchema.table(
       .notNull()
       .default(emptyJsonbObject()),
     publishedAt: timestamptz('published_at'),
+    deliveryGeneration: integer('delivery_generation').notNull().default(0),
     publishAttempts: integer('publish_attempts').notNull().default(0),
     lastError: text('last_error'),
     createdAt: createdAt(),
@@ -384,10 +390,42 @@ export const outboxEvents = controlSchema.table(
   ],
 );
 
+export const messageCache = controlSchema.table(
+  'message_cache',
+  {
+    sessionId: text('session_id').notNull(),
+    ownerId: text('owner_id').notNull(),
+    generation: integer('generation').notNull(),
+    messageId: text('message_id').notNull(),
+    createdMs: bigint('created_ms', { mode: 'number' }).notNull(),
+    body: jsonb('body').$type<Message>().notNull(),
+    expiresAt: timestamptz('expires_at').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.sessionId, table.generation, table.messageId] }),
+    index('message_cache_page_idx').on(
+      table.sessionId,
+      table.generation,
+      table.createdMs,
+      table.messageId,
+    ),
+    index('message_cache_expiry_idx').on(table.expiresAt),
+  ],
+);
+
+export const reaperScan = controlSchema.table('reaper_scan', {
+  id: integer('id').primaryKey(),
+  providerCursor: text('provider_cursor'),
+  updatedAt: updatedAt(),
+  lastSuccessAt: timestamptz('last_success_at'),
+});
+
 export const schema = {
   owners,
   apiKeys,
   managedSessions,
+  messageCache,
+  reaperScan,
   volumes,
   runtimes,
   turns,
@@ -402,6 +440,8 @@ export const schemaTables = [
   owners,
   apiKeys,
   managedSessions,
+  messageCache,
+  reaperScan,
   volumes,
   runtimes,
   turns,

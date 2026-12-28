@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { OpencodeEventEnvelope } from '@cloud-opencode/contracts';
-import { deriveEventId } from '@cloud-opencode/contracts';
+import { deriveEventId, ScopedRecoveryRequestSchema } from '@cloud-opencode/contracts';
 import {
   DbError,
   JournalWriter,
@@ -11,6 +11,8 @@ import {
   claimOperation,
   claimBootstrap,
   claimCreate,
+  completeScopedRecovery,
+  finalizeScopedTurn,
   reserveTurnRuntime,
   withAppOwnerScope,
   completeOperation,
@@ -189,6 +191,172 @@ describeIntegration(
       expect(await withAppOwnerScope(db, ownerId, (tx) => claimBootstrap(tx, runtimeTarget))).toBe(
         true,
       );
+    });
+
+    it('requires dirty recovery evidence and replays a committed recovery receipt', async () => {
+      const ownerId = 'own_a';
+      const created = await sessions.create({ ownerId });
+      const sessionId = created.session.id;
+      await adminSql`update control.volumes set state = 'ready' where id = ${created.volume.id}`;
+      const { turn, session } = await turns.accept({
+        ownerId,
+        sessionId,
+        text: 'test recovery',
+        scoped: { deadlineAt: (now) => new Date(now.getTime() + 60_000) },
+      });
+      const reserved = await withAppOwnerScope(db, ownerId, (tx) =>
+        reserveTurnRuntime(tx, { ownerId, sessionId, turnId: turn.id }, async () => {}),
+      );
+      if (!reserved || !session.opencodeSessionId) throw new Error('missing recovery fixture');
+      const cursor = { aggregateID: session.opencodeSessionId, seq: 47 };
+      await adminSql`update control.managed_sessions
+        set db_dirty = true, opencode_durable_cursor = ${adminSql.json(cursor)} where id = ${sessionId}`;
+      const request = {
+        sessionId,
+        turnId: turn.id,
+        runtimeGeneration: reserved.runtime.generation,
+        recoverTurnId: null,
+        expectedCursor: cursor,
+        observedCursor: { ...cursor, seq: 52 },
+        oldGeneration: null,
+        reconciledAgentSeq: null,
+        endCursor: null,
+      };
+      const recover = (body = request) =>
+        withAppOwnerScope(db, ownerId, (tx) =>
+          completeScopedRecovery(
+            tx,
+            ownerId,
+            reserved.runtime.id,
+            ScopedRecoveryRequestSchema.parse(body),
+          ),
+        );
+      await expectDbError(
+        recover({ ...request, observedCursor: { ...cursor, seq: 42 } }),
+        'SESSION_RECOVERY_REQUIRED',
+      );
+      const result = await recover();
+      expect(result.response).toEqual({ ok: true, action: 'continue', confirmedCursor: cursor });
+      expect(await recover()).toEqual(result);
+      await expectDbError(
+        recover({ ...request, observedCursor: cursor }),
+        'SESSION_RECOVERY_REQUIRED',
+      );
+      const updated = await getSessionById(db, ownerId, sessionId);
+      expect(updated).toMatchObject({
+        dbDirty: false,
+        recoverTurnId: null,
+        opencodeDurableCursor: cursor,
+      });
+    });
+
+    it('persists and replays execution ACK before verified scoped terminal commit', async () => {
+      const ownerId = 'own_a';
+      const created = await sessions.create({ ownerId, title: 'scoped journal' });
+      const sessionId = created.session.id;
+      await adminSql`update control.volumes set state = 'ready' where id = ${created.volume.id}`;
+      const accepted = await turns.accept({
+        ownerId,
+        sessionId,
+        text: 'test',
+        scoped: { deadlineAt: (now) => new Date(now.getTime() + 60_000) },
+      });
+      const turnId = accepted.turn.id;
+      const aggregateID = accepted.session.opencodeSessionId;
+      if (!aggregateID) throw new Error('missing OpenCode session');
+      const reserved = await withAppOwnerScope(db, ownerId, (tx) =>
+        reserveTurnRuntime(tx, { ownerId, sessionId, turnId }, async () => {}),
+      );
+      if (!reserved) throw new Error('missing Runtime reservation');
+      const runtimeId = reserved.runtime.id;
+      const runtimeGeneration = reserved.runtime.generation;
+      await adminSql`update control.turns set status = 'running', dispatch_state = 'accepted' where id = ${turnId}`;
+      const event = {
+        agentSeq: 0,
+        eventId: deriveEventId(turnId, 'terminal', 'agent'),
+        rawEvent: rawEvent('oc_scopedterminal', 'session.execution.succeeded'),
+      };
+      const batch = {
+        ownerId,
+        sessionId,
+        turnId,
+        runtimeId,
+        runtimeGeneration,
+        firstAgentSeq: 0,
+        lastAgentSeq: 0,
+        events: [event],
+        terminalCursor: { opencodeEndCursor: { aggregateID, seq: 7 } },
+      };
+      await expectDbError(
+        journal.appendAgentBatch({
+          ...batch,
+          firstAgentSeq: 1,
+          lastAgentSeq: 1,
+          events: [{ ...event, agentSeq: 1 }],
+        }),
+        'AGENT_SEQ_GAP',
+      );
+      const result = await journal.appendAgentBatch(batch);
+      expect(result).toMatchObject({ ackAgentSeq: 0, terminal: null, applied: true });
+      expect(result.finish?.operation.type).toBe('turn.finish');
+      expect(await journal.appendAgentBatch(batch)).toMatchObject({
+        ackAgentSeq: 0,
+        duplicate: true,
+      });
+      await expectDbError(
+        journal.appendAgentBatch({
+          ...batch,
+          terminalCursor: { opencodeEndCursor: { aggregateID, seq: 8 } },
+        }),
+        'EVENT_ID_CONFLICT',
+      );
+      const target = {
+        ownerId,
+        sessionId,
+        turnId,
+        flushConfirmed: true,
+        release: {
+          kind: 'verified',
+          runtimeId,
+          generation: runtimeGeneration,
+          sandboxSessionId: null,
+          sandboxStopped: true,
+          driveReleased: true,
+        },
+      } as const;
+      await expectDbError(
+        withAppOwnerScope(db, ownerId, (tx) => finalizeScopedTurn(tx, target)),
+        'ILLEGAL_TRANSITION',
+      );
+      const [before] =
+        await adminSql`select active_turn_id, current_runtime_id, opencode_durable_cursor
+        from control.managed_sessions where id = ${sessionId}`;
+      expect(before).toMatchObject({
+        active_turn_id: turnId,
+        current_runtime_id: runtimeId,
+        opencode_durable_cursor: null,
+      });
+      await adminSql`update control.managed_sessions set cleanup_step = 'verify' where id = ${sessionId}`;
+      await expect(
+        withAppOwnerScope(db, ownerId, async (tx) => {
+          await finalizeScopedTurn(tx, target);
+          throw new Error('transaction lost before commit');
+        }),
+      ).rejects.toThrow('transaction lost before commit');
+      const [uncommitted] = await adminSql`select count(*)::int as count from control.turn_events
+        where turn_id = ${turnId} and type = 'turn.completed'`;
+      expect(uncommitted?.count).toBe(0);
+      const terminal = await withAppOwnerScope(db, ownerId, (tx) => finalizeScopedTurn(tx, target));
+      expect(terminal).toMatchObject({
+        turn: { status: 'completed', opencodeEndCursor: { aggregateID, seq: 7 } },
+        session: { activeTurnId: null, currentRuntimeId: null, cleanupStep: null },
+      });
+      expect(
+        await withAppOwnerScope(db, ownerId, (tx) => finalizeScopedTurn(tx, target)),
+      ).toBeNull();
+      const [committed] = await adminSql`select count(*)::int as count from control.turn_events
+        where turn_id = ${turnId} and type = 'turn.completed'`;
+      expect(committed?.count).toBe(1);
     });
 
     it('creates sessions with volume progress outbox and idempotency replay/conflict', async () => {

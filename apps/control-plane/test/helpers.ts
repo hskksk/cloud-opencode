@@ -64,6 +64,7 @@ export function createTestDb(): TestTestDb {
 export async function resetControlTables(adminSql: TestAdminSql): Promise<void> {
   await adminSql`
     truncate table
+      control.message_cache,
       control.outbox_events,
       control.operations,
       control.turn_reconciliations,

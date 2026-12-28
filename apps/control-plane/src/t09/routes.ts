@@ -2,6 +2,8 @@ import { ZodError, type ZodType } from 'zod';
 import type { Context, Hono } from 'hono';
 import {
   EventBatchRequestSchema,
+  ScopedRecoveryRequestSchema,
+  ScopedRecoveryResponseSchema,
   EventBatchResponseSchema,
   HeartbeatRequestSchema,
   IdleRequestSchema,
@@ -9,6 +11,7 @@ import {
   PromptAcceptedRequestSchema,
   PromptAcceptedResponseSchema,
   RuntimeReadyRequestSchema,
+  TurnTimeoutRequestSchema,
   SendMessageRequestSchema,
   type SendMessageRequest,
 } from '@cloud-opencode/contracts';
@@ -313,6 +316,31 @@ export function createT09RouteExtensions(
             bearerTokenFromHeader(c.req.header('authorization')),
           );
           return jsonResponse(PromptAcceptedResponseSchema.parse(result), { status: 200 });
+        }),
+      );
+
+      app.post('/internal/v1/runtimes/:runtimeId/turns/:turnId/timeout', async (c) =>
+        handleInternal(c, logger, async () => {
+          const body = await readInternalJson(c, TurnTimeoutRequestSchema);
+          await internal.timeout(
+            c.req.param('runtimeId'),
+            c.req.param('turnId'),
+            body,
+            bearerTokenFromHeader(c.req.header('authorization')),
+          );
+          return jsonResponse({ ok: true }, { status: 200 });
+        }),
+      );
+
+      app.post('/internal/v1/runtimes/:runtimeId/recovery-complete', async (c) =>
+        handleInternal(c, logger, async () => {
+          const body = await readInternalJson(c, ScopedRecoveryRequestSchema);
+          const result = await internal.recoveryComplete(
+            c.req.param('runtimeId'),
+            body,
+            bearerTokenFromHeader(c.req.header('authorization')),
+          );
+          return jsonResponse(ScopedRecoveryResponseSchema.parse(result), { status: 200 });
         }),
       );
 

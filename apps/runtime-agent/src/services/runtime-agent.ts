@@ -1,4 +1,5 @@
 import {
+  DurableCursorSchema,
   EventBatchRequestSchema,
   HeartbeatRequestSchema,
   IdleRequestSchema,
@@ -15,6 +16,9 @@ import {
   type OpencodeEventEnvelope,
   type PromptAcceptedAction,
   type PromptAcceptedResponse,
+  type ScopedFinalizeResponse,
+  type ScopedRecoveryRequest,
+  type ScopedTurnBootstrap,
 } from '@cloud-opencode/contracts';
 import {
   OpenCodeAdapterError,
@@ -39,6 +43,7 @@ import type { RuntimeAgentConfig } from '../config.js';
 import type { AgentCursor, AgentTerminalCursor } from '../cursor.js';
 import type { DriveStore } from '../drive.js';
 import { RuntimeAgentError, isRuntimeAgentError } from '../errors.js';
+import { opencodeDatabasePath, verifyOpencodeDatabase } from '../opencode/database.js';
 import {
   NodeGitCommandRunner,
   ensureWorkspaceFromMeta,
@@ -49,6 +54,7 @@ import {
   appendSpoolEvent,
   lastAgentSeqOf,
   normalizeOpencodeEvent,
+  parseSpoolContent,
   readAckFile,
   readSpoolEvents,
   readTurnState,
@@ -115,6 +121,7 @@ export interface AgentStatus {
   readonly sessionId: string;
   readonly runtimeId: string;
   readonly runtimeGeneration: number;
+  readonly turnId?: string;
   readonly activeTurnId: string | null;
   readonly activeTurn: {
     readonly turnId: string;
@@ -285,6 +292,11 @@ export class RuntimeAgentService {
 
   private phase: AgentPhase = 'starting';
   private prepareRequested = false;
+  private scopedDeadlineMs = Infinity;
+  private scopedMonotonicDeadlineMs = Infinity;
+  private scopedDeadlineTimer: ReturnType<typeof setTimeout> | null = null;
+  private scopedCancelled = false;
+  private scopedInterrupt: Promise<InterruptResponse> | null = null;
   private meta: DriveMeta | null = null;
   private sessionState!: SessionState;
   private lastActivityAt!: Date;
@@ -302,7 +314,7 @@ export class RuntimeAgentService {
   private readyRetryCount = 0;
   private idleNotified = false;
   private lastHeartbeatAt: Date | null = null;
-  private finalizePromise: Promise<void> | null = null;
+  private finalizePromise: Promise<ScopedFinalizeResponse | { ok: true }> | null = null;
 
   constructor(config: RuntimeAgentConfig, deps: RuntimeAgentDeps) {
     this.config = config;
@@ -312,6 +324,11 @@ export class RuntimeAgentService {
     this.gitRunner = deps.gitRunner ?? new NodeGitCommandRunner();
     this.sessionPermissions = deps.sessionPermissions ?? DEFAULT_OPENCODE_SESSION_PERMISSIONS;
     this.startedAt = this.now();
+    if (config.scopedTurn) {
+      this.scopedDeadlineMs = Date.parse(config.scopedTurn.deadlineAt);
+      this.scopedMonotonicDeadlineMs =
+        performance.now() + Math.max(0, this.scopedDeadlineMs - this.startedAt.getTime());
+    }
     this.bootstrapGate = new Promise<void>((resolve) => {
       this.resolveBootstrapGate = resolve;
     });
@@ -457,6 +474,24 @@ export class RuntimeAgentService {
       );
     }
 
+    const scopedTurn = this.config.scopedTurn;
+    if (scopedTurn?.dbDirty) {
+      try {
+        await verifyOpencodeDatabase(
+          opencodeDatabasePath(this.paths.driveRoot),
+          scopedTurn.expectedCursor === null &&
+            !scopedTurn.recoveryTarget &&
+            this.meta.opencodeSessionId === null &&
+            this.sessionState.opencodeSessionId === null,
+        );
+      } catch (error) {
+        await this.reportScopedRecoveryFailure(scopedTurn, 'db_corrupt');
+        throw new RuntimeAgentError('SESSION_RECOVERY_REQUIRED', 'OpenCode database check failed', {
+          cause: error,
+        });
+      }
+    }
+
     this.deps.opencodeProcess.setUnexpectedExitListener((info) => {
       this.handleOpencodeExit(info);
     });
@@ -479,12 +514,14 @@ export class RuntimeAgentService {
     this.subscription.start();
     await this.subscription.waitForConnected(this.config.readyTimeoutMs);
 
+    if (scopedTurn?.dbDirty) await this.recoverScopedDrive(scopedTurn);
     await this.recoverFromDrive();
 
     this.bootstrapped = true;
     this.resolveBootstrapGate();
     this.opencodeReady = true;
     this.phase = this.prepareRequested ? 'preparing' : 'running';
+    this.scheduleScopedDeadline();
     await this.updateSessionStateLocked((state) => {
       state.lastActivityAt = this.lastActivityAt.toISOString();
     });
@@ -529,6 +566,194 @@ export class RuntimeAgentService {
     }
   }
 
+  private scopedRecoveryIdentity(scoped: ScopedTurnBootstrap) {
+    return {
+      sessionId: this.config.sessionId,
+      runtimeGeneration: this.config.runtimeGeneration,
+      turnId: scoped.turnId,
+      recoverTurnId: scoped.recoveryTarget?.turnId ?? null,
+    };
+  }
+
+  private async sendScopedRecovery(body: ScopedRecoveryRequest) {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await this.deps.controlPlane.recoveryComplete(this.config.runtimeId, body);
+      } catch (error) {
+        if (
+          attempt >= this.config.callbackMaxAttempts ||
+          (isControlPlaneHttpError(error) && !error.retryable)
+        )
+          throw error;
+        await delay(this.config.callbackRetryDelayMs);
+      }
+    }
+  }
+
+  private async reportScopedRecoveryFailure(
+    scoped: ScopedTurnBootstrap,
+    errorCode: 'db_corrupt' | 'session_mismatch' | 'cursor_unconfirmed',
+  ): Promise<void> {
+    await this.updateSessionStateLocked((session) => {
+      session.recoveryRequired = true;
+    });
+    try {
+      await this.sendScopedRecovery({ ...this.scopedRecoveryIdentity(scoped), errorCode });
+    } catch {
+      // The CP still has the dirty flag and the startup deadline if the callback was unreachable.
+    }
+  }
+
+  private observedScopedCursor(
+    log: OpenCodeDurableLogResult,
+    opencodeSessionId: string,
+  ): AgentCursor {
+    const item = log.items.find((item) => item.type === 'log.synced');
+    const cursor = DurableCursorSchema.safeParse(item);
+    if (!cursor.success || cursor.data.aggregateID !== opencodeSessionId) {
+      throw new RuntimeAgentError(
+        'SESSION_RECOVERY_REQUIRED',
+        'OpenCode log lacks an explicit synchronized cursor',
+      );
+    }
+    return plainCursor(cursor.data);
+  }
+
+  private async recoverScopedDrive(scoped: ScopedTurnBootstrap): Promise<void> {
+    const expectedCursor = scoped.expectedCursor ?? null;
+    const target = scoped.recoveryTarget;
+    const opencodeSessionId = scoped.opencodeSessionId ?? this.meta?.opencodeSessionId;
+    try {
+      if (
+        !opencodeSessionId ||
+        (this.meta?.opencodeSessionId && this.meta.opencodeSessionId !== opencodeSessionId)
+      ) {
+        throw new RuntimeAgentError(
+          'OPENCODE_SESSION_MISMATCH',
+          'Scoped recovery session does not match Drive metadata',
+        );
+      }
+      if (this.meta?.opencodeSessionId === null && !expectedCursor && !target) {
+        await this.deps.adapter.ensureSession({
+          id: opencodeSessionId,
+          directory: this.paths.workspacePath,
+          permissions: this.sessionPermissions,
+        });
+      } else {
+        await this.deps.adapter.verifySession({
+          sessionId: opencodeSessionId,
+          directory: this.paths.workspacePath,
+        });
+      }
+
+      let endCursor: AgentCursor | null = null;
+      let reconciledAgentSeq: number | null = null;
+      if (target) {
+        const state = await readTurnState(this.deps.store, this.paths, target.turnId);
+        const rawSpool = await this.deps.store.readFile(this.paths.eventsPath(target.turnId));
+        const spool =
+          rawSpool === null
+            ? []
+            : parseSpoolContent(rawSpool.endsWith('\n') ? rawSpool : rawSpool + '\n');
+        const ack = await readAckFile(this.deps.store, this.paths, target.turnId);
+        if (
+          target.turnId === scoped.turnId ||
+          !state ||
+          state.sessionId !== this.config.sessionId ||
+          state.runtimeGeneration !== target.runtimeGeneration ||
+          state.opencodeSessionId !== opencodeSessionId ||
+          state.opencodeUserMessageId !== target.opencodeUserMessageId ||
+          state.startCursor?.aggregateID !== target.startCursor?.aggregateID ||
+          state.startCursor?.seq !== target.startCursor?.seq ||
+          spool.some(
+            (event, index) => event.turnId !== target.turnId || event.agentSeq !== index,
+          ) ||
+          lastAgentSeqOf(spool) < target.lastAcknowledgedAgentSeq ||
+          (ack !== null &&
+            (ack.turnId !== target.turnId || ack.ackAgentSeq > target.lastAcknowledgedAgentSeq))
+        ) {
+          throw new RuntimeAgentError(
+            'SESSION_RECOVERY_REQUIRED',
+            'Old Turn recovery state is inconsistent',
+          );
+        }
+        const ctx = await this.loadTurnContext(target.turnId);
+        const record = await this.runQuarantineDrain(ctx, {
+          reason: 'scoped_startup_recovery',
+          interruptActiveExecution: true,
+        });
+        if (
+          record.status !== 'complete' ||
+          !record.opencodeEndCursor ||
+          (record.execution.outcome === 'none' && state.sendStarted !== false)
+        ) {
+          throw new RuntimeAgentError(
+            'SESSION_RECOVERY_REQUIRED',
+            'Old Turn execution remains unconfirmed',
+          );
+        }
+        endCursor = record.opencodeEndCursor;
+        reconciledAgentSeq = record.reconciledAgentSeq ?? -1;
+      }
+
+      const log = await this.deps.adapter.readDurableLog({
+        sessionId: opencodeSessionId,
+        ...(expectedCursor ? { after: expectedCursor } : {}),
+      });
+      const observedCursor = this.observedScopedCursor(log, opencodeSessionId);
+      if (
+        (expectedCursor &&
+          (expectedCursor.aggregateID !== observedCursor.aggregateID ||
+            observedCursor.seq < expectedCursor.seq)) ||
+        (endCursor &&
+          (endCursor.aggregateID !== observedCursor.aggregateID ||
+            endCursor.seq > observedCursor.seq ||
+            (expectedCursor && endCursor.seq < expectedCursor.seq))) ||
+        hasActiveExecutionInEvents(log.events)
+      ) {
+        throw new RuntimeAgentError(
+          'SESSION_RECOVERY_REQUIRED',
+          'OpenCode did not confirm the saved cursor',
+        );
+      }
+
+      const response = await this.sendScopedRecovery({
+        ...this.scopedRecoveryIdentity(scoped),
+        expectedCursor,
+        observedCursor,
+        oldGeneration: target?.runtimeGeneration ?? null,
+        reconciledAgentSeq,
+        endCursor,
+      });
+      if (response.action !== 'continue') {
+        throw new RuntimeAgentError('RUNTIME_STOPPING', 'Control Plane requested recovery drain');
+      }
+      if (this.meta?.opencodeSessionId === null) {
+        this.meta = { ...this.meta, opencodeSessionId, updatedAt: this.nowIso() };
+        await writeDriveMeta(this.deps.store, this.paths, this.meta);
+      }
+      await this.updateSessionStateLocked((session) => {
+        session.opencodeSessionId = opencodeSessionId;
+        session.durableCursor = response.confirmedCursor
+          ? plainCursor(response.confirmedCursor)
+          : null;
+        session.recoveryRequired = false;
+      });
+    } catch (error) {
+      if (isRuntimeAgentError(error) && error.code === 'RUNTIME_STOPPING') throw error;
+      const sessionMismatch =
+        (isRuntimeAgentError(error) || isOpenCodeAdapterError(error)) &&
+        error.code === 'OPENCODE_SESSION_MISMATCH';
+      await this.reportScopedRecoveryFailure(
+        scoped,
+        sessionMismatch ? 'session_mismatch' : 'cursor_unconfirmed',
+      );
+      throw new RuntimeAgentError('SESSION_RECOVERY_REQUIRED', 'Scoped Drive recovery failed', {
+        cause: error,
+      });
+    }
+  }
+
   private async recoverFromDrive(): Promise<void> {
     const entries = await this.deps.store.readdir(this.paths.turnsDir);
     const unresolved: TurnState[] = [];
@@ -543,6 +768,16 @@ export class RuntimeAgentService {
         continue;
       }
       if (state !== null && isUnresolvedStatus(state.status)) {
+        if (
+          this.config.scopedTurn &&
+          (state.turnId !== this.config.scopedTurn.turnId ||
+            state.runtimeGeneration !== this.config.runtimeGeneration)
+        ) {
+          await this.updateSessionStateLocked((session) => {
+            session.recoveryRequired = true;
+          });
+          continue;
+        }
         unresolved.push(state);
       }
     }
@@ -684,13 +919,11 @@ export class RuntimeAgentService {
   }
 
   async prepareShutdown(): Promise<AgentStatus> {
-    this.prepareRequested = true;
-    if (this.phase === 'finalizing' || this.phase === 'stopped') {
-      return this.getStatus();
-    }
-    if (this.phase === 'running' || this.phase === 'starting') {
-      this.phase = 'preparing';
-    }
+    await this.turnStartMutex.run(() => {
+      this.prepareRequested = true;
+      if (this.phase === 'running' || this.phase === 'starting') this.phase = 'preparing';
+    });
+    if (this.phase === 'finalizing' || this.phase === 'stopped') return this.getStatus();
     const activeCtx = this.activeTurnId === null ? null : this.contexts.get(this.activeTurnId);
     if (activeCtx !== null && activeCtx !== undefined) {
       if (
@@ -717,18 +950,32 @@ export class RuntimeAgentService {
     return this.getStatus();
   }
 
-  async finalizeShutdown(): Promise<void> {
+  async finalizeShutdown(): Promise<ScopedFinalizeResponse | { ok: true }> {
     if (this.finalizePromise !== null) {
       return this.finalizePromise;
     }
     this.finalizePromise = (async () => {
-      this.prepareRequested = true;
-      this.phase = 'finalizing';
+      await this.turnStartMutex.run(() => {
+        this.prepareRequested = true;
+        this.phase = 'finalizing';
+      });
+      this.clearScopedDeadline();
       this.clearHeartbeatTimer();
       if (this.readyRetryTimer !== null) {
         clearTimeout(this.readyRetryTimer);
         this.readyRetryTimer = null;
       }
+      const scoped = this.config.scopedTurn;
+      const scopedContext = scoped ? this.contexts.get(scoped.turnId) : undefined;
+      const senderUnsettled = Boolean(
+        scopedContext &&
+        (scopedContext.senderRunning ||
+          scopedContext.promptInFlight ||
+          scopedContext.terminalSyncPromise ||
+          scopedContext.quarantineDrainPromise ||
+          scopedContext.awaitingAcceptedPromise),
+      );
+      const bootstrapped = this.bootstrapped;
       for (const ctx of this.contexts.values()) {
         this.clearSenderTimer(ctx);
         ctx.senderAbort.abort();
@@ -741,7 +988,15 @@ export class RuntimeAgentService {
       if (this.subscription !== null) {
         await this.subscription.stop();
       }
-      await this.deps.opencodeProcess.stop();
+      const stopped = await this.deps.opencodeProcess.stop();
+      const proof = scoped
+        ? await this.buildScopedFinalizeProof(
+            scoped.turnId,
+            scopedContext,
+            bootstrapped && !senderUnsettled,
+            stopped,
+          )
+        : { ok: true as const };
       this.opencodeReady = false;
       this.phase = 'stopped';
       if (!this.bootstrapped) {
@@ -749,8 +1004,60 @@ export class RuntimeAgentService {
         this.resolveBootstrapGate();
       }
       await this.deps.onFinalize?.();
+      return proof;
     })();
     return this.finalizePromise;
+  }
+
+  private async buildScopedFinalizeProof(
+    turnId: ScopedFinalizeResponse['turnId'],
+    ctx: TurnContext | undefined,
+    senderSettled: boolean,
+    stopped: { processExited: boolean; forced: boolean },
+  ): Promise<ScopedFinalizeResponse> {
+    const lastAgentSeq = ctx ? lastAgentSeqOf(ctx.spool) : -1;
+    let dbChecked = false;
+    if (stopped.processExited) {
+      try {
+        await verifyOpencodeDatabase(
+          opencodeDatabasePath(this.paths.driveRoot),
+          !ctx?.state.sendStarted && this.meta?.opencodeSessionId === null,
+        );
+        dbChecked = true;
+      } catch {
+        // A failed database check cannot produce affirmative flush evidence.
+      }
+    }
+    let spoolSynced = false;
+    if (senderSettled && (ctx?.ackAgentSeq ?? -1) === lastAgentSeq) {
+      try {
+        await this.deps.store.sync(this.paths.eventsPath(turnId), lastAgentSeq === -1);
+        await this.deps.store.sync(this.paths.ackPath(turnId), lastAgentSeq === -1);
+        await this.deps.store.sync(this.paths.turnStatePath(turnId), ctx === undefined);
+        await this.deps.store.sync(this.paths.turnDir(turnId), ctx === undefined);
+        for (const path of [
+          this.paths.metaPath,
+          this.paths.sessionStatePath,
+          this.paths.ackDir,
+          this.paths.turnsDir,
+          this.paths.runtimeAgentDir,
+        ]) {
+          await this.deps.store.sync(path);
+        }
+        spoolSynced = true;
+      } catch {
+        // A failed file or directory sync makes the proof incomplete.
+      }
+    }
+    return {
+      ok: stopped.processExited && !stopped.forced && dbChecked && spoolSynced,
+      turnId,
+      runtimeGeneration: this.config.runtimeGeneration,
+      ...stopped,
+      dbChecked,
+      spoolSynced,
+      lastAgentSeq,
+    };
   }
 
   // ---------------------------------------------------------------------------
@@ -783,6 +1090,7 @@ export class RuntimeAgentService {
       sessionId: this.config.sessionId,
       runtimeId: this.config.runtimeId,
       runtimeGeneration: this.config.runtimeGeneration,
+      ...(this.config.scopedTurn ? { turnId: this.config.scopedTurn.turnId } : {}),
       activeTurnId: activeStatus === null ? null : this.activeTurnId,
       activeTurn:
         activeCtx === undefined || activeStatus === null
@@ -834,11 +1142,83 @@ export class RuntimeAgentService {
     }
   }
 
+  private scopedRemainingMs(): number {
+    return Math.min(
+      this.scopedDeadlineMs - this.now().getTime(),
+      this.scopedMonotonicDeadlineMs - performance.now(),
+    );
+  }
+
+  private clearScopedDeadline(): void {
+    if (this.scopedDeadlineTimer) clearTimeout(this.scopedDeadlineTimer);
+    this.scopedDeadlineTimer = null;
+  }
+
+  private scheduleScopedDeadline(retryMs?: number): void {
+    this.clearScopedDeadline();
+    if (!this.config.scopedTurn || this.phase === 'finalizing' || this.phase === 'stopped') return;
+    const delayMs = retryMs ?? this.scopedRemainingMs();
+    this.scopedDeadlineTimer = setTimeout(
+      () => {
+        this.scopedDeadlineTimer = null;
+        if (this.scopedRemainingMs() > 0) {
+          this.scheduleScopedDeadline();
+          return;
+        }
+        void this.expireScopedTurn().catch(() => this.scheduleScopedDeadline(1_000));
+      },
+      Math.max(0, Math.min(Math.ceil(delayMs), 2_147_483_647)),
+    );
+    this.scopedDeadlineTimer.unref?.();
+  }
+
+  private async expireScopedTurn(): Promise<void> {
+    const scoped = this.config.scopedTurn;
+    if (!scoped) return;
+    const result = await this.interruptTurn(scoped.turnId);
+    if (result.alreadyTerminal) return;
+    await this.deps.controlPlane.timeout(this.config.runtimeId, scoped.turnId, {
+      sessionId: this.config.sessionId,
+      runtimeGeneration: this.config.runtimeGeneration,
+    });
+  }
+
+  private checkScopedCommand(turnId: string): void {
+    const scoped = this.config.scopedTurn;
+    if (scoped && turnId !== scoped.turnId) {
+      throw new RuntimeAgentError('TURN_NOT_FOUND', 'Turn is not reserved for this Runtime');
+    }
+  }
+
+  private assertScopedCanSend(): void {
+    if (!this.config.scopedTurn) return;
+    if (
+      this.scopedCancelled ||
+      this.scopedRemainingMs() <= 0 ||
+      this.prepareRequested ||
+      this.phase !== 'running'
+    ) {
+      throw new RuntimeAgentError('RUNTIME_STOPPING', 'Scoped Turn is cancelled or expired');
+    }
+  }
+
   private async reserveTurn(
     request: TurnCommandRequest,
   ): Promise<{ ctx: TurnContext } | { duplicate: TurnCommandResponse }> {
     return this.turnStartMutex.run(async () => {
       this.validateClaims(request);
+      this.checkScopedCommand(request.turnId);
+      if (this.config.scopedTurn && request.deadlineAt) {
+        const deadline = Date.parse(request.deadlineAt);
+        if (deadline < this.scopedDeadlineMs) {
+          this.scopedDeadlineMs = deadline;
+          this.scopedMonotonicDeadlineMs = Math.min(
+            this.scopedMonotonicDeadlineMs,
+            performance.now() + Math.max(0, deadline - this.now().getTime()),
+          );
+          this.scheduleScopedDeadline();
+        }
+      }
       if (this.phase !== 'running' || this.prepareRequested) {
         throw new RuntimeAgentError('RUNTIME_STOPPING', 'Runtime is stopping');
       }
@@ -861,6 +1241,7 @@ export class RuntimeAgentService {
           },
         };
       }
+      this.assertScopedCanSend();
       if (this.activeTurnId !== null) {
         throw new RuntimeAgentError('SESSION_BUSY', 'A Turn is already active');
       }
@@ -887,6 +1268,7 @@ export class RuntimeAgentService {
         opencodeUserMessageId: request.opencodeUserMessageId,
         startCursor: initialStartCursor,
         status: 'intent',
+        ...(this.config.scopedTurn ? { sendStarted: false, cancelRequested: false } : {}),
         inboxResponded: false,
         promptAccepted: false,
         promptAcceptedAction: null,
@@ -954,31 +1336,49 @@ export class RuntimeAgentService {
 
     // Prompt call. The intent/start cursor/state above is already durable on the Drive.
     await this.waitForModelCatalog(request.model, request.opencodeSessionId);
-    let resolvePrompt!: () => void;
-    ctx.promptSettled = new Promise<void>((resolve) => {
-      resolvePrompt = resolve;
-    });
-    ctx.resolvePromptSettled = resolvePrompt;
-    ctx.promptAbort = new AbortController();
-    ctx.promptInFlight = true;
-    await ctx.mutex.run(async () => {
-      ctx.state.status = 'prompting';
-      ctx.state.updatedAt = this.nowIso();
-      ctx.acceptingEvents = true;
-      await writeTurnState(this.deps.store, this.paths, ctx.state);
-    });
+    let started: { prompt: Promise<unknown> };
+    try {
+      started = await this.turnStartMutex.run(async () => {
+        this.assertScopedCanSend();
+        await ctx.mutex.run(async () => {
+          ctx.state.status = 'prompting';
+          ctx.state.updatedAt = this.nowIso();
+          if (this.config.scopedTurn) ctx.state.sendStarted = true;
+          await writeTurnState(this.deps.store, this.paths, ctx.state);
+        });
+        try {
+          this.assertScopedCanSend();
+        } catch (error) {
+          ctx.state.sendStarted = false;
+          throw error;
+        }
+        ctx.promptSettled = new Promise<void>((resolve) => {
+          ctx.resolvePromptSettled = resolve;
+        });
+        ctx.promptAbort = new AbortController();
+        ctx.promptInFlight = true;
+        ctx.acceptingEvents = true;
+        const prompt = this.deps.adapter.prompt(
+          {
+            sessionId: request.opencodeSessionId,
+            userMessageId: request.opencodeUserMessageId,
+            turnId: request.turnId,
+            text: request.inputText,
+          },
+          { signal: ctx.promptAbort.signal },
+        );
+        // Keep the adapter call inside the mutex and wait for its response outside it.
+        void prompt.catch(() => {});
+        return { prompt };
+      });
+    } catch (error) {
+      await this.failBeforePrompt(ctx, safeFailureCode(error).code);
+      throw error;
+    }
 
     let promptError: unknown = null;
     try {
-      await this.deps.adapter.prompt(
-        {
-          sessionId: request.opencodeSessionId,
-          userMessageId: request.opencodeUserMessageId,
-          turnId: request.turnId,
-          text: request.inputText,
-        },
-        { signal: ctx.promptAbort.signal },
-      );
+      await started.prompt;
     } catch (error) {
       promptError = error;
     } finally {
@@ -1314,7 +1714,9 @@ export class RuntimeAgentService {
       };
     }
     if (response.action === 'interrupt') {
-      const interrupt = await this.handleInterruptAction(ctx);
+      const interrupt = this.config.scopedTurn
+        ? await this.interruptTurn(ctx.state.turnId)
+        : await this.handleInterruptAction(ctx);
       return {
         action: 'interrupt',
         quarantinedBeforeCommit: false,
@@ -1356,7 +1758,68 @@ export class RuntimeAgentService {
     if (!TurnIdSchema.safeParse(turnId).success) {
       throw new RuntimeAgentError('INVALID_REQUEST', 'Invalid turn ID');
     }
-    const ctx = await this.loadTurnContext(turnId);
+    this.checkScopedCommand(turnId);
+    if (!this.config.scopedTurn) return this.interruptContext(await this.loadTurnContext(turnId));
+
+    const scoped = await this.turnStartMutex.run(async () => {
+      const existing = this.contexts.get(turnId);
+      const state = existing?.state ?? (await readTurnState(this.deps.store, this.paths, turnId));
+      this.scopedCancelled = true;
+      if (state === null || state.sendStarted === false) {
+        if (state !== null) {
+          const ctx = existing ?? (await this.loadTurnContext(turnId));
+          await ctx.mutex.run(async () => {
+            ctx.state.cancelRequested = true;
+            ctx.state.updatedAt = this.nowIso();
+            await writeTurnState(this.deps.store, this.paths, ctx.state);
+          });
+        }
+        return {
+          response: {
+            ok: true,
+            turnId: TurnIdSchema.parse(turnId),
+            interrupted: false,
+            runtimeGeneration: this.config.runtimeGeneration,
+            promptSent: false,
+          } as const,
+        };
+      }
+      const ctx = existing ?? (await this.loadTurnContext(turnId));
+      if (ctx.state.terminal !== null) {
+        return {
+          response: {
+            ok: true,
+            turnId: ctx.state.turnId,
+            interrupted: false,
+            alreadyTerminal: true,
+          } as const,
+        };
+      }
+      await ctx.mutex.run(async () => {
+        if (ctx.state.cancelRequested) return;
+        ctx.state.cancelRequested = true;
+        ctx.state.updatedAt = this.nowIso();
+        await writeTurnState(this.deps.store, this.paths, ctx.state);
+      });
+      if (!this.scopedInterrupt) {
+        this.scopedInterrupt = this.interruptContext(ctx).then(
+          (response) => {
+            if (response.unconfirmed) this.scopedInterrupt = null;
+            return response;
+          },
+          (error: unknown) => {
+            this.scopedInterrupt = null;
+            throw error;
+          },
+        );
+        void this.scopedInterrupt.catch(() => {});
+      }
+      return { pending: this.scopedInterrupt };
+    });
+    return scoped.pending ?? scoped.response;
+  }
+
+  private async interruptContext(ctx: TurnContext): Promise<InterruptResponse> {
     const result = await this.handleInterruptAction(ctx);
     if (ctx.state.terminal !== null && ctx.state.promptAccepted && !ctx.quarantineMode) {
       if (ctx.state.terminalCursor === null) {
@@ -1688,6 +2151,11 @@ export class RuntimeAgentService {
       this.phase === 'stopped'
     ) {
       // History is empty before OpenCode has been started/ready for this Runtime.
+      if (this.config.scopedTurn)
+        throw new RuntimeAgentError(
+          'RUNTIME_NOT_READY',
+          'Scoped conversation history is unavailable',
+        );
       return empty();
     }
 
@@ -2302,12 +2770,12 @@ export class RuntimeAgentService {
     this.lastActivityAt = this.now();
     this.idleNotified = false;
     await this.updateSessionStateLocked((session) => {
-      if (endCursor !== null) {
+      if (!this.config.scopedTurn && endCursor !== null) {
         session.durableCursor = endCursor;
       }
       session.lastActivityAt = this.lastActivityAt.toISOString();
       session.lastTurnId = nextState.turnId;
-      session.recoveryRequired = false;
+      if (!this.config.scopedTurn) session.recoveryRequired = false;
     });
     ctx.state.status = 'terminal_acked';
     ctx.state.promptAccepted = false;
@@ -2469,6 +2937,8 @@ export class RuntimeAgentService {
       sessionId: snapshot.state.opencodeSessionId,
       ...(snapshot.state.startCursor === null ? {} : { after: snapshot.state.startCursor }),
     });
+    if (this.config.scopedTurn)
+      this.observedScopedCursor(durable, snapshot.state.opencodeSessionId);
     if (durable.synced.aggregateID !== snapshot.state.opencodeSessionId) {
       throw new Error('durable cursor aggregate mismatch');
     }
@@ -2620,15 +3090,17 @@ export class RuntimeAgentService {
       await writeTurnState(this.deps.store, this.paths, nextState);
       this.lastActivityAt = this.now();
       this.idleNotified = false;
-      await this.updateSessionStateLocked((session) => {
-        if (record.opencodeEndCursor !== null) {
-          session.durableCursor = record.opencodeEndCursor;
-        }
-        session.opencodeSessionId = nextState.opencodeSessionId;
-        session.recoveryRequired = false;
-        session.lastActivityAt = this.lastActivityAt.toISOString();
-        session.lastTurnId = nextState.turnId;
-      });
+      if (!this.config.scopedTurn) {
+        await this.updateSessionStateLocked((session) => {
+          if (record.opencodeEndCursor !== null) {
+            session.durableCursor = record.opencodeEndCursor;
+          }
+          session.opencodeSessionId = nextState.opencodeSessionId;
+          session.recoveryRequired = false;
+          session.lastActivityAt = this.lastActivityAt.toISOString();
+          session.lastTurnId = nextState.turnId;
+        });
+      }
       ctx.state.reconciliation = record;
       ctx.state.status = 'quarantine_complete';
       ctx.state.promptAccepted = false;
@@ -2755,7 +3227,7 @@ export class RuntimeAgentService {
   }
 
   private startHeartbeatTimer(): void {
-    if (!this.config.autoHeartbeat || this.heartbeatTimer !== null) {
+    if (this.config.scopedTurn || !this.config.autoHeartbeat || this.heartbeatTimer !== null) {
       return;
     }
     this.heartbeatTimer = setInterval(() => {
@@ -2775,6 +3247,7 @@ export class RuntimeAgentService {
 
   async tickHeartbeat(): Promise<void> {
     if (
+      this.config.scopedTurn ||
       !this.bootstrapped ||
       this.phase === 'stopped' ||
       this.phase === 'finalizing' ||

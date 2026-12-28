@@ -5,7 +5,7 @@ create extension if not exists pgtap with schema extensions;
 -- Test-local privilege so assertions can run after SET ROLE (rolled back).
 grant usage on schema extensions to control_plane_app, control_plane_worker, control_plane_dispatcher;
 
-select extensions.plan(18);
+select extensions.plan(21);
 
 -- Setup as migration/admin role (postgres has BYPASSRLS locally).
 insert into control.owners (id, name) values
@@ -563,6 +563,29 @@ select extensions.is(
   ),
   '{"managed_sessions": 0, "volumes": 0, "runtimes": 0, "turns": 0, "operations": 0}'::jsonb,
   'control_plane_app without owner scope still sees no domain rows'
+);
+
+reset role;
+update control.managed_sessions set next_probe_at = now() - interval '1 minute' where id = 'ses_healthy';
+update control.managed_sessions set next_probe_at = now() + interval '1 minute' where id = 'ses_future';
+set local role control_plane_worker;
+set local control.worker_id = 'scoped-reaper';
+set local control.owner_id = '';
+set local control.reaper_at = '';
+set local control.scoped_reaper_at = '';
+select extensions.is(
+  (select count(*)::integer from control.managed_sessions where id in ('ses_healthy', 'ses_future')),
+  0, 'scoped reaper visibility requires a transaction-local deadline'
+);
+select set_config('control.scoped_reaper_at', now()::text, true);
+select extensions.is(
+  (select array_agg(id order by id) from control.managed_sessions where id in ('ses_healthy', 'ses_future')),
+  array['ses_healthy'], 'scoped reaper sees only due sessions'
+);
+set local control.owner_id = 'own_b';
+select extensions.is(
+  (select array_agg(id order by id) from control.managed_sessions where id in ('ses_healthy', 'ses_future')),
+  array['ses_future'], 'owner scope disables scoped reaper cross-owner reads'
 );
 
 select * from extensions.finish();

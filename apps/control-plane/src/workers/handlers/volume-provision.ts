@@ -1,6 +1,6 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { SessionId } from '@cloud-opencode/contracts';
-import { managedSessions, volumes, type Db } from '@cloud-opencode/db';
+import { lockSessionForUpdate, managedSessions, volumes, type Db } from '@cloud-opencode/db';
 import { transitionVolume, type VolumeState } from '@cloud-opencode/domain';
 import { isProviderError, type VolumeProvider } from '@cloud-opencode/runtime-provider';
 import type { ControlPlaneConfig } from '../../config.js';
@@ -43,12 +43,92 @@ export class VolumeProvisionHandler implements OperationHandler {
     this.volumes = options.volumes;
   }
 
+  private async provisionScoped(
+    context: OperationHandlerContext,
+    sessionId: string,
+  ): Promise<OperationHandlerOutcome> {
+    const { db, workerId, operation } = context;
+    const lease = { ownerId: operation.ownerId, workerId, operationId: operation.id };
+    const snapshot = await withOperationLease(db, lease, async (tx) => {
+      const session = await lockSessionForUpdate(tx, operation.ownerId, sessionId);
+      const [volume] = await tx
+        .select()
+        .from(volumes)
+        .where(eq(volumes.sessionId, sessionId))
+        .for('update');
+      if (!volume || volume.state === 'ready' || volume.state === 'deleted') return null;
+      if (volume.provisionRequestedAt !== null) return { volume, create: false };
+      if (session.deletingAt || volume.state === 'deleting') return null;
+      const [claimed] = await tx
+        .update(volumes)
+        .set({
+          providerRef: volume.providerRef ?? driveNameForSession(sessionId),
+          provisionOperationId: operation.id,
+          provisionRequestedAt: sql`clock_timestamp()`,
+          updatedAt: sql`clock_timestamp()`,
+        })
+        .where(and(eq(volumes.id, volume.id), isNull(volumes.provisionRequestedAt)))
+        .returning();
+      return claimed ? { volume: claimed, create: true } : null;
+    });
+    if (!snapshot?.volume.providerRef) return { status: 'succeeded' };
+    const { volume } = snapshot;
+    const name = snapshot.volume.providerRef;
+    const ref = {
+      sessionId: sessionId as SessionId,
+      name,
+      region: volume.region,
+    };
+    if (snapshot.create) {
+      await this.volumes.create({
+        ...ref,
+        ...(volume.maxSizeGib === null ? {} : { maxSizeGiB: volume.maxSizeGib }),
+      });
+    }
+    const live = await this.volumes.describe(ref);
+    if (!live.exists) return { status: 'wait', delayMs: this.config.workerRetryDelayMs };
+    if (
+      live.name !== ref.name ||
+      live.region !== ref.region ||
+      (volume.maxSizeGib !== null && live.maxSizeBytes !== volume.maxSizeGib * 1024 ** 3)
+    ) {
+      return { status: 'needs_attention', error: 'volume_identity_unconfirmed' };
+    }
+    await withOperationLease(db, lease, async (tx) => {
+      const session = await lockSessionForUpdate(tx, operation.ownerId, sessionId);
+      const [current] = await tx
+        .select()
+        .from(volumes)
+        .where(eq(volumes.id, volume.id))
+        .for('update');
+      if (
+        !current ||
+        current.provisionOperationId !== volume.provisionOperationId ||
+        current.providerRef !== ref.name ||
+        current.state === 'deleted'
+      )
+        return;
+      await tx
+        .update(volumes)
+        .set({
+          provisionResult: 'created',
+          state: session.deletingAt || current.state === 'deleting' ? 'deleting' : 'ready',
+          lastError: null,
+          updatedAt: sql`clock_timestamp()`,
+        })
+        .where(eq(volumes.id, volume.id));
+    });
+    return { status: 'succeeded' };
+  }
+
   async execute(context: OperationHandlerContext): Promise<OperationHandlerOutcome> {
     const { operation, workerId, db } = context;
     const ownerId = operation.ownerId;
     if (!operation.sessionId) {
       return { status: 'failed', error: 'missing_session_id' };
     }
+    if (this.config.sandboxMode === 'scoped')
+      return this.provisionScoped(context, operation.sessionId);
     const snapshot = await withOperationLease(
       db,
       { ownerId, workerId, operationId: operation.id },

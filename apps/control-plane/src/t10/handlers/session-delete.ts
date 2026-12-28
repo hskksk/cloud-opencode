@@ -7,7 +7,11 @@ import {
   type Db,
   type OutboxEventRow,
 } from '@cloud-opencode/db';
-import { isProviderError } from '@cloud-opencode/runtime-provider';
+import {
+  isProviderError,
+  type RuntimeProvider,
+  type VolumeProvider,
+} from '@cloud-opencode/runtime-provider';
 import type { ControlPlaneConfig } from '../../config.js';
 import { withOperationLease } from '../../workers/lease.js';
 import {
@@ -19,8 +23,11 @@ import {
 import type { RuntimeShutdownService } from '../runtime-shutdown.js';
 import type { TurnLifecycleService } from '../turn-lifecycle.js';
 
+import { deleteScopedSession } from './scoped-session-delete.js';
+
 export interface SessionDeleteHandlerOptions {
   readonly db: Db;
+  readonly providers?: { runtimes: RuntimeProvider; volumes: VolumeProvider };
   readonly config: ControlPlaneConfig;
   readonly runtimeShutdown: RuntimeShutdownService;
   readonly turnLifecycle: TurnLifecycleService;
@@ -30,6 +37,7 @@ export interface SessionDeleteHandlerOptions {
 export class SessionDeleteHandler implements OperationHandler {
   readonly types = ['session.delete'] as const;
   private readonly db: Db;
+  private readonly providers: SessionDeleteHandlerOptions['providers'];
   private readonly config: ControlPlaneConfig;
   private readonly runtimeShutdown: RuntimeShutdownService;
   private readonly turnLifecycle: TurnLifecycleService;
@@ -37,6 +45,7 @@ export class SessionDeleteHandler implements OperationHandler {
 
   constructor(options: SessionDeleteHandlerOptions) {
     this.db = options.db;
+    this.providers = options.providers;
     this.config = options.config;
     this.runtimeShutdown = options.runtimeShutdown;
     this.turnLifecycle = options.turnLifecycle;
@@ -90,6 +99,13 @@ export class SessionDeleteHandler implements OperationHandler {
       return { status: 'failed', error: 'missing_session_id' };
     }
     const sessionId = operation.sessionId;
+    if (this.config.sandboxMode === 'scoped' && this.providers) {
+      return deleteScopedSession(context, sessionId, {
+        config: this.config,
+        ...this.providers,
+        publishOutbox: this.publishOutbox,
+      });
+    }
     const lease = { ownerId, workerId, operationId: operation.id };
 
     const initial = await this.runtimeShutdown.latestRuntimeForSession(ownerId, sessionId);

@@ -94,15 +94,22 @@ describe('poc start cleanup', () => {
   });
 
   it('uses a separate deadline for deletion after startup times out', async () => {
-    const api = mockApi(
-      Response.json({ ...session, phase: 'provisioning' }, { status: 201 }),
-      new Response(null, { status: 404 }),
-    );
+    const fetchMock = vi.fn<typeof fetch>(async (_url, options) => {
+      if (options?.method === 'DELETE') return new Response(null, { status: 404 });
+      return Response.json(
+        { ...session, phase: 'provisioning' },
+        { status: options?.method === 'POST' ? 201 : 200 },
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
     const result = await start('--wait-ms', '150');
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain('Startup timed out');
     expect(result.stderr).toContain('automatic cleanup already gone');
-    expect(api.calls().at(-1)).toEqual(['DELETE', `http://localhost:3000${sessionPath}`]);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      `http://localhost:3000${sessionPath}`,
+      expect.objectContaining({ method: 'DELETE' }),
+    );
   });
 
   it('uses the create Location if the response body is invalid and reports cleanup failures', async () => {

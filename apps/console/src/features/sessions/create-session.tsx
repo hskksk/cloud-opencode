@@ -2,7 +2,7 @@
 
 import { useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import type { Session } from '@cloud-opencode/contracts/public-api';
+import type { SessionResponse as Session } from '@cloud-opencode/contracts/public-api';
 import { errorText, uncertain, writeApi } from '../api';
 import { Field, Modal } from './dialog';
 import { createInput } from './forms';

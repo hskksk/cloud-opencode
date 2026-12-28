@@ -27,6 +27,8 @@ import {
   appendAgentBatchInTransaction,
   appendJournalEventInTransaction,
   appendTerminalInTransaction,
+  finalizeScopedTurn,
+  requestFinish,
   type AgentBatchInput,
   type AgentBatchResult,
   type JournalWriterOptions,
@@ -144,7 +146,7 @@ async function hasIncompleteReconciliation(
   return rows.length > 0;
 }
 
-async function getScopedReconciliation(
+export async function getScopedReconciliation(
   tx: DbTransaction,
   session: ManagedSessionRow,
 ): Promise<'none' | 'recoverable_dirty' | 'blocked'> {
@@ -482,6 +484,7 @@ export async function acceptTurnInTransaction(
   const enqueued = await enqueueOperationInTransaction(tx, {
     ownerId: input.ownerId,
     type: 'turn.dispatch',
+    ...(input.scoped ? { dedupeKey: `turn.dispatch:${turnId}` } : {}),
     sessionId: input.sessionId,
     turnId,
     runtimeGeneration: runtime?.generation ?? null,
@@ -779,7 +782,7 @@ export async function markPromptAcceptedInTransaction(
     updatedSession = sessionRows[0];
   }
 
-  if (runtime.state === 'ready') {
+  if (turn.executionMode === 'legacy' && runtime.state === 'ready') {
     const runtimeTransition = transitionRuntime(runtime.state as RuntimeState, {
       type: 'prompt_accepted',
     });
@@ -858,6 +861,53 @@ export async function abortTurnInTransaction(
   const turn = locks.turn;
   if (!isActiveTurnStatus(turn.status)) {
     throw new DbError('NO_ACTIVE_TURN', 'No active Turn to abort');
+  }
+  if (turn.executionMode === 'scoped') {
+    const cause = input.origin === 'delete' ? 'delete' : 'abort';
+    const immediate =
+      turn.status === 'pending' && turn.dispatchState === 'queued' && turn.runtimeId === null;
+    const result = await requestFinish(tx, {
+      ownerId: input.ownerId,
+      sessionId: input.sessionId,
+      turnId: turn.id,
+      cause,
+      ...(immediate ? { candidate: { status: 'aborted', failureReason: null } } : {}),
+    });
+    if (!result) throw new DbError('NO_ACTIVE_TURN');
+    if (immediate) {
+      await tx
+        .update(managedSessions)
+        .set({ cleanupStep: 'verify' })
+        .where(eq(managedSessions.id, input.sessionId));
+      const terminal = await finalizeScopedTurn(
+        tx,
+        {
+          ownerId: input.ownerId,
+          sessionId: input.sessionId,
+          turnId: turn.id,
+          release: { kind: 'unused' },
+          flushConfirmed: false,
+        },
+        journalOptions,
+      );
+      if (!terminal) throw new DbError('NO_ACTIVE_TURN');
+      return {
+        immediate: true,
+        status: 'aborted',
+        turn: terminal.turn,
+        event: terminal.event,
+        operations: [result.finish],
+        cancelledOperations: [],
+      };
+    }
+    return {
+      immediate: false,
+      status: 'aborting',
+      turn: result.turn,
+      event: null,
+      operations: [result.finish],
+      cancelledOperations: [],
+    };
   }
   const at = input.at ?? new Date();
   const transition = transitionTurn(turnMachineState(turn), {

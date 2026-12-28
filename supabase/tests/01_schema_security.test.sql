@@ -2,7 +2,7 @@ begin;
 
 create extension if not exists pgtap with schema extensions;
 
-select extensions.plan(10);
+select extensions.plan(11);
 
 -- 1. All private control tables exist.
 select extensions.is(
@@ -15,9 +15,11 @@ select extensions.is(
     'api_keys',
     'idempotency_keys',
     'managed_sessions',
+    'message_cache',
     'operations',
     'outbox_events',
     'owners',
+    'reaper_scan',
     'runtimes',
     'turn_events',
     'turn_reconciliations',
@@ -38,8 +40,8 @@ select extensions.is(
       and c.relrowsecurity
       and c.relforcerowsecurity
   ),
-  11,
-  'RLS enabled and FORCED on all 11 control tables'
+  13,
+  'RLS enabled and FORCED on all 13 control tables'
 );
 
 -- 3. Supabase Data API roles have no schema/table privileges on control.
@@ -187,6 +189,12 @@ select extensions.ok(
     true
   ),
   'Supabase rls_auto_enable() is not executable by API roles'
+);
+
+select extensions.ok(
+  has_column_privilege('control_plane_cache_gc', 'control.message_cache', 'expires_at', 'SELECT')
+  and not has_column_privilege('control_plane_cache_gc', 'control.message_cache', 'body', 'SELECT'),
+  'history GC can select expiry metadata without access to message bodies'
 );
 
 select * from extensions.finish();

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   MessageListSchema,
   ProblemSchema,
-  SessionSchema,
+  SessionResponseSchema,
   type MessageList,
   type Session,
 } from '@cloud-opencode/contracts';
@@ -59,7 +59,7 @@ async function createProvisionedSession(
     body: { title },
   });
   expect(created.status).toBe(201);
-  const sessionId = SessionSchema.parse(created.body).id;
+  const sessionId = SessionResponseSchema.parse(created.body).id;
   await new QueueDrainer(harness).drain();
   return sessionId;
 }
@@ -78,6 +78,36 @@ async function withHarness<T>(
 }
 
 describeIntegration('control-plane conversation history integration', () => {
+  it('serves complete scoped cache generations and rejects expired history without Sandbox calls', async () => {
+    await withHarness(
+      {
+        configOverrides: { sandboxMode: 'scoped', sandboxTimeoutMs: 30_000, turnTimeoutMs: 25_000 },
+      },
+      async (harness, app) => {
+        const token = harness.tokens.own_a;
+        const sessionId = await createProvisionedSession(harness, app, token, 'Scoped history');
+        const path = `/v1/sessions/${sessionId}/messages`;
+        await harness.adminSql`update control.managed_sessions set opencode_session_id = 'session-open-code',
+        opencode_session_state = 'ready' where id = ${sessionId}`;
+        const callsBefore = harness.providers.state.calls.length;
+        const unavailable = await request(app, 'GET', path, { token });
+        expect(unavailable.status).toBe(503);
+        expect(ProblemSchema.parse(unavailable.body).code).toBe('HISTORY_UNAVAILABLE');
+        await harness.adminSql`update control.managed_sessions set
+        history_generation = 1, history_expires_at = clock_timestamp() + interval '1 hour'
+        where id = ${sessionId}`;
+        const empty = await request(app, 'GET', path, { token });
+        expect(empty.body).toEqual({ items: [], nextCursor: null });
+        const foreign = await request(app, 'GET', path, { token: harness.tokens.own_b });
+        expect(foreign.status).toBe(404);
+        await harness.adminSql`update control.managed_sessions set history_expires_at = clock_timestamp() - interval '1 second'
+        where id = ${sessionId}`;
+        expect((await request(app, 'GET', path, { token })).status).toBe(503);
+        expect(harness.providers.state.calls.slice(callsBefore)).toHaveLength(0);
+      },
+    );
+  });
+
   it('returns an empty page without starting a runtime when opencodeSessionId is null', async () => {
     let readerCalled = false;
     await withHarness(

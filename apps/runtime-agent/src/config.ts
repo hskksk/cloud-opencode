@@ -3,6 +3,7 @@ import {
   OperationIdSchema,
   RuntimeGenerationSchema,
   RuntimeIdSchema,
+  ScopedTurnBootstrapSchema,
   SessionIdSchema,
 } from '@cloud-opencode/contracts';
 
@@ -17,6 +18,7 @@ export const RuntimeAgentConfigSchema = z.object({
   runtimeGeneration: RuntimeGenerationSchema,
   operationId: OperationIdSchema.optional(),
   runtimeToken: nonEmptyString,
+  scopedTurn: ScopedTurnBootstrapSchema.optional(),
   controlPlaneUrl: nonEmptyString,
   opencodePassword: nonEmptyString,
   opencodePort: z.number().int().min(1).max(65535).default(4096),
@@ -118,6 +120,37 @@ export function loadRuntimeAgentConfigFromEnv(env: NodeJS.ProcessEnv): RuntimeAg
   const idleTimeoutMs = parseIntValue(env, 'IDLE_TIMEOUT_MS') ?? 600_000;
   const modelCatalogWaitMs = parseIntValue(env, 'OPENCODE_MODEL_CATALOG_WAIT_MS') ?? 10_000;
 
+  const {
+    RUNTIME_TURN_ID,
+    TURN_DEADLINE_AT,
+    DB_DIRTY,
+    EXPECTED_CURSOR_JSON,
+    RECOVERY_TARGET_JSON,
+  } = env;
+  const scopedSettings = [
+    RUNTIME_TURN_ID,
+    TURN_DEADLINE_AT,
+    DB_DIRTY,
+    EXPECTED_CURSOR_JSON,
+    RECOVERY_TARGET_JSON,
+  ];
+  const scopedTurn = scopedSettings.some((value) => value !== undefined)
+    ? {
+        turnId: RUNTIME_TURN_ID,
+        deadlineAt: TURN_DEADLINE_AT,
+        opencodeSessionId: env.RUNTIME_OPENCODE_SESSION_ID,
+        dbDirty: DB_DIRTY === '1' ? true : DB_DIRTY === '0' ? false : undefined,
+        expectedCursor:
+          EXPECTED_CURSOR_JSON === undefined
+            ? undefined
+            : (JSON.parse(EXPECTED_CURSOR_JSON) as unknown),
+        recoveryTarget:
+          RECOVERY_TARGET_JSON === undefined
+            ? undefined
+            : (JSON.parse(RECOVERY_TARGET_JSON) as unknown),
+      }
+    : undefined;
+
   return parseRuntimeAgentConfig({
     driveRoot: env.RUNTIME_DRIVE_ROOT ?? env.DRIVE_ROOT ?? '/vol',
     agentHost: env.RUNTIME_AGENT_HOST ?? '0.0.0.0',
@@ -129,6 +162,7 @@ export function loadRuntimeAgentConfigFromEnv(env: NodeJS.ProcessEnv): RuntimeAg
       ? {}
       : { operationId: operationIdRaw }),
     runtimeToken: required(env, 'RUNTIME_TOKEN'),
+    scopedTurn,
     controlPlaneUrl: required(env, 'CONTROL_PLANE_URL'),
     opencodePassword: required(env, 'OPENCODE_PASSWORD'),
     opencodePort: parsePort(env.OPENCODE_PORT ?? '4096', 'OPENCODE_PORT'),
