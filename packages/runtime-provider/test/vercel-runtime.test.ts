@@ -337,6 +337,20 @@ describe('VercelSandboxBackend mapping', () => {
         ],
       },
     });
+    const policy = f.createParams[0]?.networkPolicy as {
+      allow: Record<string, Array<{ match?: { path?: { regex?: string } } }>>;
+    };
+    const path = new RegExp(policy.allow['api.github.com']?.[0]?.match?.path?.regex ?? '');
+    expect(path.test('/repos/example/repo/issues/1')).toBe(true);
+    for (const other of [
+      '/repos/example/repo-other/issues',
+      '/repos/example/repo/../private/issues',
+      '/repos/example/repo/%2e%2e/private/issues',
+      '/repos/example/repo%2f..%2fprivate/issues',
+      '/graphql',
+    ]) {
+      expect(path.test(other)).toBe(false);
+    }
   });
 
   it('blocks uncredentialed opencode.ai paths when no brokered key is configured', async () => {
