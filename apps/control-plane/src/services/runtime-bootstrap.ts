@@ -18,6 +18,7 @@ import { deriveRuntimeToken, type ControlPlaneConfig } from '../config.js';
 import { driveNameForSession, sandboxNameForSession } from './runtime-service.js';
 
 export const OPENCODE_API_KEY_PLACEHOLDER = 'brokered-by-egress';
+export const GH_TOKEN_PLACEHOLDER = 'brokered-by-egress';
 
 export function volumeNameForVolume(sessionId: string, volume: VolumeRow): string {
   return volume.providerRef ?? driveNameForSession(sessionId);
@@ -63,8 +64,13 @@ export function buildBootstrapConfig(
     controlPlaneUrl: config.controlPlaneUrl,
     ...(model ? { model } : {}),
     allowedModels: [...config.allowedModels],
-    ...(config.opencodeGoApiKey
-      ? { extraEnv: { OPENCODE_API_KEY: OPENCODE_API_KEY_PLACEHOLDER } }
+    ...(config.opencodeGoApiKey || config.githubToken
+      ? {
+          extraEnv: {
+            ...(config.opencodeGoApiKey ? { OPENCODE_API_KEY: OPENCODE_API_KEY_PLACEHOLDER } : {}),
+            ...(config.githubToken ? { GH_TOKEN: GH_TOKEN_PLACEHOLDER } : {}),
+          },
+        }
       : {}),
     readinessTimeoutMs: 60_000,
     readinessPollIntervalMs: 200,
@@ -106,6 +112,7 @@ export function buildEnsureRuntimeInput(input: {
       new URL(config.controlPlaneUrl).hostname.toLowerCase(),
       'opencode.ai',
       'github.com',
+      ...(config.githubToken ? ['api.github.com'] : []),
     ]),
   ];
   const githubAllowedRepositories = buildGithubAllowedRepositories(session, config);

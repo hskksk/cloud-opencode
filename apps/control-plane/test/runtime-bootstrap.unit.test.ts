@@ -38,6 +38,14 @@ const volume = {
 };
 
 describe('runtime bootstrap egress settings', () => {
+  it('keeps Git push disabled unless explicitly enabled', () => {
+    expect(configWith().githubAllowPush).toBe(false);
+    expect(configWith().githubAllowPrCreate).toBe(false);
+    expect(configWith({ GITHUB_ALLOW_PUSH: 'true' }).githubAllowPush).toBe(true);
+    expect(configWith({ GITHUB_ALLOW_PR_CREATE: 'true' }).githubAllowPrCreate).toBe(true);
+    expect(() => configWith({ GITHUB_ALLOW_PUSH: 'yes' })).toThrow('GITHUB_ALLOW_PUSH');
+    expect(() => configWith({ GITHUB_ALLOW_PR_CREATE: 'yes' })).toThrow('GITHUB_ALLOW_PR_CREATE');
+  });
   it('loads OPENCODE_GO_API_KEY for egress brokering and places only a placeholder in bootstrap env', () => {
     const config = configWith({ OPENCODE_GO_API_KEY: 'go-secret' });
     expect(config.opencodeGoApiKey).toBe('go-secret');
@@ -61,6 +69,9 @@ describe('runtime bootstrap egress settings', () => {
       GITHUB_ALLOWED_REPOSITORIES: 'own_a:Example/Repo, *:shared/library',
     });
     expect(config.githubToken).toBe('gh-secret');
+    expect(buildBootstrapConfig(session as never, 'ses_1', 1, config).extraEnv).toEqual({
+      GH_TOKEN: 'brokered-by-egress',
+    });
 
     const input = buildEnsureRuntimeInput({
       config,
@@ -68,7 +79,12 @@ describe('runtime bootstrap egress settings', () => {
       runtime: runtime as never,
       volume: volume as never,
     });
-    expect(input.allowedDomains).toEqual(['cp.example', 'opencode.ai', 'github.com']);
+    expect(input.allowedDomains).toEqual([
+      'cp.example',
+      'opencode.ai',
+      'github.com',
+      'api.github.com',
+    ]);
     expect(input.githubAllowedRepositories).toEqual(['shared/library', 'example/repo']);
     expect(JSON.stringify(input)).not.toContain('gh-secret');
     expect(
