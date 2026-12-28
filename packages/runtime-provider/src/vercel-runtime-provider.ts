@@ -64,6 +64,7 @@ function isFsNotFoundError(error: unknown): boolean {
 export const OPENCODE_AI_DOMAIN = 'opencode.ai';
 export const OPENCODE_BROKERED_INFERENCE_PATHS = ['/inference/openai/', '/inference/go/'] as const;
 export const GITHUB_DOMAIN = 'github.com';
+export const GITHUB_API_DOMAIN = 'api.github.com';
 
 function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -97,6 +98,26 @@ export function buildVercelNetworkPolicy(options: {
     ),
   ];
   for (const domain of domains) {
+    if (domain === GITHUB_API_DOMAIN) {
+      const rules: NetworkPolicyRule[] = [];
+      if (githubToken) {
+        for (const repository of githubRepositories) {
+          rules.push({
+            match: {
+              method: ['GET'],
+              // Reject encoded separators and dot segments before upstream routing.
+              path: { regex: `^/repos/${escapeRegex(repository)}(?:/[a-zA-Z0-9_-]+)*/?$` },
+            },
+            transform: [{ headers: { authorization: `Bearer ${githubToken}` } }],
+          });
+        }
+      }
+      // GraphQL is deliberately not forwarded: URL-based rules cannot enforce
+      // per-owner repository access for its request body.
+      rules.push({ response: { statusCode: 403 } });
+      allow[domain] = rules;
+      continue;
+    }
     if (domain === GITHUB_DOMAIN) {
       const rules: NetworkPolicyRule[] = [];
       if (githubToken && githubToken.length > 0) {

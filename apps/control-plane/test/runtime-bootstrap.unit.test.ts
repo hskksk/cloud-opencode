@@ -61,6 +61,9 @@ describe('runtime bootstrap egress settings', () => {
       GITHUB_ALLOWED_REPOSITORIES: 'own_a:Example/Repo, *:shared/library',
     });
     expect(config.githubToken).toBe('gh-secret');
+    expect(buildBootstrapConfig(session as never, 'ses_1', 1, config).extraEnv).toEqual({
+      GH_TOKEN: 'brokered-by-egress',
+    });
 
     const input = buildEnsureRuntimeInput({
       config,
@@ -68,7 +71,12 @@ describe('runtime bootstrap egress settings', () => {
       runtime: runtime as never,
       volume: volume as never,
     });
-    expect(input.allowedDomains).toEqual(['cp.example', 'opencode.ai', 'github.com']);
+    expect(input.allowedDomains).toEqual([
+      'cp.example',
+      'opencode.ai',
+      'github.com',
+      'api.github.com',
+    ]);
     expect(input.githubAllowedRepositories).toEqual(['shared/library', 'example/repo']);
     expect(JSON.stringify(input)).not.toContain('gh-secret');
     expect(

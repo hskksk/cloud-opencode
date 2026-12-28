@@ -310,6 +310,35 @@ describe('VercelSandboxBackend mapping', () => {
     });
   });
 
+  it('brokers read-only REST for allowed repos and rejects all other API paths', async () => {
+    const f = makeBackend({ githubToken: 'gh-secret' });
+    await f.backend.create({
+      name: 'sandbox-1',
+      region: 'hnd1',
+      mounts: {},
+      tags: {},
+      timeoutMs: 60_000,
+      ports: [8080],
+      allowedDomains: ['api.github.com'],
+      githubAllowedRepositories: ['example/repo', 'bad repo'],
+      image,
+    });
+    expect(f.createParams[0]?.networkPolicy).toEqual({
+      allow: {
+        'api.github.com': [
+          {
+            match: {
+              method: ['GET'],
+              path: { regex: '^/repos/example/repo(?:/[a-zA-Z0-9_-]+)*/?$' },
+            },
+            transform: [{ headers: { authorization: 'Bearer gh-secret' } }],
+          },
+          { response: { statusCode: 403 } },
+        ],
+      },
+    });
+  });
+
   it('blocks uncredentialed opencode.ai paths when no brokered key is configured', async () => {
     const f = makeBackend();
     await f.backend.create({

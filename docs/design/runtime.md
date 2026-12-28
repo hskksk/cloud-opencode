@@ -177,6 +177,8 @@ GitHub token と OpenCode Go API キーは Vercel の secret 環境変数に置�
 
 実装は `packages/runtime-provider/src/vercel-runtime-provider.ts` の `buildVercelNetworkPolicy` と `VercelSandboxBackend.create` が `Sandbox.create({ networkPolicy })` に渡す。Control Plane は `OPENCODE_GO_API_KEY` がある場合、runtime-agent 向けに `OPENCODE_API_KEY=brokered-by-egress` を placeholder として渡し、runtime-agent はそれを `opencode serve` の子プロセスへ渡す。実キーは Control Plane の Vercel secret にだけ存在する。GitHub は `GITHUB_TOKEN` を network policy にだけ渡し、Session の `buildEnsureRuntimeInput` が owner と `*` の `GITHUB_ALLOWED_REPOSITORIES` から `githubAllowedRepositories` を組み立てる。credential brokering が成立しない場合は一時的な server 側注入へ fallback せず、設計をレビューしてから扱いを決める。
 
+GitHub REST API では `GH_TOKEN=brokered-by-egress` を非秘密の placeholder として OpenCode に渡し、許可リポジトリの `/repos/{owner}/{repo}` 配下への GET にだけ実トークンを注入する。パスは英数字・ハイフン・アンダースコアのセグメントに限定し、未一致の API パスは 403 とする。`gh api repos/{owner}/{repo}/issues` などは対象だが、GraphQL、書き込み、Git push は未対応。特に `gh issue list` / `gh pr view` は GraphQL を使うため、現段階では使えない。GraphQL を許可するには、リクエスト単位でオーナー別のリポジトリ境界を検証する別の仕組みが必要。
+
 GitHub token は必要 repository への内容 read に限定し、許可リストと network path matcher の両方で対象を制限する。OpenCode Go は Workspace の API キー / service account を使い、選択した Go plan がその key 種別を cover すること、利用上限、privacy 設定を確認する。clone 完了後に GitHub transform を削除する live policy 更新は、更新が live / saved で非原子的な点を検証したうえで MVP の追加 hardening とする。初版は対象 repository 以外には token を注入しない rule を必須とし、clone 後の fetch / pull の認証は保証しない。
 
 Vercel / Supabase を東京に配置しても、LLM 側の処理 region・model 別の保持期間まで東京になるとは限らないため、OpenCode Go の model 別 privacy / retention を別のデータ所在条件として確認する。
