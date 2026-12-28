@@ -2,7 +2,7 @@ begin;
 
 create extension if not exists pgtap with schema extensions;
 
-select extensions.plan(29);
+select extensions.plan(33);
 
 -- Setup as migration/admin role (postgres has BYPASSRLS locally).
 insert into control.owners (id, name) values
@@ -349,6 +349,54 @@ select extensions.lives_ok(
     delete from control.turns where id = 'trn_2'
   $$,
   'Turn delete succeeds after clearing active_turn_id'
+);
+
+select extensions.throws_ok(
+  $$
+    update control.managed_sessions
+    set recover_turn_id = 'trn_b1', db_dirty = true
+    where id = 'ses_a'
+  $$,
+  '23503',
+  'insert or update on table "managed_sessions" violates foreign key constraint "managed_sessions_recovery_turn_fkey"',
+  'recovery cannot reference a Turn from another Session'
+);
+
+select extensions.lives_ok(
+  $$
+    insert into control.turns (
+      id, session_id, owner_id, runtime_id, runtime_generation,
+      status, ended_at, input_text, opencode_user_message_id
+    ) values
+      ('trn_legacy_a', 'ses_a', 'own_a', 'rtm_a1', 1, 'completed', now(), 'a', 'legacy_a'),
+      ('trn_legacy_b', 'ses_a', 'own_a', 'rtm_a1', 1, 'completed', now(), 'b', 'legacy_b')
+  $$,
+  'legacy Turns can share a Runtime and omit the new columns'
+);
+
+select extensions.lives_ok(
+  $$
+    insert into control.turns (
+      id, session_id, owner_id, runtime_id, runtime_generation, execution_mode,
+      deadline_at, status, ended_at, input_text, opencode_user_message_id
+    ) values (
+      'trn_scoped_a', 'ses_a', 'own_a', 'rtm_a2', 2, 'scoped',
+      now(), 'completed', now(), 'a', 'scoped_a'
+    )
+  $$,
+  'a scoped Turn can reserve a Runtime with a matching generation'
+);
+
+select extensions.throws_ok(
+  $$
+    insert into control.turns (
+      id, session_id, owner_id, runtime_id, runtime_generation, execution_mode,
+      deadline_at, input_text, opencode_user_message_id
+    ) values ('trn_scoped_b', 'ses_a', 'own_a', 'rtm_a2', 2, 'scoped', now(), 'b', 'scoped_b')
+  $$,
+  '23505',
+  'duplicate key value violates unique constraint "turns_scoped_runtime_idx"',
+  'another scoped Turn cannot reuse that Runtime'
 );
 
 select * from extensions.finish();
