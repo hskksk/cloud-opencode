@@ -16,6 +16,14 @@ function makeConfig() {
 }
 
 describe('buildOpencodeServeEnv', () => {
+  it('uses persistent mise shims for non-interactive agent commands', () => {
+    const env = buildOpencodeServeEnv(makeConfig(), createDrivePaths('/vol'), {
+      PATH: '/usr/bin:/bin',
+    });
+    expect(env.MISE_DATA_DIR).toBe('/vol/home/.local/share/mise');
+    expect(env.PATH).toBe('/vol/home/.local/share/mise/shims:/usr/bin:/bin');
+  });
+
   it('passes the non-secret OPENCODE_API_KEY placeholder to opencode serve', () => {
     const env = buildOpencodeServeEnv(makeConfig(), createDrivePaths('/vol'), {
       PATH: '/usr/bin',
