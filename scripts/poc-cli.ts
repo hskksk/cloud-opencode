@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { stripVTControlCharacters } from 'node:util';
+import { isOpencodeExecutionTerminalType } from '../packages/contracts/src/opencode.js';
 import { ModelRefSchema } from '../packages/contracts/src/common.js';
 import { ProblemCodeSchema, type ProblemCode } from '../packages/contracts/src/errors.js';
 import {
@@ -957,6 +958,7 @@ async function runSend(
   const sessionPath = `/v1/sessions/${sessionId}`;
   let turnId: string | null = null;
   let wroteText = false;
+  let announcedFinalizing = false;
 
   try {
     const response = await api(`${sessionPath}/messages`, {
@@ -993,6 +995,12 @@ async function runSend(
           .join('');
         stdout(printable);
         wroteText ||= printable.length > 0;
+      },
+      (event) => {
+        if (args.json || announcedFinalizing || event.event !== 'opencode.event') return;
+        if (!isOpencodeExecutionTerminalType(event.data.type)) return;
+        announcedFinalizing = true;
+        stderr(`Turn ${turnId}: finalizing (stopping Sandbox)\n`);
       },
     );
     emit(args, stdout, { sessionId, turnId, ...terminal }, () => {

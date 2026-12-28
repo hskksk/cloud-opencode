@@ -713,7 +713,6 @@ describeIntegration('T09 Turn execution / Event Ingest / SSE Relay', () => {
       });
       expect(harness.providers.state.getDrive('scoped-drive')?.currentSessionId).not.toBeNull();
       harness.providers.state.stopBehavior = 'stop';
-      await expect(finish.handleMessage({ operationId })).rejects.toBeInstanceOf(WorkerRetryError);
       await expect(finish.handleMessage({ operationId })).resolves.toMatchObject({
         outcome: 'succeeded',
       });

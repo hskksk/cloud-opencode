@@ -131,6 +131,52 @@ describe('public journal client', () => {
     expect(h.inspect).toHaveBeenCalled();
   });
 
+  it('shows cleanup progress after the execution terminal event until turn terminal', () => {
+    const record = (seq: number, event: string, data: unknown) =>
+      journalEvent({ id: String(seq), event, data: JSON.stringify(data) })!;
+    let projection = emptyProjection();
+    projection = project(
+      projection,
+      0,
+      record(0, 'turn.accepted', {
+        turnId: turn.id,
+        eventsUrl: turn.eventsUrl,
+        acceptedAt: at,
+      }).event,
+    );
+    projection = project(
+      projection,
+      1,
+      record(1, 'turn.started', {
+        opencodeSessionId: 'oc_1',
+        opencodeUserMessageId: 'msg_user',
+      }).event,
+    );
+    projection = project(
+      projection,
+      2,
+      record(2, 'opencode.event', {
+        id: 'execution',
+        created: 1,
+        type: 'session.execution.succeeded',
+        data: {},
+      }).event,
+    );
+    expect(projection.status).toBe('running');
+    expect(projection.progress).toBe('後片付け中です（Sandbox を停止しています）');
+    projection = project(
+      projection,
+      3,
+      record(3, 'turn.completed', {
+        status: 'completed',
+        reason: null,
+        lastSeq: 3,
+      }).event,
+    );
+    expect(projection.status).toBe('completed');
+    expect(projection.progress).toBeUndefined();
+  });
+
   it('keeps filling a terminal Turn after unexpected EOF until its final seq arrives', async () => {
     const h = harness();
     h.open
