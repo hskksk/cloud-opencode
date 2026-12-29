@@ -1,3 +1,14 @@
+locals {
+  # Keep fallback durations aligned with parseTurnLimits in the Control Plane.
+  control_plane_timeouts = {
+    for key, default_ms in { TURN_TIMEOUT_MS = 1500000, SANDBOX_TIMEOUT_MS = 1800000 } : key => (
+      try(trimspace(var.control_plane_config[key].value), "") == ""
+      ? default_ms
+      : try(tonumber(trimspace(var.control_plane_config[key].value)), null)
+    )
+  }
+}
+
 resource "vercel_project" "control_plane" {
   team_id                                           = var.vercel_team_id
   name                                              = "cloud-opencode-control-plane"
@@ -31,6 +42,17 @@ resource "vercel_project" "control_plane" {
       preview_deployment_suffix,
       skew_protection,
     ]
+
+    precondition {
+      condition = try(
+        alltrue([
+          for milliseconds in values(local.control_plane_timeouts) :
+          milliseconds > 0 && milliseconds <= 9007199254740991 && floor(milliseconds) == milliseconds
+        ]) && local.control_plane_timeouts.TURN_TIMEOUT_MS < local.control_plane_timeouts.SANDBOX_TIMEOUT_MS,
+        false,
+      )
+      error_message = "Use positive integer milliseconds with TURN_TIMEOUT_MS below SANDBOX_TIMEOUT_MS. The scoped defaults are 25 and 30 minutes."
+    }
 
     postcondition {
       condition     = self.id == var.control_plane_project_id
