@@ -1,7 +1,11 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Session, Turn, TurnList } from '@cloud-opencode/contracts/public-api';
+import type {
+  SessionResponse as Session,
+  Turn,
+  TurnList,
+} from '@cloud-opencode/contracts/public-api';
 import { apiJson, apiQuery, ConsoleApiError, sessionPath } from '../api';
 import { TURN_TERMINAL_STATUSES } from '@cloud-opencode/contracts/public-api';
 import { mergeById } from './presentation';

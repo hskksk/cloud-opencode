@@ -10,3 +10,4 @@ export * from './schema.js';
 export * from './session.js';
 export * from './turn.js';
 export * from './utils.js';
+export * from './message-cache.js';

@@ -99,3 +99,7 @@ export function deriveEventId(...parts: readonly string[]): EventId {
   const digest = createHash('sha256').update(parts.join('\u0000')).digest('hex').slice(0, 26);
   return EventIdSchema.parse(`evt_${digest}`);
 }
+
+export function scopedSandboxName(sessionId: string): string {
+  return `co-sbx-scoped-${sessionId.toLowerCase()}`;
+}

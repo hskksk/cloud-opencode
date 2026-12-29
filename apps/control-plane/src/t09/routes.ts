@@ -2,13 +2,13 @@ import { ZodError, type ZodType } from 'zod';
 import type { Context, Hono } from 'hono';
 import {
   EventBatchRequestSchema,
+  ScopedRecoveryRequestSchema,
+  ScopedRecoveryResponseSchema,
   EventBatchResponseSchema,
-  HeartbeatRequestSchema,
-  IdleRequestSchema,
-  IdleResponseSchema,
   PromptAcceptedRequestSchema,
   PromptAcceptedResponseSchema,
   RuntimeReadyRequestSchema,
+  TurnTimeoutRequestSchema,
   SendMessageRequestSchema,
   type SendMessageRequest,
 } from '@cloud-opencode/contracts';
@@ -27,7 +27,6 @@ import { InternalApiError, internalProblemResponse, isInternalApiError } from '.
 import { RuntimeAgentConversationHistoryReader } from './history-reader.js';
 import type { RealtimeWakeService } from './realtime.js';
 import { NoopRealtimeWakeService } from './realtime.js';
-import { TurnReconciliationCoordinator } from './reconcile.js';
 import {
   TurnEventsRelayServiceImpl,
   sseResponseHeaders,
@@ -57,7 +56,6 @@ export interface T09Services {
   readonly turnApi: TurnApiServiceImpl;
   readonly relay: TurnEventsRelayServiceImpl;
   readonly internal: InternalIngestServiceImpl;
-  readonly coordinator: TurnReconciliationCoordinator;
 }
 
 function defaultPublishOutbox(
@@ -107,14 +105,6 @@ export function createT09Services(
     logger,
     ...(options.relayTiming ? { timing: options.relayTiming } : {}),
   });
-  const coordinator = new TurnReconciliationCoordinator({
-    db: container.db,
-    config: container.config,
-    realtime,
-    logger,
-    ...(options.fetch ? { fetch: options.fetch } : {}),
-    ...(options.reconcileTimeoutMs !== undefined ? { timeoutMs: options.reconcileTimeoutMs } : {}),
-  });
   const turnApi = new TurnApiServiceImpl({
     db: container.db,
     config: container.config,
@@ -126,11 +116,10 @@ export function createT09Services(
     db: container.db,
     config: container.config,
     realtime,
-    coordinator,
     publishOutbox,
     logger,
   });
-  return { turnApi, relay, internal, coordinator };
+  return { turnApi, relay, internal };
 }
 
 export function createRuntimeAgentHistoryReader(
@@ -291,18 +280,6 @@ export function createT09RouteExtensions(
         }),
       );
 
-      app.post('/internal/v1/runtimes/:runtimeId/heartbeat', async (c) =>
-        handleInternal(c, logger, async () => {
-          const body = await readInternalJson(c, HeartbeatRequestSchema);
-          await internal.heartbeat(
-            c.req.param('runtimeId'),
-            body,
-            bearerTokenFromHeader(c.req.header('authorization')),
-          );
-          return jsonResponse({ ok: true }, { status: 200 });
-        }),
-      );
-
       app.post('/internal/v1/runtimes/:runtimeId/turns/:turnId/prompt-accepted', async (c) =>
         handleInternal(c, logger, async () => {
           const body = await readInternalJson(c, PromptAcceptedRequestSchema);
@@ -316,6 +293,31 @@ export function createT09RouteExtensions(
         }),
       );
 
+      app.post('/internal/v1/runtimes/:runtimeId/turns/:turnId/timeout', async (c) =>
+        handleInternal(c, logger, async () => {
+          const body = await readInternalJson(c, TurnTimeoutRequestSchema);
+          await internal.timeout(
+            c.req.param('runtimeId'),
+            c.req.param('turnId'),
+            body,
+            bearerTokenFromHeader(c.req.header('authorization')),
+          );
+          return jsonResponse({ ok: true }, { status: 200 });
+        }),
+      );
+
+      app.post('/internal/v1/runtimes/:runtimeId/recovery-complete', async (c) =>
+        handleInternal(c, logger, async () => {
+          const body = await readInternalJson(c, ScopedRecoveryRequestSchema);
+          const result = await internal.recoveryComplete(
+            c.req.param('runtimeId'),
+            body,
+            bearerTokenFromHeader(c.req.header('authorization')),
+          );
+          return jsonResponse(ScopedRecoveryResponseSchema.parse(result), { status: 200 });
+        }),
+      );
+
       app.post('/internal/v1/runtimes/:runtimeId/events:batch', async (c) =>
         handleInternal(c, logger, async () => {
           const body = await readInternalJson(c, EventBatchRequestSchema);
@@ -325,18 +327,6 @@ export function createT09RouteExtensions(
             bearerTokenFromHeader(c.req.header('authorization')),
           );
           return jsonResponse(EventBatchResponseSchema.parse(result), { status: 200 });
-        }),
-      );
-
-      app.post('/internal/v1/runtimes/:runtimeId/idle', async (c) =>
-        handleInternal(c, logger, async () => {
-          const body = await readInternalJson(c, IdleRequestSchema);
-          const result = await internal.idle(
-            c.req.param('runtimeId'),
-            body,
-            bearerTokenFromHeader(c.req.header('authorization')),
-          );
-          return jsonResponse(IdleResponseSchema.parse(result), { status: 200 });
         }),
       );
 

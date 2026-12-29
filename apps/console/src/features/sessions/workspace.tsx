@@ -5,7 +5,7 @@ import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import { TurnIdSchema } from '@cloud-opencode/contracts/id-schemas';
-import type { Session } from '@cloud-opencode/contracts/public-api';
+import type { SessionResponse as Session } from '@cloud-opencode/contracts/public-api';
 import { signInRequiredEvent, signOutEvent } from '../api';
 import { clearDrafts } from '../chat/composer';
 import { CreateSession } from './create-session';

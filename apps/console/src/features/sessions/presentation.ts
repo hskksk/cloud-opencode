@@ -1,7 +1,7 @@
 import type {
   FailureReason,
   RuntimeState,
-  Session,
+  SessionResponse as Session,
   SessionPhase,
   TurnStatus,
 } from '@cloud-opencode/contracts/public-api';

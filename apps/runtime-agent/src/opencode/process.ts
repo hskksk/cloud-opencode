@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { GH_TOKEN_PLACEHOLDER } from '@cloud-opencode/contracts';
 import {
   FIXED_OPENCODE_VERSION,
   OpenCodeAdapterError,
@@ -65,6 +66,7 @@ export function buildOpenCodeChildEnv(
 ): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(opencodeEnv)) {
+    if (key === 'GH_TOKEN' && value !== GH_TOKEN_PLACEHOLDER) continue;
     if ((FORBIDDEN_CHILD_ENV_KEYS as readonly string[]).includes(key)) {
       continue;
     }
@@ -74,9 +76,14 @@ export function buildOpenCodeChildEnv(
   return env;
 }
 
+export interface OpenCodeStopResult {
+  readonly processExited: boolean;
+  readonly forced: boolean;
+}
+
 export interface OpenCodeProcessController {
   start(): void;
-  stop(): Promise<void>;
+  stop(): Promise<OpenCodeStopResult>;
   isRunning(): boolean;
   getPid(): number | undefined;
   setUnexpectedExitListener(listener: (info: { reason: string }) => void): void;
@@ -103,6 +110,9 @@ export class OpenCodeProcessManager implements OpenCodeProcessController {
   private readonly spawner: ProcessSpawner;
   private child: SpawnedChildProcess | null = null;
   private stopping = false;
+  private confirmedExit = true;
+  private forcedExit = false;
+  private stopPromise: Promise<OpenCodeStopResult> | null = null;
   private exitReported = false;
   private exitWaiters: Array<() => void> = [];
   private unexpectedExitListener: ((info: { reason: string }) => void) | null = null;
@@ -128,6 +138,9 @@ export class OpenCodeProcessManager implements OpenCodeProcessController {
     });
     const childEnv = buildOpenCodeChildEnv(this.options.opencodeEnv, spec.env.OPENCODE_PASSWORD);
     this.stopping = false;
+    this.confirmedExit = false;
+    this.forcedExit = false;
+    this.stopPromise = null;
     this.exitReported = false;
     const child = this.spawner.spawn(spec.command, spec.args, {
       cwd: this.options.cwd,
@@ -148,6 +161,8 @@ export class OpenCodeProcessManager implements OpenCodeProcessController {
   ): void {
     const wasChild = this.child !== null;
     this.child = null;
+    this.confirmedExit = codeOrReason !== 'error';
+    this.forcedExit ||= signalOrError === 'SIGKILL';
     for (const resolve of this.exitWaiters.splice(0)) {
       resolve();
     }
@@ -173,28 +188,27 @@ export class OpenCodeProcessManager implements OpenCodeProcessController {
     return this.child?.pid;
   }
 
-  async stop(): Promise<void> {
+  stop(): Promise<OpenCodeStopResult> {
+    this.stopPromise ??= this.stopChild();
+    return this.stopPromise;
+  }
+
+  private async stopChild(): Promise<OpenCodeStopResult> {
     const child = this.child;
-    if (child === null) {
-      return;
-    }
-    if (this.stopping) {
-      await this.waitForExit(Math.max(this.options.killTimeoutMs ?? 5_000, 100));
-      return;
-    }
+    if (child === null) return { processExited: this.confirmedExit, forced: this.forcedExit };
     this.stopping = true;
     const timeoutMs = this.options.killTimeoutMs ?? 5_000;
-    child.kill('SIGTERM');
-    if (await this.waitForExit(timeoutMs)) {
+    try {
+      child.kill('SIGTERM');
+      if (!(await this.waitForExit(timeoutMs))) {
+        this.forcedExit = true;
+        child.kill('SIGKILL');
+        await this.waitForExit(timeoutMs);
+      }
+      return { processExited: this.confirmedExit, forced: this.forcedExit };
+    } finally {
       this.stopping = false;
-      return;
     }
-    child.kill('SIGKILL');
-    if (!(await this.waitForExit(timeoutMs))) {
-      // Do not report a stop as clean if the child never emitted an exit event.
-      this.child = null;
-    }
-    this.stopping = false;
   }
 
   private async waitForExit(timeoutMs: number): Promise<boolean> {
