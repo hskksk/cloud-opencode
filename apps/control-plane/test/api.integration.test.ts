@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { Hono } from 'hono';
 import {
   ProblemSchema,
-  SessionListSchema,
-  SessionSchema,
+  SessionListResponseSchema,
+  ScopedSessionSchema,
   type Session,
 } from '@cloud-opencode/contracts';
 import { createPublicApiHandler, type VercelHandler } from '../src/functions/public-api.js';
@@ -82,7 +82,7 @@ describeIntegration('control-plane public API integration', () => {
         token: harness.tokens.own_a,
       });
       expect(list.status).toBe(200);
-      expect(SessionListSchema.parse(list.body).items).toEqual([]);
+      expect(SessionListResponseSchema.parse(list.body).items).toEqual([]);
 
       const relative = new Request('https://api.test/v1/health', {
         headers: { host: 'cloud-opencode-test.vercel.app' },
@@ -178,7 +178,7 @@ describeIntegration('control-plane public API integration', () => {
         body: createBody,
       });
       expect(created.status).toBe(201);
-      const session = SessionSchema.parse(created.body);
+      const session = ScopedSessionSchema.parse(created.body);
       expect(created.headers.get('location')).toBe(`/v1/sessions/${session.id}`);
       expect(session).toMatchObject({
         ownerId: 'own_a',
@@ -191,11 +191,6 @@ describeIntegration('control-plane public API integration', () => {
         source: { type: 'git', url: 'https://github.com/example/repo.git', ref: 'main' },
         network: { domains: ['api.example.com'] },
         metadata: { env: 'test' },
-        runtime: {
-          state: 'stopped',
-          generation: null,
-          sandboxSessionId: null,
-        },
       });
       expect(session.volume).toMatchObject({ provider: 'vercel_drive', sizeGiB: 5 });
 
@@ -219,7 +214,7 @@ describeIntegration('control-plane public API integration', () => {
         body: createBody,
       });
       expect(replay.status).toBe(201);
-      expect(SessionSchema.parse(replay.body).id).toBe(session.id);
+      expect(ScopedSessionSchema.parse(replay.body).id).toBe(session.id);
       expect(harness.queue.accepted).toHaveLength(1);
       const counts = await harness.adminSql`
         select
@@ -268,7 +263,7 @@ describeIntegration('control-plane public API integration', () => {
         body: { title: 'Owner B' },
       });
       expect(ownerBSession.status).toBe(201);
-      expect(SessionSchema.parse(ownerBSession.body).ownerId).toBe('own_b');
+      expect(ScopedSessionSchema.parse(ownerBSession.body).ownerId).toBe('own_b');
     });
   });
 
@@ -279,13 +274,13 @@ describeIntegration('control-plane public API integration', () => {
         body: { title: 'Editable', metadata: { a: '1' } },
       });
       expect(created.status).toBe(201);
-      const sessionId = SessionSchema.parse(created.body).id;
+      const sessionId = ScopedSessionSchema.parse(created.body).id;
 
       const getA = await api<Session>(app, 'GET', `/v1/sessions/${sessionId}`, {
         token: harness.tokens.own_a,
       });
       expect(getA.status).toBe(200);
-      expect(SessionSchema.parse(getA.body).title).toBe('Editable');
+      expect(ScopedSessionSchema.parse(getA.body).title).toBe('Editable');
 
       expect(
         (await api(app, 'GET', `/v1/sessions/${sessionId}`, { token: harness.tokens.own_b }))
@@ -308,14 +303,14 @@ describeIntegration('control-plane public API integration', () => {
       ).toBe(404);
       const listB = await api(app, 'GET', '/v1/sessions', { token: harness.tokens.own_b });
       expect(listB.status).toBe(200);
-      expect(SessionListSchema.parse(listB.body)).toEqual({ items: [], nextCursor: null });
+      expect(SessionListResponseSchema.parse(listB.body)).toEqual({ items: [], nextCursor: null });
 
       const patched = await api<Session>(app, 'PATCH', `/v1/sessions/${sessionId}`, {
         token: harness.tokens.own_a,
         body: { title: null, metadata: { replaced: 'yes' } },
       });
       expect(patched.status).toBe(200);
-      expect(SessionSchema.parse(patched.body)).toMatchObject({
+      expect(ScopedSessionSchema.parse(patched.body)).toMatchObject({
         title: null,
         metadata: { replaced: 'yes' },
       });
@@ -323,7 +318,7 @@ describeIntegration('control-plane public API integration', () => {
         token: harness.tokens.own_a,
         body: { metadata: {} },
       });
-      expect(SessionSchema.parse(cleared.body).metadata).toEqual({});
+      expect(ScopedSessionSchema.parse(cleared.body).metadata).toEqual({});
 
       const emptyPatch = await api(app, 'PATCH', `/v1/sessions/${sessionId}`, {
         token: harness.tokens.own_a,
@@ -341,13 +336,13 @@ describeIntegration('control-plane public API integration', () => {
         token: harness.tokens.own_a,
       });
       expect(deleted.status).toBe(202);
-      expect(SessionSchema.parse(deleted.body).phase).toBe('deleting');
+      expect(ScopedSessionSchema.parse(deleted.body).phase).toBe('deleting');
 
       const deleteAgain = await api<Session>(app, 'DELETE', `/v1/sessions/${sessionId}`, {
         token: harness.tokens.own_a,
       });
       expect(deleteAgain.status).toBe(202);
-      expect(SessionSchema.parse(deleteAgain.body).phase).toBe('deleting');
+      expect(ScopedSessionSchema.parse(deleteAgain.body).phase).toBe('deleting');
 
       const deleteOps = await harness.adminSql`
         select count(*)::int as count from control.operations where type = 'session.delete'
@@ -364,7 +359,7 @@ describeIntegration('control-plane public API integration', () => {
         token: harness.tokens.own_a,
       });
       expect(getDeleting.status).toBe(200);
-      expect(SessionSchema.parse(getDeleting.body).phase).toBe('deleting');
+      expect(ScopedSessionSchema.parse(getDeleting.body).phase).toBe('deleting');
       const patchDeleting = await api(app, 'PATCH', `/v1/sessions/${sessionId}`, {
         token: harness.tokens.own_a,
         body: { title: 'nope' },
@@ -374,8 +369,8 @@ describeIntegration('control-plane public API integration', () => {
       const startDeleting = await api(app, 'POST', `/v1/sessions/${sessionId}/runtime/start`, {
         token: harness.tokens.own_a,
       });
-      expect(startDeleting.status).toBe(409);
-      expect(ProblemSchema.parse(startDeleting.body).code).toBe('SESSION_DELETING');
+      expect(startDeleting.status).toBe(410);
+      expect(ProblemSchema.parse(startDeleting.body).code).toBe('RUNTIME_API_GONE');
     });
   });
 
@@ -388,7 +383,7 @@ describeIntegration('control-plane public API integration', () => {
           body: { title: `Session ${index}` },
         });
         expect(created.status).toBe(201);
-        ids.push(SessionSchema.parse(created.body).id);
+        ids.push(ScopedSessionSchema.parse(created.body).id);
       }
       // Session 0/1 remain provisioning; session 2/4 become stopped (volume ready); session 3 deleted.
       await harness.adminSql`
@@ -403,7 +398,7 @@ describeIntegration('control-plane public API integration', () => {
         token: harness.tokens.own_a,
       });
       expect(listAll.status).toBe(200);
-      const page1 = SessionListSchema.parse(listAll.body);
+      const page1 = SessionListResponseSchema.parse(listAll.body);
       expect(page1.items).toHaveLength(2);
       expect(page1.nextCursor).toBeTruthy();
 
@@ -414,7 +409,7 @@ describeIntegration('control-plane public API integration', () => {
         { token: harness.tokens.own_a },
       );
       expect(listPage2.status).toBe(200);
-      const page2 = SessionListSchema.parse(listPage2.body);
+      const page2 = SessionListResponseSchema.parse(listPage2.body);
       expect(page2.items).toHaveLength(2);
       expect(page2.nextCursor).toBeTruthy();
       const listPage3 = await api(
@@ -423,7 +418,7 @@ describeIntegration('control-plane public API integration', () => {
         `/v1/sessions?limit=2&cursor=${encodeURIComponent(page2.nextCursor!)}`,
         { token: harness.tokens.own_a },
       );
-      const page3 = SessionListSchema.parse(listPage3.body);
+      const page3 = SessionListResponseSchema.parse(listPage3.body);
       expect(page3.items).toHaveLength(1);
       expect(page3.nextCursor).toBeNull();
       const seenIds = [...page1.items, ...page2.items, ...page3.items].map((item) => item.id);
@@ -443,7 +438,7 @@ describeIntegration('control-plane public API integration', () => {
         token: harness.tokens.own_a,
       });
       expect(filtered.status).toBe(200);
-      const filteredPage1 = SessionListSchema.parse(filtered.body);
+      const filteredPage1 = SessionListResponseSchema.parse(filtered.body);
       expect(filteredPage1.items).toHaveLength(1);
       expect(filteredPage1.items[0]?.phase).toBe('stopped');
       expect(filteredPage1.nextCursor).toBeTruthy();
@@ -453,7 +448,7 @@ describeIntegration('control-plane public API integration', () => {
         `/v1/sessions?phase=stopped&limit=1&cursor=${encodeURIComponent(filteredPage1.nextCursor!)}`,
         { token: harness.tokens.own_a },
       );
-      const filteredPage2Body = SessionListSchema.parse(filteredPage2.body);
+      const filteredPage2Body = SessionListResponseSchema.parse(filteredPage2.body);
       expect(filteredPage2Body.items).toHaveLength(1);
       expect(filteredPage2Body.items[0]?.id).not.toBe(filteredPage1.items[0]?.id);
       expect(filteredPage2Body.nextCursor).toBeNull();

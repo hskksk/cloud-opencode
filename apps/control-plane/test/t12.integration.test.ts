@@ -308,15 +308,16 @@ describeIntegration('T12 API key operations and ops alerts', () => {
     `;
     await db.adminSql`
       insert into control.turns (
+        deadline_at,
         id, session_id, owner_id, status, dispatch_state, input_text,
         opencode_user_message_id, failure_reason, ended_at, started_at, reconcile_deadline
       )
       values
-        ('trn_failed', 'ses_turn', 'own_alert', 'failed', 'accepted', 'secret prompt',
+        (now(), 'trn_failed', 'ses_turn', 'own_alert', 'failed', 'accepted', 'secret prompt',
          'msg_1', 'journal_sync_failed', now() - interval '1 hour', now() - interval '2 hours', null),
-        ('trn_running', 'ses_rec2', 'own_alert', 'running', 'accepted', 'secret prompt 2',
+        (now(), 'trn_running', 'ses_rec2', 'own_alert', 'running', 'accepted', 'secret prompt 2',
          'msg_2', null, null, now() - interval '2 hours', null),
-        ('trn_reconcile', 'ses_rt', 'own_alert', 'aborting', 'dispatching', 'secret prompt 3',
+        (now(), 'trn_reconcile', 'ses_rt', 'own_alert', 'aborting', 'dispatching', 'secret prompt 3',
          'msg_3', null, null, now() - interval '2 hours', now() - interval '10 minutes')
     `;
     await db.adminSql`

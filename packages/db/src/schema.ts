@@ -157,14 +157,7 @@ export const runtimes = controlSchema.table(
     sandboxNeedsRecreate: boolean('sandbox_needs_recreate').notNull().default(false),
     sandboxDeleteRequestedAt: timestamptz('sandbox_delete_requested_at'),
     state: text('state').notNull().default('starting'),
-    agentEndpoint: text('agent_endpoint'),
-    agentStartedAt: timestamptz('agent_started_at'),
-    heartbeatAt: timestamptz('heartbeat_at'),
-    idleDeadline: timestamptz('idle_deadline'),
-    leaseOwner: text('lease_owner'),
-    leaseExpiresAt: timestamptz('lease_expires_at'),
     opencodeVersion: text('opencode_version'),
-    lastError: text('last_error'),
     endedAt: timestamptz('ended_at'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -181,9 +174,6 @@ export const runtimes = controlSchema.table(
       .on(table.sessionId)
       .where(sql`state <> 'stopped'`),
     index('runtimes_provider_sandbox_name_idx').on(table.provider, table.sandboxName),
-    index('runtimes_active_lease_idx')
-      .on(table.leaseExpiresAt)
-      .where(sql`lease_owner is not null`),
   ],
 );
 
@@ -197,7 +187,7 @@ export const turns = controlSchema.table(
     runtimeGeneration: integer('runtime_generation'),
     status: text('status').notNull().default('pending'),
     dispatchState: text('dispatch_state').notNull().default('queued'),
-    executionMode: text('execution_mode').notNull().default('legacy'),
+    executionMode: text('execution_mode').notNull().default('scoped'),
     deadlineAt: timestamptz('deadline_at'),
     createRequestedAt: timestamptz('create_requested_at'),
     resumeFromSandboxSessionId: text('resume_from_sandbox_session_id'),

@@ -304,9 +304,9 @@ sleep の長さで競合を再現しない。Provider の記録は対象名、ge
 
 ### S19　切替リハーサルと本番切替
 
-- 下記 G1 と F01〜F12 の結果を残す。`scripts/dev-turn-e2e.ts` は新規予約から 2 Turn を
+- 下記 G1 と F01〜F12 の結果を残す。`pnpm dev:turn-e2e` は新規予約から 2 Turn を
   通し、旧 ready 行を直接 INSERT して起動を省略しない。使い捨て DB を指定して
-  `DATABASE_URL="$TEST_DATABASE_URL" pnpm dev:turn-e2e --opencode mock` を実行する。
+  `TEST_DATABASE_URL` を設定して `pnpm dev:turn-e2e` を実行する。
 - 全体検査、旧データからの M1 → M2、切替直前と直後のロールバック演習を行う。
   実施結果に対象 SHA、schema、image digest、所要時間、未確認件数を記載する。
   実装 PR と本番操作は分け、本番操作は下記の条件を確認できる運用者が行う。

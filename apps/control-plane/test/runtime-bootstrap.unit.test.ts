@@ -4,7 +4,6 @@ import { loadConfigFromEnv } from '../src/config.js';
 import {
   OPENCODE_API_KEY_PLACEHOLDER,
   buildBootstrapConfig,
-  buildEnsureRuntimeInput,
   buildGithubAllowedRepositories,
   buildScopedBootstrapInput,
   buildScopedRuntimeInput,
@@ -47,7 +46,7 @@ describe('runtime bootstrap egress settings', () => {
     expect(bootstrap.extraEnv).toEqual({ OPENCODE_API_KEY: OPENCODE_API_KEY_PLACEHOLDER });
     expect(JSON.stringify(bootstrap)).not.toContain('go-secret');
 
-    const input = buildEnsureRuntimeInput({
+    const input = buildScopedRuntimeInput({
       config,
       session: session as never,
       runtime: runtime as never,
@@ -63,7 +62,7 @@ describe('runtime bootstrap egress settings', () => {
     });
     expect(config.githubToken).toBe('gh-secret');
 
-    const input = buildEnsureRuntimeInput({
+    const input = buildScopedRuntimeInput({
       config,
       session: { ...session, ownerId: 'own_a' } as never,
       runtime: runtime as never,
@@ -90,7 +89,7 @@ describe('runtime bootstrap egress settings', () => {
       GITHUB_TOKEN: 'gh-secret',
       GITHUB_ALLOWED_REPOSITORIES: 'own_a:example/repo',
     });
-    const input = buildEnsureRuntimeInput({
+    const input = buildScopedRuntimeInput({
       config,
       session: { ...session, ownerId: 'own_b' } as never,
       runtime: runtime as never,
@@ -120,7 +119,7 @@ describe('runtime bootstrap egress settings', () => {
   });
 
   it('requires stored scoped identity and preserves brokered credentials', () => {
-    const config = configWith({ SANDBOX_MODE: 'scoped', OPENCODE_GO_API_KEY: 'go-secret' });
+    const config = configWith({ OPENCODE_GO_API_KEY: 'go-secret' });
     const input = {
       config,
       session: session as never,

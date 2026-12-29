@@ -148,8 +148,6 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Agent
     opencodePort: 4096,
     opencodeVersion: '2.6.7',
     opencodeAllowedModels: ['opencode-go/glm-5'],
-    heartbeatIntervalMs: 100_000,
-    idleTimeoutMs: 60_000,
     callbackTimeoutMs: 2_000,
     callbackMaxAttempts: 4,
     callbackRetryDelayMs: 5,
@@ -165,7 +163,6 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Agent
     terminalSyncRetryDelayMs: 5,
     quarantineMaxPolls: 2,
     quarantinePollIntervalMs: 2,
-    autoHeartbeat: false,
     ...(options.config ?? {}),
   });
 

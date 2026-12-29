@@ -204,7 +204,7 @@ where id = 'own_xxx';
 
 MVP の alert 対象: Turn 終端不整合、停滞 deleting、古い outbox、連続する journal sync failure。
 加えて lease 切れ、`needs_attention` operation、`recovery_required` session、Runtime error /
-heartbeat 停止、孤立気味の Runtime を `scripts/ops-alerts.ts` で点検します。
+孤立気味の Runtime を `scripts/ops-alerts.ts` で点検します。
 
 ### 3.2 `scripts/ops-alerts.ts`
 
@@ -234,7 +234,6 @@ DIRECT_DATABASE_URL='postgresql://...' \
 | `SESSION_RECOVERY_REQUIRED` | critical | なし | `opencode_session_state = 'recovery_required'` |
 | `JOURNAL_SYNC_FAILED_RECENT` | critical | `ALERT_RECENT_WINDOW_MS` (24h) | 直近の `failed(journal_sync_failed)` Turn |
 | `RUNTIME_ERROR` | critical | なし | `runtimes.state = 'error'` |
-| `RUNTIME_HEARTBEAT_STALE` | warning | `REAPER_HEARTBEAT_TIMEOUT_MS` (300,000ms) | 非 stopped Runtime の heartbeat 停滞 |
 | `RUNTIME_STOPPING_STALLED` | warning | `REAPER_STALLED_RESOURCE_MS` | `stopping` のまま停滞した Runtime |
 | `RUNTIME_ORPHAN` | warning | なし | live Runtime が Session の `current_runtime_id` から参照されていない |
 | `SESSION_STALE_RUNTIME_POINTER` | warning | なし | Session の `current_runtime_id` が `stopped` Runtime を指す |
@@ -288,7 +287,7 @@ DIRECT_DATABASE_URL='postgresql://...' \
 - owner quota: `MAX_CONCURRENT_RUNTIMES_PER_OWNER`（既定 1）。超過は `409 SESSION_BUSY` /
   quota エラーとして扱われます。
 - コスト上限の目安:
-  - **Vercel**: Sandbox は idle 中も memory 課金対象。`IDLE_TIMEOUT_MS`（既定 10 分）と
+  - **Vercel**: Turn 実行中の Sandbox は memory 課金対象。
     `TURN_TIMEOUT_MS`（既定 60 分、24h 未満）を長く放置しない。Drive / Snapshot は Sandbox
     削除だけでは止まらないため削除確認（`confirmDeleted`）を維持する。Functions duration /
     Queue / Log Drain の使用量をダッシュボードで確認する。
@@ -455,16 +454,15 @@ SQL を打つ前に、quarantine drain / reconcile の結果と OpenCode 履歴�
 復旧不能な場合は Session を DELETE して新規 Session を作成するのが安全です
 （同じ Session ID での履歴継続を無理に再開しない）。
 
-### 5.7 Runtime error / heartbeat 停止 / 孤立 Runtime
+### 5.7 Runtime error / 孤立 Runtime
 
-検出: `RUNTIME_ERROR` / `RUNTIME_HEARTBEAT_STALE` / `RUNTIME_STOPPING_STALLED` /
 `RUNTIME_ORPHAN` / `SESSION_STALE_RUNTIME_POINTER`。
 
 確認 SQL:
 
 ```sql
 select r.id, r.session_id, r.owner_id, r.generation, r.state, r.provider,
-       r.sandbox_name, r.heartbeat_at, r.idle_deadline, r.lease_owner,
+       r.sandbox_name, r.sandbox_session_id, r.ended_at,
        r.lease_expires_at, r.updated_at, s.current_runtime_id
 from control.runtimes r
 join control.managed_sessions s
@@ -741,7 +739,7 @@ Postmortem には secret、API key、DB URL、prompt 本文、event payload 全�
 
 ### scoped Reaper の毎分実行
 
-M2 の切替前に、Control Plane に `REAPER_CRON_SECRET` を設定し、Supabase Vault に同じ値を `reaper_cron_secret` として登録します。Vault の `reaper_cron_url` には Control Plane の `/api/cron/reaper` の HTTPS URL を登録します。検証環境で `pg_cron` と `pg_net` を有効にし、M2 で毎分の POST を設定します。
+Control Plane に `REAPER_CRON_SECRET` を設定し、Supabase Vault に同じ値を `reaper_cron_secret` として登録します。Vault の `reaper_cron_url` には Control Plane の `/api/cron/reaper` の HTTPS URL を登録します。Supabase で `pg_cron` と `pg_net` を有効にし、毎分の POST を設定します。
 
 ```sql
 select cron.schedule('cloud-opencode-scoped-reaper', '* * * * *', $$
@@ -754,33 +752,22 @@ select cron.schedule('cloud-opencode-scoped-reaper', '* * * * *', $$
 $$);
 ```
 
-202 は Queue への登録を示します。処理の完了は `control.reaper_scan.last_success_at` で確認します。停止時は `cron.unschedule('cloud-opencode-scoped-reaper')` を実行します。鍵更新時はスケジュールを停止し、Vault と Control Plane の値を揃え、認証済み POST が 202 を返してから再開します。旧 Vercel スケジュールを使う間は `CRON_SECRET` を設定します。scoped への切替時は旧スケジュールの停止も確認します。
+202 は Queue への登録を示します。処理の完了は `control.reaper_scan.last_success_at` で確認します。停止時は `cron.unschedule('cloud-opencode-scoped-reaper')` を実行します。鍵更新時はスケジュールを停止し、Vault と Control Plane の値を揃え、認証済み POST が 202 を返してから再開します。
 
-### scoped 切替の DB リハーサル
+### scoped 専用版のデプロイ
 
-旧 writer、Queue consumer、Cron を停止し、各 Drive と旧 Sandbox の停止・接続解除・削除をライブで照合してから実行します。検証環境では使い捨て DB と Drive を使います。既存 [移行手順](design/turn-scoped-sandbox-plan.md) のバックアップと照合一覧を保存します。
+Control Plane は常に scoped で起動します。デプロイ設定から `SANDBOX_MODE`、旧 5 分の
+`SANDBOX_TIMEOUT_MS`、旧 60 分の `TURN_TIMEOUT_MS`、旧 idle / heartbeat の設定を外してください。既定は Sandbox 30 分、
+Turn 25 分です。Reaper の毎分 POST を設定し、`control.reaper_scan.last_success_at` の更新を確認します。
 
-同じ `psql` セッションで `BEGIN` し、次の一時表に照合済みデータを読み込みます。削除済み Drive の要求 ID は空欄で構いません。稼働済み Drive は対応する成功済み provision operation を記録します。
+既存の scoped Session を提供中の環境では、受付と旧 worker を停止してから migration を適用し、
+新しい Control Plane・runtime image・Console をそろえて再開します。migration は旧 Runtime の
+heartbeat / idle / lease 列と旧 Reaper の RLS policy を削除します。既存の scoped Session、
+Turn、Drive はそのまま使えます。実施前に旧方式の実行中 Turn や未配送の旧操作がないことを確認します。
 
-```sql
-BEGIN;
-CREATE TEMP TABLE scoped_volume_evidence (
-  volume_id text PRIMARY KEY,
-  session_id text NOT NULL,
-  provider_ref text,
-  region text NOT NULL,
-  provider_state text NOT NULL CHECK (provider_state IN ('released', 'deleted')),
-  provision_operation_id text
-) ON COMMIT DROP;
-```
+### G1 と F01〜F11 の検証 CLI
 
-`\copy scoped_volume_evidence FROM 'verified-volumes.csv' CSV HEADER` で記録を読み込み、`\i scripts/scoped-cutover.sql` を実行します。事前条件が成立すると、確定済み provision 記録と次世代番号を補完し、旧会話を DB 照合対象にします。リハーサルは `ROLLBACK` で終え、同じデータに対して再実行できることを確認します。本番の `COMMIT` は M2 の運用者が実行します。
-
-G1、障害注入、切替後の既定の保持期間を満たすまで、旧 API・worker・RLS の廃止は保留します。本番切替後に未解決の Drive 予約や dirty が残る場合は scoped 対応版に切り戻します。
-
-### G1 と F01〜F12 の検証 CLI
-
-リポジトリのルートで `pnpm scoped:acceptance --list` を実行すると、F01〜F12 と
+リポジトリのルートで `pnpm scoped:acceptance --list` を実行すると、F01〜F11 と
 割り当て済みの自動テストを確認できます。migration を適用済みの使い捨て PostgreSQL を
 用意し、その接続先を `TEST_DATABASE_URL` に設定してください。
 
@@ -789,12 +776,11 @@ pnpm scoped:acceptance F03 F06
 pnpm scoped:acceptance faults
 ```
 
-`faults` は F01〜F12 に関連する既存の Vitest スイートをまとめて実行します。
+`faults` は F01〜F11 に関連する既存の Vitest スイートをまとめて実行します。
 指定したケースでスイートが重なる場合は一度だけ実行します。これは自動回帰確認です。
 各ケースの合否は [受け入れ試験の一覧](design/turn-scoped-sandbox-plan.md#受け入れ試験の一覧)
-の注入条件・期待結果と照合してください。特に F09 の Webhook 導入時の試験と、
-F12 の旧 Control Plane と更新済み Console を組み合わせた試験は別途実施します。
-新規環境で旧データ・旧クライアントの移行がない場合は、F12 の移行固有部分を対象外として記録します。
+の注入条件・期待結果と照合してください。F09 の Webhook 導入時の試験は別途実施します。
+旧 Control Plane と新 Console の併存を対象とした F12 は廃止しました。
 
 G1 の Drive 検査では、専用 Vercel 試験 Project の ID、Team ID、トークンをそれぞれ
 `G1_VERCEL_PROJECT_ID`、`G1_VERCEL_TEAM_ID`、`G1_VERCEL_TOKEN` に設定します。

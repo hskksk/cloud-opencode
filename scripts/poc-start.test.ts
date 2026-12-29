@@ -3,15 +3,6 @@ import { runPocCli } from './poc-cli.js';
 
 const sessionId = 'ses_PocStartTest';
 const sessionPath = `/v1/sessions/${sessionId}`;
-const stoppedRuntime = {
-  state: 'stopped',
-  generation: null,
-  sandboxSessionId: null,
-  startedAt: null,
-  lastActivityAt: null,
-  idleDeadline: null,
-  opencodeVersion: null,
-};
 const session = {
   id: sessionId,
   ownerId: 'owner_test',
@@ -24,7 +15,6 @@ const session = {
   source: null,
   network: { domains: [] },
   volume: { id: 'vol_test', provider: 'vercel_drive', expiresAt: null, lastPersistedAt: null },
-  runtime: stoppedRuntime,
   metadata: {},
   createdAt: '2026-01-01T00:00:00.000Z',
   updatedAt: '2026-01-01T00:00:00.000Z',
@@ -67,7 +57,7 @@ afterEach(() => vi.unstubAllGlobals());
 describe('poc start cleanup', () => {
   it('reports the owner quota and retries a rate-limited deletion of the new Session', async () => {
     const api = mockApi(
-      Response.json(session, { status: 201 }),
+      Response.json({ ...session, phase: 'provisioning' }, { status: 201 }),
       quotaResponse(),
       Response.json({ code: 'RATE_LIMITED' }, { status: 429, headers: { 'retry-after': '0' } }),
       new Response(null, { status: 202 }),
@@ -78,19 +68,18 @@ describe('poc start cleanup', () => {
     expect(result.stderr).toContain('automatic cleanup accepted');
     expect(api.calls()).toEqual([
       ['POST', 'http://localhost:3000/v1/sessions'],
-      ['POST', `http://localhost:3000${sessionPath}/runtime/start`],
+      ['GET', `http://localhost:3000${sessionPath}`],
       ['DELETE', `http://localhost:3000${sessionPath}`],
       ['DELETE', `http://localhost:3000${sessionPath}`],
     ]);
   });
 
-  it('preserves an existing Session when startup is rejected', async () => {
-    const api = mockApi(Response.json(session), quotaResponse());
-    expect((await start('--session', sessionId)).exitCode).toBe(1);
-    expect(api.calls()).toEqual([
-      ['GET', `http://localhost:3000${sessionPath}`],
-      ['POST', `http://localhost:3000${sessionPath}/runtime/start`],
-    ]);
+  it('reads an existing Session without starting a Sandbox', async () => {
+    const api = mockApi(Response.json(session));
+    const result = await start('--session', sessionId);
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toHaveBeenCalledWith(`Session ${sessionId}: stopped\n`);
+    expect(api.calls()).toEqual([['GET', `http://localhost:3000${sessionPath}`]]);
   });
 
   it('uses a separate deadline for deletion after startup times out', async () => {

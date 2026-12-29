@@ -140,7 +140,6 @@ export async function dispatchScopedTurn(
           assertOwnerRuntimeQuotaInTransaction(quotaTx, {
             ownerId,
             maxConcurrent: config.maxConcurrentRuntimesPerOwner,
-            sandboxMode: 'scoped',
           }),
         ),
       );

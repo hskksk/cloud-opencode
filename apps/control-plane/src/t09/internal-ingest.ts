@@ -1,5 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import {
   RUNTIME_ID_PATTERN,
   checkTerminalEventPlacement,
@@ -7,9 +7,6 @@ import {
   isOpencodeExecutionTerminalType,
   type EventBatchRequest,
   type EventBatchResponse,
-  type HeartbeatRequest,
-  type IdleRequest,
-  type IdleResponse,
   type PromptAcceptedRequest,
   type PromptAcceptedResponse,
   type RuntimeReadyRequest,
@@ -21,18 +18,13 @@ import {
   DbError,
   JournalWriter,
   acquireJournalLocks,
-  beginReconciliationInTransaction,
   completeScopedRecovery,
-  enqueueOperationInTransaction,
-  getTurnById,
   requestFinish,
   lockRuntimeForUpdate,
   lockSessionForUpdate,
   lookupRuntimeForAuth,
   managedSessions,
   markPromptAcceptedInTransaction,
-  operations,
-  runtimes,
   turns,
   withAppOwnerScope,
   type Db,
@@ -40,21 +32,18 @@ import {
   type OutboxEventRow,
   type RuntimeRow,
 } from '@cloud-opencode/db';
-import { transitionRuntime } from '@cloud-opencode/domain';
 import type { ControlPlaneConfig } from '../config.js';
 import { deriveRuntimeToken } from '../config.js';
 import { silentLogger, type Logger } from '../util/errors.js';
 import { InternalApiError } from './errors.js';
 import type { RealtimeWakeService } from './realtime.js';
 import { NoopRealtimeWakeService } from './realtime.js';
-import type { TurnReconciliationCoordinator } from './reconcile.js';
 import type { InternalIngestService } from '../services/extensions.js';
 
 export interface InternalIngestServiceOptions {
   readonly db: Db;
   readonly config: ControlPlaneConfig;
   readonly realtime?: RealtimeWakeService;
-  readonly coordinator: TurnReconciliationCoordinator;
   readonly publishOutbox?: (outbox: OutboxEventRow | null | undefined) => Promise<void>;
   readonly logger?: Logger;
 }
@@ -121,7 +110,6 @@ export class InternalIngestServiceImpl implements InternalIngestService {
   private readonly db: Db;
   private readonly config: ControlPlaneConfig;
   private readonly realtime: RealtimeWakeService;
-  private readonly coordinator: TurnReconciliationCoordinator;
   private readonly journalWriter: JournalWriter;
   private readonly publishOutbox: (outbox: OutboxEventRow | null | undefined) => Promise<void>;
   private readonly logger: Logger;
@@ -130,7 +118,6 @@ export class InternalIngestServiceImpl implements InternalIngestService {
     this.db = options.db;
     this.config = options.config;
     this.realtime = options.realtime ?? new NoopRealtimeWakeService();
-    this.coordinator = options.coordinator;
     this.journalWriter = new JournalWriter(options.db, {
       journalTtlHours: options.config.journalTtlHours,
     });
@@ -214,137 +201,10 @@ export class InternalIngestServiceImpl implements InternalIngestService {
   async ready(runtimeId: string, body: RuntimeReadyRequest, token: string): Promise<void> {
     const authenticated = await this.authenticate(runtimeId, token);
     this.assertGeneration(authenticated, body.sessionId, body.runtimeGeneration);
-    const now = new Date();
     try {
-      const outcome = await withAppOwnerScope(this.db, authenticated.ownerId, async (tx) => {
-        const locked = await this.lockCurrentRuntime(tx, authenticated.ownerId, authenticated);
-        const { session, runtime } = locked;
-        if (session.activeTurnId) {
-          const [active] = await tx
-            .select({ mode: turns.executionMode })
-            .from(turns)
-            .where(eq(turns.id, session.activeTurnId));
-          if (active?.mode === 'scoped')
-            return { updatedRuntime: runtime, wakeSeq: null, appendedTurnId: null };
-        }
-        let nextState = runtime.state;
-        if (runtime.state === 'starting') {
-          const transition = transitionRuntime(runtime.state, { type: 'ready' });
-          if (transition.ok) nextState = transition.state;
-        }
-        const keepState = nextState === 'ready' || nextState === 'busy' || nextState === 'starting';
-        const updatedRuntimeRows = await tx
-          .update(runtimes)
-          .set({
-            ...(nextState !== runtime.state ? { state: nextState } : {}),
-            ...(body.opencodeVersion !== undefined
-              ? { opencodeVersion: body.opencodeVersion }
-              : {}),
-            heartbeatAt: now,
-            ...(keepState
-              ? {
-                  idleDeadline: new Date(now.getTime() + this.config.idleTimeoutMs),
-                  lastError: null,
-                }
-              : {}),
-            updatedAt: now,
-          })
-          .where(
-            and(
-              eq(runtimes.id, runtime.id),
-              eq(runtimes.ownerId, authenticated.ownerId),
-              eq(runtimes.generation, body.runtimeGeneration),
-            ),
-          )
-          .returning();
-        const updatedRuntime = updatedRuntimeRows[0] ?? runtime;
-
-        let wakeSeq: number | null = null;
-        let appendedTurnId: string | null = null;
-        if (session.activeTurnId !== null) {
-          const turnRows = await tx
-            .select()
-            .from(turns)
-            .where(
-              and(eq(turns.id, session.activeTurnId), eq(turns.ownerId, authenticated.ownerId)),
-            );
-          const turn = turnRows[0];
-          if (
-            turn &&
-            (turn.status === 'pending' ||
-              turn.status === 'running' ||
-              turn.status === 'aborting') &&
-            (turn.runtimeGeneration === null || turn.runtimeGeneration === body.runtimeGeneration)
-          ) {
-            const appended = await this.journalWriter.appendInTransaction(tx, {
-              ownerId: authenticated.ownerId,
-              turnId: turn.id,
-              sessionId: session.id,
-              runtimeId: runtime.id,
-              runtimeGeneration: body.runtimeGeneration,
-              type: 'runtime.ready',
-              payload: {
-                generation: body.runtimeGeneration,
-                ...(body.startupMs === undefined ? {} : { startupMs: body.startupMs }),
-              },
-            });
-            if (appended.applied && appended.event) {
-              wakeSeq = appended.lastSeq;
-              appendedTurnId = turn.id;
-            }
-          }
-        }
-        return { updatedRuntime, wakeSeq, appendedTurnId };
-      });
-      if (outcome.wakeSeq !== null && outcome.appendedTurnId !== null) {
-        await this.wake(outcome.appendedTurnId, outcome.wakeSeq);
-      }
-    } catch (error) {
-      mapDbError(error);
-    }
-  }
-
-  async heartbeat(runtimeId: string, body: HeartbeatRequest, token: string): Promise<void> {
-    const authenticated = await this.authenticate(runtimeId, token);
-    this.assertGeneration(authenticated, body.sessionId, body.runtimeGeneration);
-    const now = new Date();
-    const activityAt = body.lastActivityAt === undefined ? null : new Date(body.lastActivityAt);
-    try {
-      await withAppOwnerScope(this.db, authenticated.ownerId, async (tx) => {
-        const { session, runtime } = await this.lockCurrentRuntime(
-          tx,
-          authenticated.ownerId,
-          authenticated,
-        );
-        await tx
-          .update(runtimes)
-          .set({
-            heartbeatAt: now,
-            idleDeadline: new Date(now.getTime() + this.config.idleTimeoutMs),
-            updatedAt: now,
-          })
-          .where(and(eq(runtimes.id, runtime.id), eq(runtimes.ownerId, authenticated.ownerId)));
-        const nextActivity =
-          session.lastActivityAt === null ||
-          activityAt === null ||
-          Number.isNaN(activityAt.getTime()) ||
-          activityAt.getTime() > session.lastActivityAt.getTime()
-            ? activityAt === null || Number.isNaN(activityAt.getTime())
-              ? session.lastActivityAt
-              : activityAt
-            : session.lastActivityAt;
-        if (nextActivity !== session.lastActivityAt) {
-          await tx
-            .update(managedSessions)
-            .set({ lastActivityAt: nextActivity, updatedAt: now })
-            .where(
-              and(
-                eq(managedSessions.id, session.id),
-                eq(managedSessions.ownerId, authenticated.ownerId),
-              ),
-            );
-        }
-      });
+      await withAppOwnerScope(this.db, authenticated.ownerId, (tx) =>
+        this.lockCurrentRuntime(tx, authenticated.ownerId, authenticated),
+      );
     } catch (error) {
       mapDbError(error);
     }
@@ -374,7 +234,7 @@ export class InternalIngestServiceImpl implements InternalIngestService {
           { journalTtlHours: this.config.journalTtlHours },
         );
         let outbox: OutboxEventRow | null = null;
-        if (result.turn.executionMode === 'scoped' && result.action === 'interrupt') {
+        if (result.action === 'interrupt') {
           const finish = await requestFinish(tx, {
             ownerId: authenticated.ownerId,
             sessionId: body.sessionId,
@@ -384,41 +244,6 @@ export class InternalIngestServiceImpl implements InternalIngestService {
             cause: 'abort',
           });
           outbox = finish?.finish.outbox ?? null;
-        } else if (result.action === 'interrupt') {
-          const existing = await tx
-            .select({ id: operations.id })
-            .from(operations)
-            .where(
-              and(
-                eq(operations.ownerId, authenticated.ownerId),
-                eq(operations.turnId, turnId),
-                eq(operations.type, 'turn.interrupt'),
-                inArray(operations.state, ['queued', 'running']),
-              ),
-            )
-            .limit(1);
-          if (existing.length === 0) {
-            const enqueued = await enqueueOperationInTransaction(tx, {
-              ownerId: authenticated.ownerId,
-              type: 'turn.interrupt',
-              sessionId: body.sessionId,
-              turnId,
-              runtimeGeneration: result.turn.runtimeGeneration ?? body.runtimeGeneration,
-              maxAttempts: this.config.workerMaxAttempts,
-            });
-            outbox = enqueued.outbox;
-          }
-        } else if (result.action === 'drain_only' && result.turn.executionMode === 'legacy') {
-          await beginReconciliationInTransaction(tx, {
-            ownerId: authenticated.ownerId,
-            turnId,
-            sessionId: body.sessionId,
-            reason: 'prompt_accepted_drain_only',
-            details: {
-              opencodeSessionId: body.opencodeSessionId,
-              opencodeUserMessageId: body.opencodeUserMessageId,
-            },
-          });
         }
         return {
           action: result.action,
@@ -542,44 +367,24 @@ export class InternalIngestServiceImpl implements InternalIngestService {
       const overflowSuspected = hasOverflowSignal(body);
       const missingTerminalCursor = hasExecutionTerminal(body) && body.terminalCursor === undefined;
       if (overflowSuspected || missingTerminalCursor) {
-        const turn = await getTurnById(this.db, authenticated.ownerId, body.turnId);
-        if (turn?.executionMode === 'scoped') {
-          const result = await withAppOwnerScope(this.db, authenticated.ownerId, (tx) =>
-            requestFinish(tx, {
-              ownerId: authenticated.ownerId,
-              sessionId: authenticated.sessionId,
-              turnId: body.turnId,
-              runtimeId: authenticated.id,
-              runtimeGeneration: body.runtimeGeneration,
-              cause: 'journal',
-              candidate: { status: 'failed', failureReason: 'journal_sync_failed' },
-            }),
-          );
-          await this.publish(result?.finish.outbox);
-          throw new InternalApiError('INVALID_REQUEST', {
-            status: 409,
-            detail: overflowSuspected
-              ? 'Agent event stream overflowed'
-              : 'Execution terminal cursor is missing',
-          });
-        }
-        const reconciled = await this.coordinator.reconcileTurn({
-          ownerId: authenticated.ownerId,
-          sessionId: authenticated.sessionId,
-          turnId: body.turnId,
-          reason: overflowSuspected ? 'volatile_event_loss_suspected' : 'terminal_cursor_missing',
-          failureReason: 'journal_sync_failed',
-          details: {
-            overflowSuspected,
-            missingTerminalCursor,
-            firstAgentSeq: body.firstAgentSeq,
-            lastAgentSeq: body.lastAgentSeq,
-          },
+        const result = await withAppOwnerScope(this.db, authenticated.ownerId, (tx) =>
+          requestFinish(tx, {
+            ownerId: authenticated.ownerId,
+            sessionId: authenticated.sessionId,
+            turnId: body.turnId,
+            runtimeId: authenticated.id,
+            runtimeGeneration: body.runtimeGeneration,
+            cause: 'journal',
+            candidate: { status: 'failed', failureReason: 'journal_sync_failed' },
+          }),
+        );
+        await this.publish(result?.finish.outbox);
+        throw new InternalApiError('INVALID_REQUEST', {
+          status: 409,
+          detail: overflowSuspected
+            ? 'Agent event stream overflowed'
+            : 'Execution terminal cursor is missing',
         });
-        return {
-          ackAgentSeq: body.lastAgentSeq,
-          lastSeq: reconciled.lastSeq,
-        };
       }
 
       const result = await this.journalWriter.appendAgentBatch({
@@ -604,62 +409,6 @@ export class InternalIngestServiceImpl implements InternalIngestService {
         await this.wake(body.turnId, response.lastSeq);
       }
       return response;
-    } catch (error) {
-      mapDbError(error);
-    }
-  }
-
-  async idle(runtimeId: string, body: IdleRequest, token: string): Promise<IdleResponse> {
-    const authenticated = await this.authenticate(runtimeId, token);
-    this.assertGeneration(authenticated, body.sessionId, body.runtimeGeneration);
-    const now = new Date();
-    const activityAt = new Date(body.lastActivityAt);
-    try {
-      const outcome = await withAppOwnerScope(this.db, authenticated.ownerId, async (tx) => {
-        const { session, runtime } = await this.lockCurrentRuntime(
-          tx,
-          authenticated.ownerId,
-          authenticated,
-        );
-        const elapsed = Number.isNaN(activityAt.getTime())
-          ? 0
-          : Math.max(0, now.getTime() - activityAt.getTime());
-        const ignored =
-          session.deletingAt !== null ||
-          session.opencodeSessionState === 'recovery_required' ||
-          session.activeTurnId !== null ||
-          runtime.state !== 'ready' ||
-          elapsed < this.config.idleTimeoutMs;
-        if (ignored) {
-          return { scheduled: false, outbox: null as OutboxEventRow | null };
-        }
-        const existing = await tx
-          .select({ id: operations.id })
-          .from(operations)
-          .where(
-            and(
-              eq(operations.ownerId, authenticated.ownerId),
-              eq(operations.sessionId, session.id),
-              eq(operations.type, 'runtime.stop'),
-              eq(operations.runtimeGeneration, runtime.generation),
-              inArray(operations.state, ['queued', 'running']),
-            ),
-          )
-          .limit(1);
-        if (existing.length > 0) {
-          return { scheduled: true, outbox: null as OutboxEventRow | null };
-        }
-        const enqueued = await enqueueOperationInTransaction(tx, {
-          ownerId: authenticated.ownerId,
-          type: 'runtime.stop',
-          sessionId: session.id,
-          runtimeGeneration: runtime.generation,
-          maxAttempts: this.config.workerMaxAttempts,
-        });
-        return { scheduled: true, outbox: enqueued.outbox };
-      });
-      await this.publish(outcome.outbox);
-      return { ok: true, idleStopScheduled: outcome.scheduled };
     } catch (error) {
       mapDbError(error);
     }

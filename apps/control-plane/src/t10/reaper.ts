@@ -6,9 +6,6 @@ import {
   recoverExpiredLeases,
   purgeExpiredMessageCache,
   republishStaleOutbox,
-  runtimes,
-  turns,
-  volumes,
   withAppOwnerScope,
   withWorkerScope,
   type Db,
@@ -19,10 +16,7 @@ import {
 import type { RuntimeProvider } from '@cloud-opencode/runtime-provider';
 import type { ControlPlaneConfig } from '../config.js';
 import { dispatchDueOutbox, type OutboxPublisher } from '../outbox/publisher.js';
-import { errorCode, safeErrorSummary, type Logger } from '../util/errors.js';
-import { AgentHttpError } from './runtime-agent-client.js';
-import type { RuntimeShutdownService } from './runtime-shutdown.js';
-import type { TurnLifecycleService } from './turn-lifecycle.js';
+import { safeErrorSummary, type Logger } from '../util/errors.js';
 
 import { recoverScopedSessions, scanScopedOrphans } from './scoped-reaper.js';
 
@@ -32,8 +26,6 @@ export interface ReaperOptions {
   readonly workerId: string;
   readonly outboxPublisher: OutboxPublisher;
   readonly runtimes: RuntimeProvider;
-  readonly runtimeShutdown: RuntimeShutdownService;
-  readonly turnLifecycle: TurnLifecycleService;
   readonly logger?: Logger;
   readonly onExhausted?: RecoverExpiredLeasesOptions['onExhausted'];
 }
@@ -57,35 +49,8 @@ export interface ReaperRunSummary {
   readonly recoveryRequiredTurns: number;
   readonly scheduledRuntimeStops: number;
   readonly scheduledDeletes: number;
-  readonly observedAliveRuntimes: number;
   readonly purgedTombstones: number;
   readonly errors: readonly string[];
-}
-
-interface TurnCandidate {
-  id: string;
-  sessionId: string;
-  ownerId: string;
-  status: string;
-  dispatchState: string;
-  reconcileDeadline: Date | null;
-  startedAt: Date | null;
-  createdAt: Date;
-  updatedAt: Date;
-  runtimeId: string | null;
-  runtimeState: string | null;
-  heartbeatAt: Date | null;
-  runtimeUpdatedAt: Date | null;
-}
-
-interface RuntimeCandidate {
-  id: string;
-  sessionId: string;
-  ownerId: string;
-  generation: number;
-  state: string;
-  heartbeatStale: boolean;
-  idleExpired: boolean;
 }
 
 interface SessionCandidate {
@@ -105,8 +70,6 @@ export class DefaultReaperService {
   private readonly outboxPublisher: OutboxPublisher;
   private readonly runtimes: RuntimeProvider;
   private readonly onExhausted: ReaperOptions['onExhausted'];
-  private readonly runtimeShutdown: RuntimeShutdownService;
-  private readonly turnLifecycle: TurnLifecycleService;
   private readonly logger: Logger;
 
   constructor(options: ReaperOptions) {
@@ -116,8 +79,6 @@ export class DefaultReaperService {
     this.outboxPublisher = options.outboxPublisher;
     this.runtimes = options.runtimes;
     this.onExhausted = options.onExhausted;
-    this.runtimeShutdown = options.runtimeShutdown;
-    this.turnLifecycle = options.turnLifecycle;
     this.logger = options.logger ?? {};
   }
 
@@ -127,10 +88,6 @@ export class DefaultReaperService {
 
   private get staleQueueMs(): number {
     return (this.config.reaperStaleQueueMs ?? 5 * 60_000) + this.jitterMs;
-  }
-
-  private get heartbeatTimeoutMs(): number {
-    return this.config.reaperHeartbeatTimeoutMs ?? 5 * 60_000;
   }
 
   private get stalledResourceMs(): number {
@@ -201,9 +158,8 @@ export class DefaultReaperService {
 
     let recoveredTurns = 0;
     let recoveryRequiredTurns = 0;
-    let observedAliveRuntimes = 0;
     let scheduledRuntimeStops = 0;
-    if (this.config.sandboxMode === 'scoped') {
+    {
       const publish = async (outbox: OutboxEventRow) => {
         const result = await this.outboxPublisher.publish(outbox);
         if (result.status === 'failed') errors.push('publish_scoped_reaper_outbox');
@@ -234,25 +190,6 @@ export class DefaultReaperService {
       } catch (error) {
         errors.push(`recover_scoped_orphans:${safeErrorSummary(error)}`);
       }
-    } else {
-      try {
-        const turnsResult = await this.recoverStalledTurns(workerId, now, limit);
-        recoveredTurns = turnsResult.recovered;
-        recoveryRequiredTurns = turnsResult.recoveryRequired;
-        observedAliveRuntimes += turnsResult.observedAlive;
-        if (turnsResult.errors.length > 0) errors.push(...turnsResult.errors);
-      } catch (error) {
-        errors.push(`recover_turns:${safeErrorSummary(error)}`);
-      }
-
-      try {
-        const runtimeResult = await this.recoverStalledRuntimes(workerId, now, limit);
-        scheduledRuntimeStops = runtimeResult.scheduled;
-        observedAliveRuntimes += runtimeResult.observedAlive;
-        if (runtimeResult.errors.length > 0) errors.push(...runtimeResult.errors);
-      } catch (error) {
-        errors.push(`recover_runtimes:${safeErrorSummary(error)}`);
-      }
     }
 
     let scheduledDeletes = 0;
@@ -269,12 +206,7 @@ export class DefaultReaperService {
       errors.push(`gc_tombstones:${safeErrorSummary(error)}`);
     }
 
-    if (
-      this.config.sandboxMode === 'scoped' &&
-      errors.length === 0 &&
-      dispatchedOutbox.failed === 0 &&
-      staleOutboxPublishFailed === 0
-    ) {
+    if (errors.length === 0 && dispatchedOutbox.failed === 0 && staleOutboxPublishFailed === 0) {
       try {
         await withWorkerScope(this.db, workerId, (tx) =>
           tx.execute(sql`
@@ -299,7 +231,6 @@ export class DefaultReaperService {
       recoveryRequiredTurns,
       scheduledRuntimeStops,
       scheduledDeletes,
-      observedAliveRuntimes,
       purgedTombstones,
       errors,
     };
@@ -343,7 +274,7 @@ export class DefaultReaperService {
         workerId,
         operationId: row.operationId,
         error: 'stale_queued_message',
-        newDelivery: this.config.sandboxMode === 'scoped',
+        newDelivery: true,
       });
       if (!reset) continue;
       try {
@@ -403,389 +334,21 @@ export class DefaultReaperService {
     });
   }
 
-  private reaperScope(now: Date): {
-    at: string;
-    heartbeatCutoff: string;
-    stalledCutoff: string;
-    reconcileCutoff: string;
-    turnCutoff: string;
-    tombstoneCutoff: string;
-  } {
-    const reconcileTimeoutMs = this.config.promptReconcileTimeoutMs ?? 300_000;
-    const turnTimeoutMs = this.config.turnTimeoutMs ?? 3_600_000;
-    return {
-      at: now.toISOString(),
-      heartbeatCutoff: new Date(now.getTime() - this.heartbeatTimeoutMs).toISOString(),
-      stalledCutoff: new Date(now.getTime() - this.stalledResourceMs).toISOString(),
-      reconcileCutoff: new Date(now.getTime() - reconcileTimeoutMs).toISOString(),
-      turnCutoff: new Date(now.getTime() - turnTimeoutMs).toISOString(),
-      tombstoneCutoff: new Date(now.getTime() - this.tombstoneRetentionMs).toISOString(),
-    };
-  }
-
   private async readCrossOwnerRows<T>(
     workerId: string,
     now: Date,
     query: ReturnType<typeof sql>,
   ): Promise<T[]> {
-    const scope = this.reaperScope(now);
+    const stalledCutoff = new Date(now.getTime() - this.stalledResourceMs).toISOString();
+    const tombstoneCutoff = new Date(now.getTime() - this.tombstoneRetentionMs).toISOString();
     return withWorkerScope(this.db, workerId, async (tx) => {
       await tx.execute(sql`
         select
-          set_config('control.reaper_at', ${scope.at}, true),
-          set_config('control.reaper_heartbeat_cutoff', ${scope.heartbeatCutoff}, true),
-          set_config('control.reaper_stalled_cutoff', ${scope.stalledCutoff}, true),
-          set_config('control.reaper_reconcile_cutoff', ${scope.reconcileCutoff}, true),
-          set_config('control.reaper_turn_cutoff', ${scope.turnCutoff}, true),
-          set_config('control.reaper_tombstone_cutoff', ${scope.tombstoneCutoff}, true)
+          set_config('control.reaper_stalled_cutoff', ${stalledCutoff}, true),
+          set_config('control.reaper_tombstone_cutoff', ${tombstoneCutoff}, true)
       `);
       const result = await tx.execute(query);
       return Array.from(result).map((row) => camelizeRow<T>(row as Record<string, unknown>));
-    });
-  }
-
-  private async recoverStalledTurns(
-    workerId: string,
-    now: Date,
-    limit: number,
-  ): Promise<{
-    recovered: number;
-    recoveryRequired: number;
-    observedAlive: number;
-    errors: string[];
-  }> {
-    const reconcileTimeoutMs = this.config.promptReconcileTimeoutMs ?? 300_000;
-    const turnTimeoutMs = this.config.turnTimeoutMs ?? 3_600_000;
-    const candidates = await this.readCrossOwnerRows<TurnCandidate>(
-      workerId,
-      now,
-      sql`
-      select
-        t.id, t.session_id, t.owner_id, t.status, t.dispatch_state,
-        t.reconcile_deadline, t.started_at, t.created_at, t.updated_at,
-        coalesce(t.runtime_id, s.current_runtime_id) as runtime_id,
-        r.state as runtime_state, r.heartbeat_at,
-        r.updated_at as runtime_updated_at
-      from control.turns as t
-      join control.managed_sessions as s
-        on s.id = t.session_id and s.owner_id = t.owner_id
-      left join control.runtimes as r
-        on r.id = coalesce(t.runtime_id, s.current_runtime_id)
-       and r.owner_id = t.owner_id
-      where t.status in ('pending', 'running', 'aborting')
-        and s.deleting_at is null
-        and (
-          (
-            t.reconcile_deadline is not null
-            and t.reconcile_deadline
-                <= current_setting('control.reaper_at', true)::timestamptz
-          )
-          or (
-            t.reconcile_deadline is null
-            and (
-              t.status = 'aborting'
-              or (t.status = 'pending' and t.dispatch_state = 'reconciling')
-            )
-            and t.updated_at
-                <= current_setting('control.reaper_reconcile_cutoff', true)::timestamptz
-          )
-          or coalesce(t.started_at, t.created_at)
-             <= current_setting('control.reaper_turn_cutoff', true)::timestamptz
-          or (
-            r.id is not null
-            and (
-              (
-                r.state in ('ready', 'busy', 'starting')
-                and coalesce(r.heartbeat_at, r.updated_at)
-                    <= current_setting('control.reaper_heartbeat_cutoff', true)::timestamptz
-              )
-              or r.state in ('stopping', 'error', 'stopped')
-            )
-          )
-        )
-      order by t.updated_at, t.id
-      limit ${limit}
-    `,
-    );
-
-    let recovered = 0;
-    let recoveryRequired = 0;
-    let observedAlive = 0;
-    const errors: string[] = [];
-    const heartbeatCutoff = now.getTime() - this.heartbeatTimeoutMs;
-    for (const candidate of candidates) {
-      try {
-        const reconcileExpired =
-          candidate.reconcileDeadline !== null &&
-          candidate.reconcileDeadline.getTime() <= now.getTime();
-        const fallbackReconcileExpired =
-          (candidate.status === 'aborting' ||
-            (candidate.status === 'pending' && candidate.dispatchState === 'reconciling')) &&
-          candidate.updatedAt.getTime() + reconcileTimeoutMs <= now.getTime();
-        const timedOut =
-          (candidate.startedAt ?? candidate.createdAt).getTime() + turnTimeoutMs <= now.getTime();
-        const heartbeatStale =
-          candidate.runtimeId !== null &&
-          (candidate.heartbeatAt ?? candidate.runtimeUpdatedAt) !== null &&
-          (candidate.heartbeatAt ?? candidate.runtimeUpdatedAt)!.getTime() <= heartbeatCutoff;
-        const runtimeDead =
-          candidate.runtimeState === 'stopping' ||
-          candidate.runtimeState === 'error' ||
-          candidate.runtimeState === 'stopped';
-
-        let action: {
-          reason: string;
-          terminateAs: 'abort' | 'failure';
-          failureReason: 'internal_error' | 'turn_timeout' | 'runtime_crashed';
-          details: Record<string, unknown>;
-        } | null = null;
-
-        if (candidate.status === 'aborting' && (reconcileExpired || fallbackReconcileExpired)) {
-          action = {
-            reason: 'abort_confirmation_timeout',
-            terminateAs: 'abort',
-            failureReason: 'internal_error',
-            details: { code: 'abort_confirmation_timeout' },
-          };
-        } else if (
-          candidate.status === 'pending' &&
-          candidate.dispatchState === 'reconciling' &&
-          (reconcileExpired || fallbackReconcileExpired)
-        ) {
-          action = {
-            reason: 'prompt_dispatch_timeout',
-            terminateAs: 'failure',
-            failureReason: 'internal_error',
-            details: { code: 'prompt_dispatch_unknown' },
-          };
-        } else if (timedOut) {
-          action = {
-            reason: 'turn_timeout',
-            terminateAs: 'failure',
-            failureReason: 'turn_timeout',
-            details: { code: 'turn_timeout' },
-          };
-        } else if (heartbeatStale || runtimeDead) {
-          const liveness = await this.checkRuntimeLiveness(
-            candidate.ownerId,
-            candidate.sessionId,
-            candidate.runtimeId,
-          );
-          if (liveness === 'alive' && !runtimeDead) {
-            await this.observeHeartbeat(
-              candidate.ownerId,
-              candidate.sessionId,
-              candidate.runtimeId!,
-            );
-            observedAlive += 1;
-            continue;
-          }
-          if (liveness === 'unknown') continue;
-          action = {
-            reason: 'runtime_heartbeat_missing',
-            terminateAs: 'failure',
-            failureReason: 'runtime_crashed',
-            details: { code: 'runtime_heartbeat_missing', liveness },
-          };
-        }
-
-        if (action === null) continue;
-        const outcome = await this.turnLifecycle.reconcileAndTerminalize({
-          ownerId: candidate.ownerId,
-          sessionId: candidate.sessionId,
-          turnId: candidate.id,
-          reason: action.reason,
-          terminateAs: action.terminateAs,
-          failureReason: action.failureReason,
-          executionFailureReason: action.failureReason,
-          details: action.details,
-          beforeTerminal: async () => {
-            await this.runtimeShutdown.forceStopRuntime({
-              ownerId: candidate.ownerId,
-              sessionId: candidate.sessionId,
-              runtimeId: candidate.runtimeId,
-            });
-          },
-        });
-        recovered += 1;
-        if (outcome.recoveryRequired) recoveryRequired += 1;
-      } catch (error) {
-        errors.push(`turn:${candidate.id}:${safeErrorSummary(error)}`);
-      }
-    }
-    return { recovered, recoveryRequired, observedAlive, errors };
-  }
-
-  private async recoverStalledRuntimes(
-    workerId: string,
-    now: Date,
-    limit: number,
-  ): Promise<{ scheduled: number; observedAlive: number; errors: string[] }> {
-    const candidates = await this.readCrossOwnerRows<RuntimeCandidate>(
-      workerId,
-      now,
-      sql`
-      select
-        r.id, r.session_id, r.owner_id, r.generation, r.state,
-        (
-          r.state in ('ready', 'busy', 'starting')
-          and coalesce(r.heartbeat_at, r.updated_at)
-              <= current_setting('control.reaper_heartbeat_cutoff', true)::timestamptz
-        ) as heartbeat_stale,
-        (
-          r.state = 'ready'
-          and r.idle_deadline is not null
-          and r.idle_deadline <= current_setting('control.reaper_at', true)::timestamptz
-        ) as idle_expired
-      from control.runtimes as r
-      join control.managed_sessions as s
-        on s.id = r.session_id and s.owner_id = r.owner_id
-      where s.deleting_at is null
-        and r.state <> 'stopped'
-        and not exists (
-          select 1
-          from control.turns as t
-          where t.session_id = r.session_id
-            and t.owner_id = r.owner_id
-            and t.status in ('pending', 'running', 'aborting')
-        )
-        and (
-          r.state in ('error', 'busy')
-          or (
-            r.state = 'ready'
-            and (
-              (
-                r.idle_deadline is not null
-                and r.idle_deadline <= current_setting('control.reaper_at', true)::timestamptz
-              )
-              or coalesce(r.heartbeat_at, r.updated_at)
-                 <= current_setting('control.reaper_heartbeat_cutoff', true)::timestamptz
-            )
-          )
-          or (
-            r.state = 'starting'
-            and r.updated_at
-                <= current_setting('control.reaper_heartbeat_cutoff', true)::timestamptz
-          )
-          or (
-            r.state = 'stopping'
-            and r.updated_at
-                <= current_setting('control.reaper_stalled_cutoff', true)::timestamptz
-          )
-        )
-      order by r.updated_at, r.id
-      limit ${limit}
-    `,
-    );
-
-    let scheduled = 0;
-    let observedAlive = 0;
-    const errors: string[] = [];
-    for (const candidate of candidates) {
-      try {
-        if (candidate.state === 'ready' && candidate.heartbeatStale && !candidate.idleExpired) {
-          const liveness = await this.checkRuntimeLiveness(
-            candidate.ownerId,
-            candidate.sessionId,
-            candidate.id,
-          );
-          if (liveness === 'alive') {
-            await this.observeHeartbeat(candidate.ownerId, candidate.sessionId, candidate.id);
-            observedAlive += 1;
-            continue;
-          }
-        }
-        const outbox = await this.scheduleRuntimeStop({
-          ownerId: candidate.ownerId,
-          sessionId: candidate.sessionId,
-          runtimeId: candidate.id,
-          generation: candidate.generation,
-        });
-        if (outbox !== null) {
-          try {
-            await this.outboxPublisher.publish(outbox);
-          } catch {
-            // Dispatcher retries the unpublished outbox row.
-          }
-          scheduled += 1;
-        }
-      } catch (error) {
-        errors.push(`runtime:${candidate.id}:${safeErrorSummary(error)}`);
-      }
-    }
-    return { scheduled, observedAlive, errors };
-  }
-
-  private async scheduleRuntimeStop(input: {
-    ownerId: string;
-    sessionId: string;
-    runtimeId: string;
-    generation: number;
-  }): Promise<OutboxEventRow | null> {
-    return withAppOwnerScope(this.db, input.ownerId, async (tx) => {
-      const sessionRows = await tx
-        .select()
-        .from(managedSessions)
-        .where(
-          and(eq(managedSessions.id, input.sessionId), eq(managedSessions.ownerId, input.ownerId)),
-        )
-        .for('update');
-      const session = sessionRows[0];
-      if (!session || session.deletingAt !== null) return null;
-      const runtimeRows = await tx
-        .select()
-        .from(runtimes)
-        .where(
-          and(
-            eq(runtimes.id, input.runtimeId),
-            eq(runtimes.ownerId, input.ownerId),
-            eq(runtimes.generation, input.generation),
-          ),
-        )
-        .for('update');
-      const runtime = runtimeRows[0];
-      if (!runtime || runtime.state === 'stopped') return null;
-      const active = await tx
-        .select({ id: turns.id })
-        .from(turns)
-        .where(
-          and(
-            eq(turns.sessionId, input.sessionId),
-            eq(turns.ownerId, input.ownerId),
-            sql`${turns.status} in ('pending', 'running', 'aborting')`,
-          ),
-        )
-        .limit(1);
-      if (active.length > 0) return null;
-      const existing = await tx.execute(sql`
-        select id
-        from control.operations
-        where owner_id = ${input.ownerId}
-          and session_id = ${input.sessionId}
-          and type = 'runtime.stop'
-          and runtime_generation = ${input.generation}
-          and state in ('queued', 'running')
-        limit 1
-      `);
-      if (Array.from(existing).length > 0) return null;
-      await tx
-        .update(runtimes)
-        .set({ state: 'stopping', updatedAt: new Date() })
-        .where(
-          and(
-            eq(runtimes.id, runtime.id),
-            eq(runtimes.ownerId, input.ownerId),
-            sql`${runtimes.state} <> 'stopped'`,
-          ),
-        );
-      const enqueued = await enqueueOperationInTransaction(tx, {
-        ownerId: input.ownerId,
-        type: 'runtime.stop',
-        sessionId: input.sessionId,
-        runtimeGeneration: input.generation,
-        maxAttempts: this.config.workerMaxAttempts,
-      });
-      return enqueued.outbox;
     });
   }
 
@@ -858,85 +421,6 @@ export class DefaultReaperService {
       }
     }
     return scheduled;
-  }
-
-  private async checkRuntimeLiveness(
-    ownerId: string,
-    sessionId: string,
-    runtimeId: string | null,
-  ): Promise<'alive' | 'missing' | 'unreachable' | 'unknown'> {
-    if (!runtimeId) return 'missing';
-    const loaded = await withAppOwnerScope(this.db, ownerId, async (tx) => {
-      const runtimeRows = await tx
-        .select()
-        .from(runtimes)
-        .where(and(eq(runtimes.id, runtimeId), eq(runtimes.ownerId, ownerId)));
-      const volumeRows = await tx
-        .select()
-        .from(volumes)
-        .where(and(eq(volumes.sessionId, sessionId), eq(volumes.ownerId, ownerId)));
-      return { runtime: runtimeRows[0] ?? null, volume: volumeRows[0] ?? null };
-    });
-    const runtime = loaded.runtime;
-    const volume = loaded.volume;
-    if (!runtime || !volume || runtime.state === 'stopped') return 'missing';
-    const ref = this.runtimeShutdown.refFor(sessionId, runtime, volume);
-    let status;
-    try {
-      status = await this.runtimes.describe(ref);
-    } catch (error) {
-      this.logger.warn?.('reaper_runtime_describe_failed', {
-        runtimeId,
-        code: errorCode(error),
-      });
-      return 'unknown';
-    }
-    if (
-      !status.exists ||
-      status.state === 'missing' ||
-      status.state === 'stopped' ||
-      status.state === 'error'
-    ) {
-      return 'missing';
-    }
-    if (!runtime.agentEndpoint) return 'missing';
-    try {
-      const response = await this.runtimeShutdown.client.status(runtime);
-      const phase = typeof response.status === 'string' ? response.status : null;
-      if (phase === 'stopped' || phase === 'finalizing') return 'missing';
-      return 'alive';
-    } catch (error) {
-      if (error instanceof AgentHttpError) {
-        if (error.status === 404) return 'alive';
-        return 'unreachable';
-      }
-      return 'unreachable';
-    }
-  }
-
-  private async observeHeartbeat(
-    ownerId: string,
-    sessionId: string,
-    runtimeId: string,
-  ): Promise<void> {
-    const now = new Date();
-    await withAppOwnerScope(this.db, ownerId, async (tx) => {
-      await tx
-        .update(runtimes)
-        .set({
-          heartbeatAt: now,
-          idleDeadline: new Date(now.getTime() + this.config.idleTimeoutMs),
-          updatedAt: now,
-        })
-        .where(
-          and(
-            eq(runtimes.id, runtimeId),
-            eq(runtimes.ownerId, ownerId),
-            eq(runtimes.sessionId, sessionId),
-            sql`${runtimes.state} <> 'stopped'`,
-          ),
-        );
-    });
   }
 
   private async gcTombstones(workerId: string, now: Date, limit: number): Promise<number> {

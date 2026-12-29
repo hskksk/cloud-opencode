@@ -12,7 +12,7 @@
     "typecheck": "tsc -b && tsc -p scripts/tsconfig.json && pnpm --filter @cloud-opencode/console typecheck",
     "dev:console": "pnpm --filter @cloud-opencode/console dev",
     "dev:control-plane": "pnpm --filter @cloud-opencode/control-plane dev",
-    "dev:turn-e2e": "tsx scripts/dev-turn-e2e.ts",
+    "dev:turn-e2e": "pnpm scoped:acceptance F01",
     "poc": "tsx scripts/poc-cli.ts",
     "poc:verify": "tsx scripts/verify-poc.ts",
     "opencode:demo": "tsx scripts/opencode-serve-demo.ts",

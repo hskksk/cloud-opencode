@@ -20,7 +20,7 @@ import {
   type VolumeProvider,
 } from '@cloud-opencode/runtime-provider';
 import type { ControlPlaneConfig } from '../../config.js';
-import { driveNameForSession, sandboxNameForSession } from '../../services/runtime-service.js';
+import { driveNameForSession } from '../../services/runtime-service.js';
 import { withOperationLease } from '../../workers/lease.js';
 import type {
   OperationHandlerContext,
@@ -111,11 +111,9 @@ export async function deleteScopedSession(
   }
 
   const { session, volume, history } = snapshot;
-  const legacyName = sandboxNameForSession(sessionId);
   const sharedName = scopedSandboxName(sessionId);
   const sandboxNames = new Set([
-    legacyName,
-    ...history.map((runtime) => runtime.sandboxName ?? legacyName),
+    ...history.flatMap((runtime) => (runtime.sandboxName === null ? [] : [runtime.sandboxName])),
   ]);
   const drive = {
     sessionId: sessionId as SessionId,
@@ -128,9 +126,7 @@ export async function deleteScopedSession(
         sandboxName,
         agentPort: options.config.agentPort,
       });
-      const candidates = history.filter(
-        (runtime) => (runtime.sandboxName ?? legacyName) === sandboxName,
-      );
+      const candidates = history.filter((runtime) => runtime.sandboxName === sandboxName);
       if (sandboxName === sharedName) {
         const known =
           candidates.find((runtime) => runtime.sandboxSessionId === observed.sandboxSessionId) ??

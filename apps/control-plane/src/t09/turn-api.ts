@@ -85,20 +85,16 @@ export class TurnApiServiceImpl implements TurnApiService {
     const accepted = await this.repository.accept({
       ownerId: input.ownerId,
       sessionId: input.sessionId,
-      ...(this.config.sandboxMode === 'scoped'
-        ? {
-            scoped: {
-              deadlineAt: (createdAt: Date) =>
-                computeDeadline(
-                  {
-                    sandboxTimeoutMs: this.config.sandboxTimeoutMs,
-                    turnTimeoutMs: this.config.turnTimeoutMs ?? 1_500_000,
-                  },
-                  createdAt,
-                ).deadlineAt,
+      scoped: {
+        deadlineAt: (createdAt: Date) =>
+          computeDeadline(
+            {
+              sandboxTimeoutMs: this.config.sandboxTimeoutMs,
+              turnTimeoutMs: this.config.turnTimeoutMs ?? 1_500_000,
             },
-          }
-        : {}),
+            createdAt,
+          ).deadlineAt,
+      },
       text: body.text,
       ...(body.agent === undefined ? {} : { agent: body.agent }),
       ...(body.model === undefined ? {} : { model: body.model }),

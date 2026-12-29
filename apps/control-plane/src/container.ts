@@ -16,7 +16,6 @@ import {
   DefaultSessionDeletionService,
   type SessionDeletionService,
 } from './services/session-delete.js';
-import { RuntimeService } from './services/runtime-service.js';
 import {
   DefaultHistoryService,
   type ConversationHistoryReader,
@@ -30,18 +29,12 @@ import {
 import type { QueuePublisher } from './queue/types.js';
 import { OperationWorker, generateWorkerId } from './workers/operation-worker.js';
 import { VolumeProvisionHandler } from './workers/handlers/volume-provision.js';
-import { RuntimeStartHandler } from './workers/handlers/runtime-start.js';
 import { TurnDispatchHandler } from './t09/turn-dispatch.js';
 import { NoopRealtimeWakeService, type RealtimeWakeService } from './t09/realtime.js';
 import { DefaultReaperService } from './t10/reaper.js';
-import { RuntimeShutdownService } from './t10/runtime-shutdown.js';
-import { TurnLifecycleService } from './t10/turn-lifecycle.js';
 import { SessionDeleteHandler } from './t10/handlers/session-delete.js';
-import { RuntimeStopHandler } from './t10/handlers/runtime-stop.js';
 import { SandboxCleanupHandler } from './t10/handlers/sandbox-cleanup.js';
 import { TurnFinishHandler } from './t10/handlers/turn-finish.js';
-import { TurnInterruptHandler } from './t10/handlers/turn-interrupt.js';
-import { TurnReconcileHandler } from './t10/handlers/turn-reconcile.js';
 import type { OperationHandler } from './workers/handlers/types.js';
 import { silentLogger, type Logger } from './util/errors.js';
 import { InMemoryRateLimiter, type RateLimiter } from './services/rate-limit.js';
@@ -85,7 +78,6 @@ export interface ControlPlaneContainer {
   readonly apiKeys: ApiKeyService;
   readonly sessions: SessionService;
   readonly deletion: SessionDeletionService;
-  readonly runtime: RuntimeService;
   readonly history: HistoryService;
   readonly outboxPublisher: OutboxPublisher;
   readonly dispatcher: OutboxDispatcherService;
@@ -93,8 +85,6 @@ export interface ControlPlaneContainer {
   readonly handlers: readonly OperationHandler[];
   readonly realtime: RealtimeWakeService;
   readonly reaper: DefaultReaperService;
-  readonly turnLifecycle: TurnLifecycleService;
-  readonly runtimeShutdown: RuntimeShutdownService;
   readonly afterCommit?: AfterCommitScheduler;
   readonly logger: Logger;
 }
@@ -109,7 +99,7 @@ export interface ControlPlaneContainer {
  * - route extensions passed to `createApp`.
  */
 export function createControlPlane(options: CreateControlPlaneOptions): ControlPlaneContainer {
-  if (options.config.sandboxMode === 'scoped') validateScopedTurnLimits(options.config);
+  validateScopedTurnLimits(options.config);
   const logger = options.logger ?? silentLogger;
   const apiKeys =
     options.apiKeys ??
@@ -132,7 +122,6 @@ export function createControlPlane(options: CreateControlPlaneOptions): ControlP
   const sessions = new SessionService({ db: options.db, config: options.config });
   const deletion =
     options.deletionService ?? new DefaultSessionDeletionService({ db: options.db, sessions });
-  const runtime = new RuntimeService({ db: options.db, config: options.config, sessions });
   const history =
     options.historyService ??
     new DefaultHistoryService({
@@ -150,39 +139,17 @@ export function createControlPlane(options: CreateControlPlaneOptions): ControlP
     logger,
   });
   const realtime = options.realtime ?? new NoopRealtimeWakeService();
-  const turnLifecycle = new TurnLifecycleService({
-    db: options.db,
-    config: options.config,
-    realtime,
-    logger,
-    ...(options.fetch ? { fetch: options.fetch } : {}),
-  });
-  const runtimeShutdown = new RuntimeShutdownService({
-    db: options.db,
-    config: options.config,
-    runtimes: options.providers.runtimes,
-    volumes: options.providers.volumes,
-    logger,
-    ...(options.fetch ? { fetch: options.fetch } : {}),
-  });
   const handlers: OperationHandler[] = [
     new VolumeProvisionHandler({
       db: options.db,
       config: options.config,
       volumes: options.providers.volumes,
     }),
-    new RuntimeStartHandler({
-      db: options.db,
-      config: options.config,
-      runtimes: options.providers.runtimes,
-    }),
     new TurnDispatchHandler({
       volumes: options.providers.volumes,
-      db: options.db,
       config: options.config,
       runtimes: options.providers.runtimes,
-      realtime,
-      logger,
+      ...(options.fetch ? { fetch: options.fetch } : {}),
     }),
     new SandboxCleanupHandler({
       config: options.config,
@@ -196,25 +163,9 @@ export function createControlPlane(options: CreateControlPlaneOptions): ControlP
       historyReader: options.historyReader,
       realtime,
     }),
-    new TurnInterruptHandler({
-      config: options.config,
-      turnLifecycle,
-      runtimeShutdown,
-    }),
-    new TurnReconcileHandler({
-      turnLifecycle,
-      runtimeShutdown,
-    }),
-    new RuntimeStopHandler({
-      config: options.config,
-      runtimeShutdown,
-    }),
     new SessionDeleteHandler({
       providers: options.providers,
-      db: options.db,
       config: options.config,
-      runtimeShutdown,
-      turnLifecycle,
       publishOutbox: async (outbox) => {
         if (!outbox || outbox.publishedAt !== null) return;
         await outboxPublisher.publish(outbox);
@@ -279,11 +230,7 @@ export function createControlPlane(options: CreateControlPlaneOptions): ControlP
       }
       return;
     }
-    if (
-      options.config.sandboxMode === 'scoped' &&
-      operation.type === 'turn.dispatch' &&
-      operation.turnId !== null
-    ) {
+    if (operation.type === 'turn.dispatch' && operation.turnId !== null) {
       await requestFinish(tx, {
         ownerId: operation.ownerId,
         turnId: operation.turnId,
@@ -299,8 +246,6 @@ export function createControlPlane(options: CreateControlPlaneOptions): ControlP
     onExhausted,
     outboxPublisher,
     runtimes: options.providers.runtimes,
-    runtimeShutdown,
-    turnLifecycle,
     logger,
   });
   const worker = new OperationWorker({
@@ -322,7 +267,6 @@ export function createControlPlane(options: CreateControlPlaneOptions): ControlP
     apiKeys,
     sessions,
     deletion,
-    runtime,
     history,
     outboxPublisher,
     dispatcher,
@@ -330,8 +274,6 @@ export function createControlPlane(options: CreateControlPlaneOptions): ControlP
     handlers,
     realtime,
     reaper,
-    turnLifecycle,
-    runtimeShutdown,
     ...(options.afterCommit ? { afterCommit: options.afterCommit } : {}),
     logger,
   };

@@ -1,7 +1,5 @@
 import { createHmac } from 'node:crypto';
 
-export type SandboxMode = 'legacy' | 'scoped';
-
 interface TurnLimits {
   readonly turnTimeoutMs: number;
   readonly sandboxTimeoutMs: number;
@@ -10,7 +8,6 @@ interface TurnLimits {
 const scopedTurnLimits: TurnLimits = { turnTimeoutMs: 1_500_000, sandboxTimeoutMs: 1_800_000 };
 
 export interface ControlPlaneConfig {
-  readonly sandboxMode?: SandboxMode;
   readonly apiKeyPepper: string;
   readonly cursorSecret: string;
   readonly runtimeTokenSecret: string;
@@ -29,7 +26,6 @@ export interface ControlPlaneConfig {
   readonly maxConcurrentRuntimesPerOwner: number;
   readonly journalTtlHours: number;
   readonly idempotencyTtlHours: number;
-  readonly idleTimeoutMs: number;
   readonly workerLeaseSeconds: number;
   readonly workerRetryDelayMs: number;
   readonly scopedSandboxIdleDeleteMs?: number;
@@ -51,7 +47,6 @@ export interface ControlPlaneConfig {
   // T10 Reaper / lifecycle thresholds.
   readonly reaperStaleQueueMs?: number;
   readonly reaperJitterMs?: number;
-  readonly reaperHeartbeatTimeoutMs?: number;
   readonly reaperStalledResourceMs?: number;
   readonly reaperTombstoneRetentionMs?: number;
   // T12 hardening: optional so pre-T12 configs stay valid. Undefined in
@@ -115,24 +110,15 @@ export function validateScopedTurnLimits(limits: {
   }
 }
 
-export function parseTurnLimits(
-  env: NodeJS.ProcessEnv,
-): TurnLimits & { readonly sandboxMode: SandboxMode } {
-  const sandboxMode = optionalString(env, 'SANDBOX_MODE') ?? 'legacy';
-  if (sandboxMode !== 'legacy' && sandboxMode !== 'scoped') {
-    throw new Error('SANDBOX_MODE must be legacy or scoped');
-  }
-  const defaults =
-    sandboxMode === 'scoped'
-      ? scopedTurnLimits
-      : { turnTimeoutMs: 3_600_000, sandboxTimeoutMs: 300_000 };
+export function parseTurnLimits(env: NodeJS.ProcessEnv): TurnLimits {
   const limits = {
-    sandboxMode,
-    turnTimeoutMs: intFromEnv(env, 'TURN_TIMEOUT_MS', defaults.turnTimeoutMs, { min: 1 }),
-    sandboxTimeoutMs: intFromEnv(env, 'SANDBOX_TIMEOUT_MS', defaults.sandboxTimeoutMs, { min: 1 }),
+    turnTimeoutMs: intFromEnv(env, 'TURN_TIMEOUT_MS', scopedTurnLimits.turnTimeoutMs, { min: 1 }),
+    sandboxTimeoutMs: intFromEnv(env, 'SANDBOX_TIMEOUT_MS', scopedTurnLimits.sandboxTimeoutMs, {
+      min: 1,
+    }),
   };
-  if (sandboxMode === 'scoped') validateScopedTurnLimits(limits);
-  return { ...limits, sandboxMode };
+  validateScopedTurnLimits(limits);
+  return limits;
 }
 
 export function computeDeadline(
@@ -286,7 +272,6 @@ export function loadConfigFromEnv(
     }),
     journalTtlHours: intFromEnv(env, 'JOURNAL_TTL_HOURS', 24, { min: 1 }),
     idempotencyTtlHours: intFromEnv(env, 'IDEMPOTENCY_TTL_HOURS', 48, { min: 1 }),
-    idleTimeoutMs: intFromEnv(env, 'IDLE_TIMEOUT_MS', 600_000, { min: 0 }),
     workerLeaseSeconds: intFromEnv(env, 'WORKER_LEASE_SECONDS', 60, { min: 1 }),
     workerRetryDelayMs: intFromEnv(env, 'WORKER_RETRY_DELAY_MS', 1_000, { min: 0 }),
     scopedSandboxIdleDeleteMs: intFromEnv(
@@ -297,8 +282,7 @@ export function loadConfigFromEnv(
     ),
     workerMaxAttempts: intFromEnv(env, 'WORKER_MAX_ATTEMPTS', 5, { min: 1 }),
     workerId: optionalString(env, 'WORKER_ID'),
-    reaperCronSecret:
-      optionalString(env, 'REAPER_CRON_SECRET') ?? optionalString(env, 'CRON_SECRET'),
+    reaperCronSecret: optionalString(env, 'REAPER_CRON_SECRET'),
     supabaseUrl: optionalString(env, 'SUPABASE_URL'),
     supabaseSecretKey: optionalString(env, 'SUPABASE_SECRET_KEY'),
     promptReconcileTimeoutMs: intFromEnv(env, 'PROMPT_RECONCILE_TIMEOUT_MS', 300_000, { min: 1 }),
@@ -311,9 +295,6 @@ export function loadConfigFromEnv(
     agentCallbackTimeoutMs: intFromEnv(env, 'AGENT_CALLBACK_TIMEOUT_MS', 15_000, { min: 1 }),
     reaperStaleQueueMs: intFromEnv(env, 'REAPER_STALE_QUEUE_MS', 5 * 60_000, { min: 0 }),
     reaperJitterMs: intFromEnv(env, 'REAPER_JITTER_MS', 60_000, { min: 0 }),
-    reaperHeartbeatTimeoutMs: intFromEnv(env, 'REAPER_HEARTBEAT_TIMEOUT_MS', 5 * 60_000, {
-      min: 1,
-    }),
     reaperStalledResourceMs: intFromEnv(env, 'REAPER_STALLED_RESOURCE_MS', 5 * 60_000, { min: 0 }),
     reaperTombstoneRetentionMs: intFromEnv(
       env,
