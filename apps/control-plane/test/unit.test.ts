@@ -325,20 +325,8 @@ describe('fake queue and queue message validation', () => {
 });
 
 describe('Turn limits', () => {
-  it('keeps legacy defaults and accepts existing legacy overrides', () => {
-    expect(parseTurnLimits({})).toEqual({
-      sandboxMode: 'legacy',
-      turnTimeoutMs: 3_600_000,
-      sandboxTimeoutMs: 300_000,
-    });
-    expect(
-      parseTurnLimits({ TURN_TIMEOUT_MS: '60000', SANDBOX_TIMEOUT_MS: '50000' }),
-    ).toMatchObject({ turnTimeoutMs: 60_000, sandboxTimeoutMs: 50_000 });
-  });
-
   it('defaults scoped Turns to 25 minutes within a 30 minute Sandbox', () => {
-    expect(parseTurnLimits({ SANDBOX_MODE: 'scoped' })).toEqual({
-      sandboxMode: 'scoped',
+    expect(parseTurnLimits({})).toEqual({
       turnTimeoutMs: 1_500_000,
       sandboxTimeoutMs: 1_800_000,
     });
@@ -353,7 +341,6 @@ describe('Turn limits', () => {
   ])('rejects scoped limits %s / %s', (turn, sandbox) => {
     expect(() =>
       parseTurnLimits({
-        SANDBOX_MODE: 'scoped',
         TURN_TIMEOUT_MS: turn,
         SANDBOX_TIMEOUT_MS: sandbox,
       }),
@@ -362,7 +349,6 @@ describe('Turn limits', () => {
 
   it('uses a shorter observed expiry and never extends a persisted deadline', () => {
     const limits = parseTurnLimits({
-      SANDBOX_MODE: 'scoped',
       TURN_TIMEOUT_MS: '25000',
       SANDBOX_TIMEOUT_MS: '30000',
     });

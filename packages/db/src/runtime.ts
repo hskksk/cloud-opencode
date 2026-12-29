@@ -55,7 +55,6 @@ export interface CreateRuntimeInput {
   generation?: number;
   sandboxName?: string | null;
   sandboxSessionId?: string | null;
-  agentEndpoint?: string | null;
   opencodeVersion?: string | null;
 }
 
@@ -109,7 +108,6 @@ export async function createRuntimeInTransaction(
       sandboxName: input.sandboxName ?? null,
       sandboxSessionId: input.sandboxSessionId ?? null,
       state: 'starting',
-      agentEndpoint: input.agentEndpoint ?? null,
       opencodeVersion: input.opencodeVersion ?? null,
     })
     .returning();

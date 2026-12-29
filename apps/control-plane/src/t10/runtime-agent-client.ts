@@ -36,7 +36,9 @@ const InterruptResponseSchema = z
 
 export type InterruptResponse = z.infer<typeof InterruptResponseSchema>;
 
-type RuntimeAgentTarget = Pick<RuntimeRow, 'id' | 'sessionId' | 'generation' | 'agentEndpoint'>;
+type RuntimeAgentTarget = Pick<RuntimeRow, 'id' | 'sessionId' | 'generation'> & {
+  agentEndpoint: string;
+};
 
 export interface RuntimeAgentClientOptions {
   readonly config: ControlPlaneConfig;

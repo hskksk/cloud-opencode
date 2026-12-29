@@ -13,7 +13,7 @@ export interface ReaperCronResult {
 }
 
 /**
- * Vercel Schedules -> Queue hand-off. Schedule delivery has jitter and can
+ * Scheduled HTTP requests -> Queue hand-off. Schedule delivery has jitter and can
  * duplicate; the minute-bucket idempotencyKey dedupes queue jobs and Reaper
  * itself is idempotent.
  */
@@ -41,7 +41,7 @@ export function createReaperCronHandler(
   now: () => Date = () => new Date(),
 ): ReaperCronHandler {
   return async (request: Request) => {
-    if (request.method !== 'GET' && request.method !== 'POST') {
+    if (request.method !== 'POST') {
       return jsonResponse({ error: 'method_not_allowed' }, { status: 405 });
     }
     const secret = container.config.reaperCronSecret;
@@ -69,10 +69,6 @@ export function getDefaultReaperCronHandler(): ReaperCronHandler {
   if (cachedHandler !== null) return cachedHandler;
   cachedHandler = createReaperCronHandler(createDefaultControlPlane());
   return cachedHandler;
-}
-
-export async function GET(request: Request): Promise<Response> {
-  return getDefaultReaperCronHandler()(request);
 }
 
 export async function POST(request: Request): Promise<Response> {

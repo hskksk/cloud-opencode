@@ -69,7 +69,6 @@ describe('scoped Runtime commands', () => {
     const duplicate = await harness.api('POST', '/internal/turns', turnBody);
     expect(await duplicate.json()).toMatchObject({ duplicate: true });
     expect(harness.controlPlane.promptAcceptedRequests).toHaveLength(1);
-    await harness.service.tickHeartbeat();
     expect(harness.controlPlane.heartbeats).toHaveLength(0);
     expect(harness.controlPlane.idleRequests).toHaveLength(0);
   });
@@ -247,42 +246,6 @@ describe('runtime token auth and status', () => {
     expect(rawStatus).not.toContain(TEST_RUNTIME_TOKEN);
     expect(rawStatus).not.toContain(harness.opencode.password);
     expect(rawStatus).not.toContain('RUNTIME_TOKEN');
-  });
-});
-
-describe('heartbeat and idle callback', () => {
-  it('sends heartbeat with spool state and fires idle only after idle timeout', async () => {
-    const harness = await makeHarness({ config: { idleTimeoutMs: 1_000 } });
-    expect(harness.controlPlane.readyRequests).toHaveLength(1);
-    expect(harness.controlPlane.readyRequests[0]).toMatchObject({
-      sessionId: TEST_SESSION_ID,
-      runtimeGeneration: 1,
-      opencodeVersion: '2.6.7',
-    });
-
-    await harness.service.tickHeartbeat();
-    expect(harness.controlPlane.heartbeats.at(-1)).toMatchObject({
-      sessionId: TEST_SESSION_ID,
-      runtimeGeneration: 1,
-      activeTurnId: null,
-      idle: false,
-      spool: { lastAgentSeq: 0, pendingEvents: 0 },
-    });
-    expect(harness.controlPlane.idleRequests).toHaveLength(0);
-
-    harness.clock.advance(1_001);
-    await harness.service.tickHeartbeat();
-    expect(harness.controlPlane.heartbeats.at(-1)).toMatchObject({ idle: true });
-    expect(harness.controlPlane.idleRequests).toHaveLength(1);
-    expect(harness.controlPlane.idleRequests[0]).toMatchObject({
-      sessionId: TEST_SESSION_ID,
-      runtimeGeneration: 1,
-    });
-
-    // Edge-triggered: repeated heartbeats while still idle do not spam /idle.
-    await harness.service.tickHeartbeat();
-    expect(harness.controlPlane.heartbeats.at(-1)).toMatchObject({ idle: true });
-    expect(harness.controlPlane.idleRequests).toHaveLength(1);
   });
 });
 

@@ -121,11 +121,13 @@ export const RuntimeStateCheckSchema = z.strictObject({
 });
 export type RuntimeStateCheck = z.infer<typeof RuntimeStateCheckSchema>;
 
+export const ScopedSessionPhaseSchema = SessionPhaseSchema.exclude(['idle']);
+
 export const SessionSchema = z.strictObject({
   id: SessionIdSchema,
   ownerId: z.string(),
   title: z.string().nullable(),
-  phase: SessionPhaseSchema,
+  phase: ScopedSessionPhaseSchema,
   opencodeSessionId: z.string().nullable(),
   activeTurnId: TurnIdSchema.nullable(),
   agent: z.string().nullable(),
@@ -133,7 +135,6 @@ export const SessionSchema = z.strictObject({
   source: GitSourceSchema.nullable(),
   network: NetworkPolicySchema,
   volume: VolumeSchema,
-  runtime: RuntimeSchema,
   metadata: MetadataSchema,
   createdAt: Rfc3339Schema,
   updatedAt: Rfc3339Schema,
@@ -141,18 +142,12 @@ export const SessionSchema = z.strictObject({
 });
 export type Session = z.infer<typeof SessionSchema>;
 
-export const ScopedSessionPhaseSchema = SessionPhaseSchema.exclude(['idle']);
-export const ScopedSessionSchema = SessionSchema.omit({ runtime: true }).extend({
-  phase: ScopedSessionPhaseSchema,
-});
-export const SessionResponseSchema = z.union([SessionSchema, ScopedSessionSchema]);
-export type SessionResponse = z.infer<typeof SessionResponseSchema>;
+export const ScopedSessionSchema = SessionSchema;
+export const SessionResponseSchema = SessionSchema;
+export type SessionResponse = Session;
 
 export function canSendSessionTurn(session: SessionResponse): boolean {
-  return (
-    session.activeTurnId === null &&
-    (session.phase === 'stopped' || ('runtime' in session && session.phase === 'idle'))
-  );
+  return session.activeTurnId === null && session.phase === 'stopped';
 }
 
 export const CreateSessionRequestSchema = z.strictObject({

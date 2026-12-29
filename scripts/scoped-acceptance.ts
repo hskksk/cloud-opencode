@@ -23,15 +23,6 @@ const cases = new Map<string, readonly string[]>([
   ['F09', [t09, t10, worker, 'apps/control-plane/test/reaper-cron.unit.test.ts']],
   ['F10', [t09, db, agent + 'spool-resend.test.ts']],
   ['F11', [t10, worker, 'apps/control-plane/test/api.integration.test.ts']],
-  [
-    'F12',
-    [
-      t09,
-      t10,
-      'apps/console/test/live-turn.test.ts',
-      'apps/control-plane/test/t12.integration.test.ts',
-    ],
-  ],
 ]);
 
 async function main(): Promise<void> {
@@ -50,7 +41,7 @@ async function main(): Promise<void> {
   TEST_DATABASE_URL=... pnpm scoped:acceptance faults
   pnpm scoped:acceptance G1 --test-environment
 
-faults runs the existing automated checks mapped to F01–F12.
+faults runs the existing automated checks mapped to F01–F11.
 G1 runs the real Drive probe on a dedicated test project.
 See docs/runbook.md for setup and the remaining acceptance checks.`);
   }
@@ -80,7 +71,13 @@ See docs/runbook.md for setup and the remaining acceptance checks.`);
     throw new Error('Set TEST_DATABASE_URL to a disposable, migrated test database');
   }
   console.log(`Running automated coverage for ${ids.join(', ')}`);
-  const result = spawnSync('pnpm', ['exec', 'vitest', 'run', ...files], { stdio: 'inherit' });
+  const result = spawnSync(
+    'pnpm',
+    ['exec', 'vitest', 'run', '--no-file-parallelism', '--testTimeout', '30000', ...files],
+    {
+      stdio: 'inherit',
+    },
+  );
   if (result.error) throw result.error;
   process.exitCode = result.status ?? 1;
   if (process.exitCode === 0) {

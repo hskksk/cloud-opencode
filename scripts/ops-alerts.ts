@@ -46,7 +46,6 @@ Options:
   --stale-outbox-ms <ms>        Stale unpublished outbox / queued operation threshold
   --lease-grace-ms <ms>         Grace after an operation lease expires before alerting
   --stalled-resource-ms <ms>    Stalled deleting session / runtime / volume threshold
-  --heartbeat-timeout-ms <ms>   Runtime heartbeat staleness threshold
   --turn-timeout-ms <ms>        Active Turn age threshold
   --reconcile-grace-ms <ms>     Grace after reconcile_deadline before alerting
   --recent-window-ms <ms>       Window for recent failed(journal_sync_failed) Turns
@@ -59,14 +58,13 @@ Environment:
   ALERT_STALE_OUTBOX_MS, ALERT_LEASE_GRACE_MS, ALERT_STALLED_RESOURCE_MS,
   ALERT_HEARTBEAT_TIMEOUT_MS, ALERT_TURN_TIMEOUT_MS, ALERT_RECONCILE_GRACE_MS,
   ALERT_RECENT_WINDOW_MS, ALERT_MAX_SAMPLES
-  REAPER_STALE_QUEUE_MS, REAPER_STALLED_RESOURCE_MS, REAPER_HEARTBEAT_TIMEOUT_MS,
+  REAPER_STALE_QUEUE_MS, REAPER_STALLED_RESOURCE_MS,
   TURN_TIMEOUT_MS (fallbacks matching config.ts defaults)`;
 
 const VALUE_FLAGS = new Set([
   '--stale-outbox-ms',
   '--lease-grace-ms',
   '--stalled-resource-ms',
-  '--heartbeat-timeout-ms',
   '--turn-timeout-ms',
   '--reconcile-grace-ms',
   '--recent-window-ms',
@@ -203,7 +201,6 @@ export interface OpsAlertThresholds {
   readonly staleOutboxMs: number;
   readonly leaseGraceMs: number;
   readonly stalledResourceMs: number;
-  readonly heartbeatTimeoutMs: number;
   readonly turnTimeoutMs: number;
   readonly reconcileGraceMs: number;
   readonly recentWindowMs: number;
@@ -214,7 +211,6 @@ export interface OpsAlertThresholdOverrides {
   readonly staleOutboxMs?: number;
   readonly leaseGraceMs?: number;
   readonly stalledResourceMs?: number;
-  readonly heartbeatTimeoutMs?: number;
   readonly turnTimeoutMs?: number;
   readonly reconcileGraceMs?: number;
   readonly recentWindowMs?: number;
@@ -225,7 +221,6 @@ export const DEFAULT_ALERT_THRESHOLDS: OpsAlertThresholds = {
   staleOutboxMs: 300_000,
   leaseGraceMs: 0,
   stalledResourceMs: 300_000,
-  heartbeatTimeoutMs: 300_000,
   turnTimeoutMs: 3_600_000,
   reconcileGraceMs: 0,
   recentWindowMs: 24 * 60 * 60 * 1000,
@@ -254,13 +249,6 @@ function resolveThresholds(parsed: ParsedOpsArgs, env: NodeJS.ProcessEnv): OpsAl
       '--stalled-resource-ms',
       ['ALERT_STALLED_RESOURCE_MS', 'REAPER_STALLED_RESOURCE_MS'],
       DEFAULT_ALERT_THRESHOLDS.stalledResourceMs,
-    ),
-    heartbeatTimeoutMs: resolveMs(
-      parsed,
-      env,
-      '--heartbeat-timeout-ms',
-      ['ALERT_HEARTBEAT_TIMEOUT_MS', 'REAPER_HEARTBEAT_TIMEOUT_MS'],
-      DEFAULT_ALERT_THRESHOLDS.heartbeatTimeoutMs,
     ),
     turnTimeoutMs: resolveMs(
       parsed,
@@ -297,13 +285,11 @@ export async function collectOpsAlerts(
   sql: DbHandle['sql'],
   now: Date,
   thresholds: OpsAlertThresholds,
-  scoped = false,
 ): Promise<OpsAlertReport> {
   const cutoff = (ms: number): string => new Date(now.getTime() - ms).toISOString();
   const staleOutboxCutoff = cutoff(thresholds.staleOutboxMs);
   const leaseCutoff = cutoff(thresholds.leaseGraceMs);
   const stalledCutoff = cutoff(thresholds.stalledResourceMs);
-  const heartbeatCutoff = cutoff(thresholds.heartbeatTimeoutMs);
   const turnCutoff = cutoff(thresholds.turnTimeoutMs);
   const reconcileCutoff = cutoff(thresholds.reconcileGraceMs);
   const recentCutoff = cutoff(thresholds.recentWindowMs);
@@ -501,24 +487,6 @@ export async function collectOpsAlerts(
       `,
     ),
     makeAlert(
-      'RUNTIME_HEARTBEAT_STALE',
-      'warning',
-      sql<Array<{ count: number }>>`
-        select count(*)::int as count
-        from control.runtimes
-        where state in ('starting', 'ready', 'busy', 'stopping')
-          and coalesce(heartbeat_at, updated_at, created_at) <= ${heartbeatCutoff}::timestamptz
-      `,
-      sql<Array<Record<string, unknown>>>`
-        select id, session_id, owner_id, generation, state, heartbeat_at, updated_at
-        from control.runtimes
-        where state in ('starting', 'ready', 'busy', 'stopping')
-          and coalesce(heartbeat_at, updated_at, created_at) <= ${heartbeatCutoff}::timestamptz
-        order by coalesce(heartbeat_at, updated_at, created_at), id
-        limit ${limit}
-      `,
-    ),
-    makeAlert(
       'RUNTIME_STOPPING_STALLED',
       'warning',
       sql<Array<{ count: number }>>`
@@ -606,7 +574,7 @@ export async function collectOpsAlerts(
     ),
   ];
 
-  if (scoped) {
+  {
     const rows = await sql<
       Array<{
         overdue: number;
@@ -665,12 +633,7 @@ export async function runOpsAlerts(options: OpsAlertsOptions): Promise<number> {
     handle = options.connect
       ? options.connect(url)
       : createDb({ url, max: 2, applicationName: 'cloud-opencode-ops-alerts' });
-    const report = await collectOpsAlerts(
-      handle.sql,
-      now,
-      thresholds,
-      env.SANDBOX_MODE === 'scoped',
-    );
+    const report = await collectOpsAlerts(handle.sql, now, thresholds);
     stdout(`${JSON.stringify(report)}\n`);
     return report.ok ? 0 : 2;
   } catch (error) {

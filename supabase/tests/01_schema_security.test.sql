@@ -145,7 +145,6 @@ select extensions.is(
         ('volumes_state_idx'),
         ('runtimes_one_live_per_session_idx'),
         ('runtimes_provider_sandbox_name_idx'),
-        ('runtimes_active_lease_idx'),
         ('turns_one_active_per_session_idx'),
         ('turns_session_created_id_idx'),
         ('turns_active_lease_idx'),

@@ -20,10 +20,6 @@
     {
       "path": "/api/outbox/dispatch",
       "schedule": "0 0 * * *"
-    },
-    {
-      "path": "/api/cron/reaper",
-      "schedule": "0 0 * * *"
     }
   ]
 }

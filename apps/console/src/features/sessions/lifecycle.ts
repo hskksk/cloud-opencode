@@ -2,7 +2,6 @@
 
 import { useRef, useState } from 'react';
 import type {
-  Runtime,
   SessionResponse as Session,
   Turn,
   UpdateSessionRequest,
@@ -10,7 +9,7 @@ import type {
 import { ConsoleApiError, sessionPath, uncertain, writeApi } from '../api';
 import type { WriteMethod } from '../api';
 
-type Operation = 'abort' | 'start' | 'stop' | 'update' | 'delete';
+type Operation = 'abort' | 'update' | 'delete';
 
 export function useLifecycle({
   id,
@@ -94,12 +93,6 @@ export function useLifecycle({
         applyTurn(turn);
         return '中断リクエストを受け付けました。Turn の結果を確認しています。';
       }),
-    runtime: (action: 'start' | 'stop') =>
-      operate<Runtime>(action, 'POST', `/runtime/${action}`, undefined, () =>
-        action === 'start'
-          ? 'Runtime の起動を受け付けました。'
-          : 'Runtime の停止を受け付けました。',
-      ),
     update: (value: UpdateSessionRequest) =>
       operate<Session>('update', 'PATCH', '', JSON.stringify(value), (session) => {
         applySession(session);

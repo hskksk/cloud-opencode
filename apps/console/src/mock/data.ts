@@ -1,22 +1,7 @@
 import { SessionIdSchema, TurnIdSchema } from '@cloud-opencode/contracts/id-schemas';
-import type {
-  CreateSessionRequest,
-  Runtime,
-  Session,
-  Turn,
-} from '@cloud-opencode/contracts/public-api';
+import type { CreateSessionRequest, Session, Turn } from '@cloud-opencode/contracts/public-api';
 
-export const storageKey = 'cloud-opencode.demo.v1';
-export const stoppedRuntime: Runtime = {
-  state: 'stopped',
-  generation: null,
-  sandboxSessionId: null,
-  startedAt: null,
-  lastActivityAt: null,
-  idleDeadline: null,
-  opencodeVersion: null,
-};
-
+export const storageKey = 'cloud-opencode.demo.v2';
 export type DemoTurn = {
   turn: Turn;
   reply: string;
@@ -32,19 +17,6 @@ export type DemoData = {
 
 function demoId() {
   return 'DEMO' + crypto.randomUUID().replaceAll('-', '');
-}
-
-export function mockRuntime(session: Session, state: 'ready' | 'busy'): Runtime {
-  const at = new Date().toISOString();
-  return {
-    state,
-    generation: 1,
-    sandboxSessionId: `sandbox_${session.id}`,
-    startedAt: session.runtime.startedAt ?? at,
-    lastActivityAt: at,
-    idleDeadline: null,
-    opencodeVersion: 'demo',
-  };
 }
 
 export function mockSession(input: CreateSessionRequest, id = demoId()): Session {
@@ -67,7 +39,6 @@ export function mockSession(input: CreateSessionRequest, id = demoId()): Session
       expiresAt: null,
       lastPersistedAt: null,
     },
-    runtime: stoppedRuntime,
     metadata: input.metadata ?? {},
     createdAt: at,
     updatedAt: at,

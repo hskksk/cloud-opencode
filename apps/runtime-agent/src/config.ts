@@ -25,8 +25,6 @@ export const RuntimeAgentConfigSchema = z.object({
   opencodeVersion: nonEmptyString.default('2.6.7'),
   opencodeDefaultModel: nonEmptyString.optional(),
   opencodeAllowedModels: z.array(nonEmptyString).default([]),
-  heartbeatIntervalMs: z.number().int().min(1).default(10_000),
-  idleTimeoutMs: z.number().int().min(0).default(600_000),
   modelCatalogWaitMs: z.number().int().min(0).default(10_000),
   callbackTimeoutMs: z.number().int().min(1).default(10_000),
   callbackMaxAttempts: z.number().int().min(1).default(8),
@@ -47,7 +45,6 @@ export const RuntimeAgentConfigSchema = z.object({
   terminalSyncRetryDelayMs: z.number().int().min(0).default(100),
   quarantineMaxPolls: z.number().int().min(1).default(3),
   quarantinePollIntervalMs: z.number().int().min(0).default(20),
-  autoHeartbeat: z.boolean().default(true),
 });
 
 export type RuntimeAgentConfig = z.infer<typeof RuntimeAgentConfigSchema>;
@@ -116,8 +113,6 @@ export function loadRuntimeAgentConfigFromEnv(env: NodeJS.ProcessEnv): RuntimeAg
           .filter((value) => value.length > 0);
   const operationIdRaw = env.RUNTIME_OPERATION_ID;
   const defaultModelRaw = env.OPENCODE_DEFAULT_MODEL;
-  const heartbeatIntervalMs = parseIntValue(env, 'HEARTBEAT_INTERVAL_MS') ?? 10_000;
-  const idleTimeoutMs = parseIntValue(env, 'IDLE_TIMEOUT_MS') ?? 600_000;
   const modelCatalogWaitMs = parseIntValue(env, 'OPENCODE_MODEL_CATALOG_WAIT_MS') ?? 10_000;
 
   const {
@@ -171,8 +166,6 @@ export function loadRuntimeAgentConfigFromEnv(env: NodeJS.ProcessEnv): RuntimeAg
       ? {}
       : { opencodeDefaultModel: defaultModelRaw }),
     opencodeAllowedModels: allowedModels,
-    heartbeatIntervalMs,
-    idleTimeoutMs,
     modelCatalogWaitMs,
   });
 }

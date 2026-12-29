@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -11,16 +10,13 @@ import { ModelRefSchema } from '../packages/contracts/src/common.js';
 import { ProblemCodeSchema, type ProblemCode } from '../packages/contracts/src/errors.js';
 import {
   CreateSessionRequestSchema,
-  RuntimeSchema,
   SendMessageRequestSchema,
-  SessionSchema,
-  SessionResponseSchema,
+  ScopedSessionSchema,
   TurnSchema,
   type CreateSessionRequest,
 } from '../packages/contracts/src/public-api.js';
 import { createDb, type DbHandle } from '../packages/db/src/client.js';
 import { loadEnvFiles } from '../apps/control-plane/src/dev-server.js';
-import { sandboxNameForSession } from '../apps/control-plane/src/services/runtime-service.js';
 import { SESSION_ID_PATTERN } from '../packages/contracts/src/id-schemas.js';
 import { runManageApiKeyCli } from './manage-api-key.js';
 import { followTurn } from './poc-turn-stream.js';
@@ -38,7 +34,6 @@ import { followTurn } from './poc-turn-stream.js';
  *   delete --session <ses_...>
  *   key <create|rotate|revoke|list> ...
  *   db <check|sessions|turns|runtimes|operations|outbox|events|keys> ...
- *   shell --session <ses_...> [--project <project>] [--scope <team>]
  *   cleanup --session <ses_...> [--revoke-key <keyId>]
  */
 
@@ -83,8 +78,6 @@ Commands:
     outbox [--limit <n>]
     events --turn <trn_...>
     keys --owner <id>
-  shell --session <ses_...>          Open a shell in the running Vercel Sandbox at /vol
-        [--project <project>] [--scope <team>]
   cleanup --session <ses_...>      DELETE a PoC Session via the API and report remaining rows
           [--purge-rows]            Also delete leftover DB rows (FK order) when the API
                                     cannot see the Session (other owner / already gone)
@@ -124,8 +117,6 @@ const VALUE_FLAGS = new Set([
   '--state',
   '--key-id',
   '--wait-ms',
-  '--project',
-  '--scope',
 ]);
 const BOOLEAN_FLAGS = new Set(['--json', '--allow-remote', '--purge-rows', '--help', '-h']);
 
@@ -173,39 +164,6 @@ function requiredSessionId(args: ParsedArgs): string {
     throw new CliError('--session must be a cloud-opencode session ID (ses_...)');
   }
   return sessionId;
-}
-
-function runSandboxShell(
-  args: ParsedArgs,
-  env: NodeJS.ProcessEnv,
-  stderr: (text: string) => void,
-): Promise<number> {
-  const sessionId = requiredSessionId(args);
-  const project = args.values['--project']?.trim();
-  const scope = args.values['--scope']?.trim();
-  const command = [
-    'connect',
-    '--no-extend-timeout',
-    '--workdir',
-    '/vol',
-    ...(project ? ['--project', project] : []),
-    ...(scope ? ['--scope', scope] : []),
-    sandboxNameForSession(sessionId),
-  ];
-  return new Promise((resolve, reject) => {
-    const child = spawn('sandbox', command, { env, stdio: 'inherit' });
-    child.once('error', (error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') {
-        stderr(
-          'Sandbox CLI not found. Install it with npm install -g sandbox and run sandbox login.\n',
-        );
-        resolve(1);
-      } else {
-        reject(error);
-      }
-    });
-    child.once('close', (code, signal) => resolve(code ?? (signal === 'SIGINT' ? 130 : 1)));
-  });
 }
 
 function optionalLimit(args: ParsedArgs, fallback: number, max: number): number {
@@ -525,8 +483,7 @@ async function runDbView(
         await run(
           'runtimes',
           db.sql`
-          select id, generation, state, agent_endpoint, heartbeat_at, idle_deadline,
-                 lease_owner, lease_expires_at, last_error, ended_at, updated_at
+          select id, generation, state, sandbox_name, sandbox_session_id, ended_at, updated_at
           from control.runtimes where session_id = ${id} order by generation desc
         `,
         );
@@ -595,8 +552,7 @@ async function runDbView(
         await run(
           'runtimes',
           db.sql`
-          select id, generation, state, agent_endpoint, heartbeat_at, idle_deadline,
-                 lease_owner, lease_expires_at, last_error, ended_at, updated_at
+          select id, generation, state, sandbox_name, sandbox_session_id, ended_at, updated_at
           from control.runtimes where session_id = ${sessionId}
           order by generation desc limit ${limit}
         `,
@@ -828,7 +784,7 @@ async function runStart(
   const repositoryUrl = args.values['--repository-url']?.trim();
   const repositoryRef = args.values['--repository-ref']?.trim();
   const rawSessionId = args.values['--session'];
-  const parsedSessionId = SessionSchema.shape.id.safeParse(rawSessionId?.trim());
+  const parsedSessionId = ScopedSessionSchema.shape.id.safeParse(rawSessionId?.trim());
   if (rawSessionId !== undefined && !parsedSessionId.success) {
     throw new CliError('--session must be a cloud-opencode session ID (ses_...)');
   }
@@ -875,7 +831,7 @@ async function runStart(
     });
     if (created && path === '/v1/sessions' && response.status === 201) {
       const location = response.headers.get('location') ?? '';
-      const id = SessionSchema.shape.id.safeParse(location.slice('/v1/sessions/'.length));
+      const id = ScopedSessionSchema.shape.id.safeParse(location.slice('/v1/sessions/'.length));
       if (location.startsWith('/v1/sessions/') && id.success) sessionId = id.data;
     }
     const payload = await readApiJson(response, `${method} ${path}`);
@@ -886,7 +842,7 @@ async function runStart(
     new Promise<void>((resolve) => setTimeout(resolve, Math.min(500, remainingMs())));
 
   try {
-    let session = SessionResponseSchema.safeParse(
+    let session = ScopedSessionSchema.safeParse(
       sessionId === undefined
         ? await request('/v1/sessions', createBody.data)
         : await request(`/v1/sessions/${sessionId}`),
@@ -901,40 +857,22 @@ async function runStart(
     // Let the Drive provision before enqueueing Runtime startup.
     while (session.data.phase === 'provisioning') {
       await pause();
-      session = SessionResponseSchema.safeParse(await request(sessionPath));
+      session = ScopedSessionSchema.safeParse(await request(sessionPath));
       if (!session.success || session.data.id !== sessionId) {
         throw new Error('Control Plane returned an invalid Session');
       }
     }
 
-    if (!('runtime' in session.data)) {
-      const result = {
-        sessionId,
-        created,
-        phase: session.data.phase,
-        activeTurnId: session.data.activeTurnId,
-      };
-      emit(args, stdout, result, () => stdout(`Session ${sessionId}: ${result.phase}\n`));
-      return 0;
+    if (session.data.phase === 'error' || session.data.phase === 'deleting') {
+      throw new Error(`Session is unavailable (phase=${session.data.phase})`);
     }
-
-    const runtimePath = `${sessionPath}/runtime`;
-    let runtime = RuntimeSchema.safeParse(await request(`${runtimePath}/start`, {}));
-    if (!runtime.success) throw new Error('Control Plane returned an invalid Runtime');
-    while (runtime.data.state === 'starting') {
-      await pause();
-      runtime = RuntimeSchema.safeParse(await request(runtimePath));
-      if (!runtime.success) throw new Error('Control Plane returned an invalid Runtime');
-    }
-
-    const state = runtime.data.state;
-    if ((state !== 'ready' && state !== 'busy') || runtime.data.sandboxSessionId === null) {
-      throw new Error(`Runtime did not become ready (state=${state})`);
-    }
-    const result = { sessionId, created, runtime: runtime.data };
-    emit(args, stdout, result, () => {
-      stdout(`Session ${sessionId}: Runtime ${state} (${runtime.data.sandboxSessionId})\n`);
-    });
+    const result = {
+      sessionId,
+      created,
+      phase: session.data.phase,
+      activeTurnId: session.data.activeTurnId,
+    };
+    emit(args, stdout, result, () => stdout(`Session ${sessionId}: ${result.phase}\n`));
     return 0;
   } catch (error) {
     const message = error instanceof Error ? error.message : 'unknown error';
@@ -1228,9 +1166,7 @@ async function runEnsureState(
   const path = `/v1/sessions/${sessionId}`;
   try {
     const response = await api(path, { method: 'GET', signal });
-    const parsed = SessionResponseSchema.safeParse(
-      await readApiJson(response, 'Read Session state'),
-    );
+    const parsed = ScopedSessionSchema.safeParse(await readApiJson(response, 'Read Session state'));
     if (!parsed.success || parsed.data.id !== sessionId) {
       throw new Error('Control Plane returned an invalid Session');
     }
@@ -1516,8 +1452,7 @@ export interface PocCliOptions {
 export async function runPocCli(options: PocCliOptions): Promise<number> {
   const stdout = options.stdout ?? ((text: string) => process.stdout.write(text));
   const stderr = options.stderr ?? ((text: string) => process.stderr.write(text));
-  // The shell uses the Sandbox CLI login without loading project secrets.
-  if (options.env === undefined && options.argv[0] !== 'shell') {
+  if (options.env === undefined) {
     loadEnvFiles(process.cwd());
   }
   const env = options.env ?? process.env;
@@ -1553,8 +1488,6 @@ export async function runPocCli(options: PocCliOptions): Promise<number> {
         return await runDelete(args, env, stdout, stderr);
       case 'db':
         return await runDbView(args, env, stdout);
-      case 'shell':
-        return await runSandboxShell(args, env, stderr);
       case 'cleanup':
         return await runCleanup(args, env, stdout);
       default:

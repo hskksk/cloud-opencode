@@ -18,15 +18,7 @@ import { assistantMessages } from '../chat/history';
 import { streamedText } from '../chat/projection';
 import { useTurnStream } from '../chat/use-turn-stream';
 import { Modal } from './dialog';
-import {
-  dateTime,
-  failures,
-  mergeById,
-  runtimeStates,
-  sessionHref,
-  titleOf,
-  turnStatuses,
-} from './presentation';
+import { dateTime, failures, mergeById, sessionHref, titleOf, turnStatuses } from './presentation';
 import { useLifecycle } from './lifecycle';
 import { SessionActions } from './session-actions';
 import { useSessionData } from './session-data';
@@ -201,8 +193,6 @@ export function SessionView({
     );
   }
 
-  const runtime = 'runtime' in session ? session.runtime : null;
-  const historyStartsRuntime = runtime?.state === 'stopped' && session.opencodeSessionId !== null;
   const canonical = new Map(messages.map((message) => [message.id, message]));
   const assigned = new Set(
     turns.flatMap((turn) => [
@@ -226,27 +216,6 @@ export function SessionView({
 
   const detail = (
     <>
-      {runtime && (
-        <section>
-          <h3>Runtime</h3>
-          <dl className="facts">
-            <dt>状態</dt>
-            <dd>{runtimeStates[runtime.state]}</dd>
-            <dt>世代</dt>
-            <dd>{runtime.generation ?? '—'}</dd>
-            <dt>Sandbox</dt>
-            <dd className="mono">{runtime.sandboxSessionId ?? '—'}</dd>
-            <dt>起動時刻</dt>
-            <dd>{dateTime(runtime.startedAt)}</dd>
-            <dt>最終アクティビティ</dt>
-            <dd>{dateTime(runtime.lastActivityAt)}</dd>
-            <dt>OpenCode</dt>
-            <dd>{runtime.opencodeVersion ?? '—'}</dd>
-            <dt>アイドル停止予定</dt>
-            <dd>{dateTime(runtime.idleDeadline)}</dd>
-          </dl>
-        </section>
-      )}
       <section>
         <h3>Drive</h3>
         <dl className="facts">
@@ -324,11 +293,7 @@ export function SessionView({
               disabled={historyPending || deleting}
               onClick={() => void readHistory()}
             >
-              {historyPending
-                ? '履歴を読み込み中…'
-                : historyStartsRuntime
-                  ? '起動して履歴を読む'
-                  : '会話履歴を取得'}
+              {historyPending ? '履歴を読み込み中…' : '会話履歴を取得'}
             </button>
           )}
           <button
@@ -340,9 +305,6 @@ export function SessionView({
           >
             詳細
           </button>
-          {historyStartsRuntime && (
-            <p className="small history-note">会話履歴の取得には Runtime の起動が必要です。</p>
-          )}
         </header>
         <div
           className="messages"

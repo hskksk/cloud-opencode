@@ -1,8 +1,6 @@
 import {
   DurableCursorSchema,
   EventBatchRequestSchema,
-  HeartbeatRequestSchema,
-  IdleRequestSchema,
   MessageListSchema,
   OpencodeSessionIdSchema,
   PromptAcceptedRequestSchema,
@@ -307,13 +305,9 @@ export class RuntimeAgentService {
   private bootstrapped = false;
   private subscription: OpenCodeEventSubscription | null = null;
   private contexts = new Map<string, TurnContext>();
-  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
-  private heartbeatInFlight = false;
   private readySent = false;
   private readyRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private readyRetryCount = 0;
-  private idleNotified = false;
-  private lastHeartbeatAt: Date | null = null;
   private finalizePromise: Promise<ScopedFinalizeResponse | { ok: true }> | null = null;
 
   constructor(config: RuntimeAgentConfig, deps: RuntimeAgentDeps) {
@@ -532,7 +526,6 @@ export class RuntimeAgentService {
     } catch {
       this.scheduleReadyRetry(startupMs);
     }
-    this.startHeartbeatTimer();
     await this.resumeActiveContextAfterRecovery();
   }
 
@@ -960,7 +953,6 @@ export class RuntimeAgentService {
         this.phase = 'finalizing';
       });
       this.clearScopedDeadline();
-      this.clearHeartbeatTimer();
       if (this.readyRetryTimer !== null) {
         clearTimeout(this.readyRetryTimer);
         this.readyRetryTimer = null;
@@ -1295,7 +1287,6 @@ export class RuntimeAgentService {
       this.contexts.set(request.turnId, ctx);
       this.activeTurnId = request.turnId;
       this.lastActivityAt = this.now();
-      this.idleNotified = false;
       await this.updateSessionStateLocked((session) => {
         session.lastActivityAt = this.lastActivityAt.toISOString();
         session.lastTurnId = request.turnId;
@@ -1424,7 +1415,6 @@ export class RuntimeAgentService {
       await writeTurnState(this.deps.store, this.paths, ctx.state);
     });
     this.lastActivityAt = this.now();
-    this.idleNotified = false;
     await this.updateSessionStateLocked((session) => {
       session.lastActivityAt = this.lastActivityAt.toISOString();
     });
@@ -2004,7 +1994,6 @@ export class RuntimeAgentService {
       ctx.state.updatedAt = this.nowIso();
       await writeTurnState(this.deps.store, this.paths, ctx.state);
       this.lastActivityAt = this.now();
-      this.idleNotified = false;
       await this.updateSessionStateLocked((session) => {
         session.lastActivityAt = this.lastActivityAt.toISOString();
       });
@@ -2288,7 +2277,6 @@ export class RuntimeAgentService {
       ctx.state.updatedAt = this.nowIso();
       await writeTurnState(this.deps.store, this.paths, ctx.state);
       this.lastActivityAt = this.now();
-      this.idleNotified = false;
       await this.updateSessionStateLocked((session) => {
         session.lastActivityAt = this.lastActivityAt.toISOString();
         session.lastTurnId = ctx.state.turnId;
@@ -2387,7 +2375,6 @@ export class RuntimeAgentService {
     const appended = await this.applyDurableEventsToTurn(ctx, log.events);
     if (appended > 0) {
       this.lastActivityAt = this.now();
-      this.idleNotified = false;
       await this.updateSessionStateLocked((session) => {
         session.lastActivityAt = this.lastActivityAt.toISOString();
       });
@@ -2768,7 +2755,6 @@ export class RuntimeAgentService {
     const endCursor = nextState.terminalCursor?.opencodeEndCursor ?? null;
     await writeTurnState(this.deps.store, this.paths, nextState);
     this.lastActivityAt = this.now();
-    this.idleNotified = false;
     await this.updateSessionStateLocked((session) => {
       if (!this.config.scopedTurn && endCursor !== null) {
         session.durableCursor = endCursor;
@@ -3089,7 +3075,6 @@ export class RuntimeAgentService {
       };
       await writeTurnState(this.deps.store, this.paths, nextState);
       this.lastActivityAt = this.now();
-      this.idleNotified = false;
       if (!this.config.scopedTurn) {
         await this.updateSessionStateLocked((session) => {
           if (record.opencodeEndCursor !== null) {
@@ -3224,94 +3209,5 @@ export class RuntimeAgentService {
       });
     }, waitMs);
     (this.readyRetryTimer as { unref?: () => void }).unref?.();
-  }
-
-  private startHeartbeatTimer(): void {
-    if (this.config.scopedTurn || !this.config.autoHeartbeat || this.heartbeatTimer !== null) {
-      return;
-    }
-    this.heartbeatTimer = setInterval(() => {
-      void this.tickHeartbeat().catch(() => {
-        // Transient callback failures are retried on the next heartbeat interval.
-      });
-    }, this.config.heartbeatIntervalMs);
-    (this.heartbeatTimer as { unref?: () => void }).unref?.();
-  }
-
-  private clearHeartbeatTimer(): void {
-    if (this.heartbeatTimer !== null) {
-      clearInterval(this.heartbeatTimer);
-      this.heartbeatTimer = null;
-    }
-  }
-
-  async tickHeartbeat(): Promise<void> {
-    if (
-      this.config.scopedTurn ||
-      !this.bootstrapped ||
-      this.phase === 'stopped' ||
-      this.phase === 'finalizing' ||
-      this.heartbeatInFlight
-    ) {
-      return;
-    }
-    this.heartbeatInFlight = true;
-    try {
-      const activeContext =
-        this.activeTurnId === null ? undefined : this.contexts.get(this.activeTurnId);
-      const activeTurnId =
-        activeContext !== undefined && isUnresolvedStatus(activeContext.state.status)
-          ? this.activeTurnId
-          : null;
-      const lastAgentSeq = activeContext === undefined ? -1 : lastAgentSeqOf(activeContext.spool);
-      const pendingEvents =
-        activeContext === undefined
-          ? 0
-          : activeContext.spool.filter((event) => event.agentSeq > activeContext.ackAgentSeq)
-              .length;
-      const now = this.now();
-      const elapsed = now.getTime() - this.lastActivityAt.getTime();
-      const idle =
-        activeTurnId === null &&
-        !this.sessionState.recoveryRequired &&
-        elapsed >= this.config.idleTimeoutMs;
-      const operationId = activeContext?.state.operationId ?? this.config.operationId;
-      const body = HeartbeatRequestSchema.parse({
-        sessionId: this.config.sessionId,
-        runtimeGeneration: this.config.runtimeGeneration,
-        ...(operationId === undefined ? {} : { operationId }),
-        activeTurnId,
-        idle,
-        spool: {
-          lastAgentSeq: lastAgentSeq < 0 ? 0 : lastAgentSeq,
-          pendingEvents,
-        },
-        lastActivityAt: this.lastActivityAt.toISOString(),
-      });
-      await this.deps.controlPlane.heartbeat(this.config.runtimeId, body);
-      this.lastHeartbeatAt = now;
-      if (idle) {
-        if (!this.idleNotified) {
-          const idleBody = IdleRequestSchema.parse({
-            sessionId: this.config.sessionId,
-            runtimeGeneration: this.config.runtimeGeneration,
-            ...(this.config.operationId === undefined
-              ? {}
-              : { operationId: this.config.operationId }),
-            lastActivityAt: this.lastActivityAt.toISOString(),
-          });
-          await this.deps.controlPlane.idle(this.config.runtimeId, idleBody);
-          this.idleNotified = true;
-        }
-      } else {
-        this.idleNotified = false;
-      }
-    } finally {
-      this.heartbeatInFlight = false;
-    }
-  }
-
-  getLastHeartbeatAt(): Date | null {
-    return this.lastHeartbeatAt;
   }
 }

@@ -1,10 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  ProblemSchema,
-  RuntimeSchema,
-  SessionSchema,
+  ScopedSessionSchema,
   SessionResponseSchema,
-  type Runtime,
   type Session,
 } from '@cloud-opencode/contracts';
 import {
@@ -15,8 +12,6 @@ import {
   withAppOwnerScope,
   recoverExpiredLeases,
 } from '@cloud-opencode/db';
-import { ProviderError } from '@cloud-opencode/runtime-provider';
-import { deriveRuntimeToken } from '../src/config.js';
 import { createApp } from '../src/http/app.js';
 import { OperationWorker, WorkerRetryError } from '../src/workers/operation-worker.js';
 import { OperationLeaseLostError, type OperationHandler } from '../src/workers/handlers/types.js';
@@ -73,7 +68,6 @@ describeIntegration('control-plane outbox and operation worker integration', () 
     await withHarness(
       {
         configOverrides: {
-          sandboxMode: 'scoped',
           sandboxTimeoutMs: 30_000,
           turnTimeoutMs: 25_000,
           workerRetryDelayMs: 0,
@@ -222,7 +216,7 @@ describeIntegration('control-plane outbox and operation worker integration', () 
         body: { title: 'Interrupted' },
       });
       expect(created.status).toBe(201);
-      const session = SessionSchema.parse(created.body);
+      const session = ScopedSessionSchema.parse(created.body);
       expect(harness.queue.accepted).toHaveLength(0);
       const before = await harness.adminSql`
         select id, operation_id, published_at, publish_attempts
@@ -305,251 +299,6 @@ describeIntegration('control-plane outbox and operation worker integration', () 
     });
   });
 
-  it('pre-warms runtime via worker, reuses ready runtime, and enforces owner quota', async () => {
-    await withHarness(
-      { configOverrides: { maxConcurrentRuntimesPerOwner: 1 } },
-      async (harness, app) => {
-        const sessionA = SessionSchema.parse(
-          (
-            await request<Session>(app, 'POST', '/v1/sessions', {
-              token: harness.tokens.own_a,
-              body: { title: 'A' },
-            })
-          ).body,
-        );
-        const sessionB = SessionSchema.parse(
-          (
-            await request<Session>(app, 'POST', '/v1/sessions', {
-              token: harness.tokens.own_a,
-              body: { title: 'B' },
-            })
-          ).body,
-        );
-        const sessionC = SessionSchema.parse(
-          (
-            await request<Session>(app, 'POST', '/v1/sessions', {
-              token: harness.tokens.own_b,
-              body: { title: 'C' },
-            })
-          ).body,
-        );
-        const drainer = new QueueDrainer(harness);
-        await drainer.drain();
-        const states = await harness.adminSql`
-          select session_id, state from control.volumes order by session_id
-        `;
-        expect(
-          (states as unknown as { state: string }[]).every((row) => row.state === 'ready'),
-        ).toBe(true);
-
-        const initialRuntime = await request<Runtime>(
-          app,
-          'GET',
-          `/v1/sessions/${sessionA.id}/runtime`,
-          { token: harness.tokens.own_a },
-        );
-        expect(initialRuntime.status).toBe(200);
-        expect(RuntimeSchema.parse(initialRuntime.body)).toEqual({
-          state: 'stopped',
-          generation: null,
-          sandboxSessionId: null,
-          startedAt: null,
-          lastActivityAt: null,
-          idleDeadline: null,
-          opencodeVersion: null,
-        });
-
-        const started = await request<Runtime>(
-          app,
-          'POST',
-          `/v1/sessions/${sessionA.id}/runtime/start`,
-          {
-            token: harness.tokens.own_a,
-            headers: { 'idempotency-key': 'idem-prewarm-0001' },
-          },
-        );
-        expect(started.status).toBe(202);
-        const startingRuntime = RuntimeSchema.parse(started.body);
-        expect(startingRuntime).toMatchObject({
-          state: 'starting',
-          generation: 1,
-          sandboxSessionId: null,
-        });
-        const replay = await request<Runtime>(
-          app,
-          'POST',
-          `/v1/sessions/${sessionA.id}/runtime/start`,
-          {
-            token: harness.tokens.own_a,
-            headers: { 'idempotency-key': 'idem-prewarm-0001' },
-          },
-        );
-        expect(replay.status).toBe(202);
-        expect(RuntimeSchema.parse(replay.body).generation).toBe(1);
-        const runtimeOps = await harness.adminSql`
-          select count(*)::int as count from control.operations where type = 'runtime.start'
-        `;
-        expect(runtimeOps[0]?.count).toBe(1);
-
-        await drainer.drain();
-        const ready = await request<Runtime>(app, 'GET', `/v1/sessions/${sessionA.id}/runtime`, {
-          token: harness.tokens.own_a,
-        });
-        const readyRuntime = RuntimeSchema.parse(ready.body);
-        expect(readyRuntime.state).toBe('ready');
-        expect(readyRuntime.generation).toBe(1);
-        expect(readyRuntime.sandboxSessionId).toBeTruthy();
-        expect(readyRuntime.startedAt).toBeTruthy();
-        expect(readyRuntime.opencodeVersion).toBe(harness.config.opencodeVersion);
-
-        const driveName = `co-vol-${sessionA.id}`;
-        const sandboxName = `co-sbx-${sessionA.id}`;
-        const sandbox = harness.providers.state.getSandbox(sandboxName);
-        expect(sandbox?.status).toBe('running');
-        expect(sandbox?.driveName).toBe(driveName);
-        expect(sandbox?.agentStarts).toHaveLength(1);
-        const startEnv = sandbox?.agentStarts[0]?.env;
-        expect(startEnv?.RUNTIME_TOKEN).toBe(
-          deriveRuntimeToken(harness.config.runtimeTokenSecret, sessionA.id, 1),
-        );
-        expect(startEnv?.CONTROL_PLANE_URL).toBe(harness.config.controlPlaneUrl);
-        expect(harness.providers.state.getDrive(driveName)?.currentSandboxName).toBe(sandboxName);
-
-        const again = await request<Runtime>(
-          app,
-          'POST',
-          `/v1/sessions/${sessionA.id}/runtime/start`,
-          { token: harness.tokens.own_a },
-        );
-        expect(again.status).toBe(202);
-        expect(RuntimeSchema.parse(again.body).state).toBe('ready');
-        const runtimeOpsAfter = await harness.adminSql`
-          select count(*)::int as count from control.operations where type = 'runtime.start'
-        `;
-        expect(runtimeOpsAfter[0]?.count).toBe(1);
-        const runtimesA = await harness.adminSql`
-          select count(*)::int as count from control.runtimes where session_id = ${sessionA.id}
-        `;
-        expect(runtimesA[0]?.count).toBe(1);
-
-        const quota = await request(app, 'POST', `/v1/sessions/${sessionB.id}/runtime/start`, {
-          token: harness.tokens.own_a,
-        });
-        expect(quota.status).toBe(429);
-        expect(quota.headers.get('retry-after')).toBeTruthy();
-        const quotaProblem = ProblemSchema.parse(quota.body);
-        expect(quotaProblem.code).toBe('RATE_LIMITED');
-        const runtimesB = await harness.adminSql`
-          select count(*)::int as count from control.runtimes where session_id = ${sessionB.id}
-        `;
-        expect(runtimesB[0]?.count).toBe(0);
-
-        const otherOwner = await request<Runtime>(
-          app,
-          'POST',
-          `/v1/sessions/${sessionC.id}/runtime/start`,
-          { token: harness.tokens.own_b },
-        );
-        expect(otherOwner.status).toBe(202);
-        expect(RuntimeSchema.parse(otherOwner.body)).toMatchObject({
-          state: 'starting',
-          generation: 1,
-        });
-      },
-    );
-  });
-
-  it('retries transient runtime start failures and fences expired worker leases', async () => {
-    await withHarness({}, async (harness, app) => {
-      const session = SessionSchema.parse(
-        (
-          await request<Session>(app, 'POST', '/v1/sessions', {
-            token: harness.tokens.own_a,
-            body: { title: 'Retry' },
-          })
-        ).body,
-      );
-      const drainer = new QueueDrainer(harness);
-      await drainer.drain();
-      harness.providers.state.agentStartFailure = new ProviderError(
-        'PROVIDER_API_ERROR',
-        'injected transient failure',
-        { retryable: true },
-      );
-      const started = await request<Runtime>(
-        app,
-        'POST',
-        `/v1/sessions/${session.id}/runtime/start`,
-        { token: harness.tokens.own_a },
-      );
-      expect(started.status).toBe(202);
-      const runtimeMessage = harness.queue.accepted[harness.queue.accepted.length - 1]!;
-      await expect(
-        harness.container.worker.handleMessage(runtimeMessage.payload),
-      ).rejects.toBeInstanceOf(WorkerRetryError);
-      const failedState = await harness.adminSql`
-        select
-          (select state from control.runtimes where session_id = ${session.id}) as runtime_state,
-          (select state from control.operations where id = ${runtimeMessage.idempotencyKey}) as op_state,
-          (select attempts from control.operations where id = ${runtimeMessage.idempotencyKey}) as attempts
-      `;
-      expect(failedState[0]).toEqual({
-        runtime_state: 'starting',
-        op_state: 'queued',
-        attempts: 1,
-      });
-
-      harness.providers.state.agentStartFailure = null;
-      await harness.adminSql`
-        update control.operations set available_at = now() - interval '1 second'
-        where id = ${runtimeMessage.idempotencyKey}
-      `;
-      // Re-queue the same operationId; the worker claims it and completes idempotently.
-      const retried = await harness.container.worker.handleMessage(runtimeMessage.payload);
-      expect(retried.outcome).toBe('succeeded');
-      const finalState = await harness.adminSql`
-        select
-          (select state from control.runtimes where session_id = ${session.id}) as runtime_state,
-          (select state from control.operations where id = ${runtimeMessage.idempotencyKey}) as op_state,
-          (select attempts from control.operations where id = ${runtimeMessage.idempotencyKey}) as attempts
-      `;
-      expect(finalState[0]).toEqual({
-        runtime_state: 'ready',
-        op_state: 'succeeded',
-        attempts: 2,
-      });
-    });
-
-    await withHarness({ configOverrides: { workerMaxAttempts: 1 } }, async (harness, app) => {
-      const session = SessionSchema.parse(
-        (
-          await request<Session>(app, 'POST', '/v1/sessions', {
-            token: harness.tokens.own_a,
-            body: { title: 'Exhausted' },
-          })
-        ).body,
-      );
-      await new QueueDrainer(harness).drain();
-      harness.providers.state.agentStartFailure = new ProviderError(
-        'PROVIDER_API_ERROR',
-        'permanent failure',
-        { retryable: true },
-      );
-      await request(app, 'POST', `/v1/sessions/${session.id}/runtime/start`, {
-        token: harness.tokens.own_a,
-      });
-      const message = harness.queue.accepted[harness.queue.accepted.length - 1]!;
-      const outcome = await harness.container.worker.handleMessage(message.payload);
-      expect(outcome.outcome).toBe('needs_attention');
-      const rows = await harness.adminSql`
-          select
-            (select state from control.runtimes where session_id = ${session.id}) as runtime_state,
-            (select state from control.operations where id = ${message.idempotencyKey}) as op_state
-        `;
-      expect(rows[0]).toEqual({ runtime_state: 'error', op_state: 'needs_attention' });
-    });
-  });
-
   it('serializes duplicate queue delivery with worker leases and fences stale workers', async () => {
     let release!: () => void;
     const blocker = new Promise<void>((resolve) => {
@@ -607,7 +356,7 @@ describeIntegration('control-plane outbox and operation worker integration', () 
       expect(second.status).toBe(201);
       const secondOps = await harness.adminSql`
         select id, owner_id from control.operations
-        where session_id = ${SessionSchema.parse(second.body).id}
+        where session_id = ${ScopedSessionSchema.parse(second.body).id}
       `;
       const opId = secondOps[0]?.id as string;
       const ownerId = secondOps[0]?.owner_id as string;
@@ -673,7 +422,7 @@ describeIntegration('control-plane outbox and operation worker integration', () 
         token: harness.tokens.own_a,
         body: { title: 'Delete with handler' },
       });
-      const sessionId = SessionSchema.parse(created.body).id;
+      const sessionId = ScopedSessionSchema.parse(created.body).id;
       const deleted = await request<Session>(app, 'DELETE', `/v1/sessions/${sessionId}`, {
         token: harness.tokens.own_a,
       });
@@ -689,7 +438,7 @@ describeIntegration('control-plane outbox and operation worker integration', () 
       const session = await request<Session>(app, 'GET', `/v1/sessions/${sessionId}`, {
         token: harness.tokens.own_a,
       });
-      expect(SessionSchema.parse(session.body).phase).toBe('deleting');
+      expect(ScopedSessionSchema.parse(session.body).phase).toBe('deleting');
     });
   });
 });

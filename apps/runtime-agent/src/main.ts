@@ -41,6 +41,7 @@ export function buildOpencodeServeEnv(
 
 export async function runRuntimeAgentMain(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const config = loadRuntimeAgentConfigFromEnv(env);
+  if (!config.scopedTurn) throw new Error('Runtime requires a reserved Turn and deadline');
   const paths = createDrivePaths(config.driveRoot);
   const store = new NodeDriveStore();
   const adapter = new OpenCodeV2Adapter({

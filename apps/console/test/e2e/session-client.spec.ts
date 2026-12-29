@@ -110,11 +110,9 @@ test('authenticates, creates, retries, reconnects, reads, edits, aborts and dele
   await page.reload();
   await expect(page.getByText('日本語の応答です。', { exact: true })).toHaveCount(1);
   await details.click();
-  await page.getByRole('button', { name: '停止', exact: true }).click();
-  await expect(page.getByRole('button', { name: '起動して履歴を読む' })).toBeVisible();
   expect((await metrics()).history).toBe(0);
   await expect(page.getByText('vol_BROWSER')).toBeVisible();
-  await page.getByRole('button', { name: '起動して履歴を読む' }).click();
+  await page.getByRole('button', { name: '会話履歴を取得' }).click();
   await expect(page.getByText('保存済みの応答。', { exact: true })).toHaveCount(1);
   await expect(page.getByText('日本語の応答です。', { exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: '以前の会話を取得' }).click();
@@ -127,7 +125,6 @@ test('authenticates, creates, retries, reconnects, reads, edits, aborts and dele
   await expect(page.getByRole('heading', { name: '更新後の名前' })).toBeVisible();
   await prompt.fill('中断の競合');
   await page.getByRole('button', { name: '送信 ↑', exact: true }).click();
-  await expect(page.getByRole('button', { name: '停止', exact: true })).toBeDisabled();
   await expect(page.locator('#trn_BROWSER3').getByText('日本語の', { exact: true })).toBeVisible();
   await page.getByRole('link', { name: 'Cloud OpenCode', exact: true }).click();
   await expect(page).toHaveURL(/\/sessions$/);
@@ -145,13 +142,7 @@ test('authenticates, creates, retries, reconnects, reads, edits, aborts and dele
   await expect(
     page.locator('#trn_BROWSER3').getByRole('status').filter({ hasText: '完了' }),
   ).toBeVisible();
-  expect(await metrics()).toMatchObject({ aborts: 1, stops: 1 });
-
-  await page.getByRole('button', { name: '停止', exact: true }).click();
-  const start = page.getByRole('button', { name: '起動', exact: true });
-  await expect(start).toBeEnabled();
-  await start.click();
-  await expect(page.getByText('Runtime の起動を受け付けました。')).toBeVisible();
+  expect(await metrics()).toMatchObject({ aborts: 1 });
 
   await prompt.fill('復旧要求');
   await page.getByRole('button', { name: '送信 ↑', exact: true }).click();

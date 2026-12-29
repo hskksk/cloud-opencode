@@ -11,42 +11,11 @@ import type {
   BootstrapExistingInput,
   EnsureRuntimeInput,
   RuntimeBootstrapConfig,
-  RuntimeRef,
-  VolumeRef,
 } from '@cloud-opencode/runtime-provider';
 import { ProviderError } from '@cloud-opencode/runtime-provider';
 import { deriveRuntimeToken, type ControlPlaneConfig } from '../config.js';
-import { driveNameForSession, sandboxNameForSession } from './runtime-service.js';
 
 export const OPENCODE_API_KEY_PLACEHOLDER = 'brokered-by-egress';
-
-export function volumeNameForVolume(sessionId: string, volume: VolumeRow): string {
-  return volume.providerRef ?? driveNameForSession(sessionId);
-}
-
-export function buildVolumeRef(sessionId: string, volume: VolumeRow): VolumeRef {
-  return {
-    sessionId: sessionId as SessionId,
-    name: volumeNameForVolume(sessionId, volume),
-    region: volume.region,
-  };
-}
-
-export function buildRuntimeRef(
-  sessionId: string,
-  runtime: RuntimeRow,
-  volume: VolumeRow,
-  config: ControlPlaneConfig,
-): RuntimeRef {
-  return {
-    sessionId: sessionId as SessionId,
-    runtimeId: runtime.id as RuntimeId,
-    generation: runtime.generation as RuntimeGeneration,
-    sandboxName: runtime.sandboxName ?? sandboxNameForSession(sessionId),
-    region: volume.region,
-    agentPort: config.agentPort,
-  };
-}
 
 export function buildBootstrapConfig(
   session: ManagedSessionRow,
@@ -101,13 +70,17 @@ export function buildGitSource(session: ManagedSessionRow): GitSource | null {
   };
 }
 
-export function buildEnsureRuntimeInput(input: {
+export function buildScopedRuntimeInput(input: {
   config: ControlPlaneConfig;
   session: ManagedSessionRow;
   runtime: RuntimeRow;
   volume: VolumeRow;
 }): EnsureRuntimeInput {
   const { config, session, runtime, volume } = input;
+  if (!runtime.sandboxName || !volume.providerRef) {
+    throw new ProviderError('INVALID_ARGUMENT', 'Scoped Sandbox and Drive names must be reserved');
+  }
+  const sessionId = session.id as SessionId;
   const source = buildGitSource(session);
   const githubAllowedRepositories = buildGithubAllowedRepositories(session, config);
   const allowedDomains = [
@@ -119,8 +92,15 @@ export function buildEnsureRuntimeInput(input: {
     ]),
   ];
   return {
-    ref: buildRuntimeRef(session.id, runtime, volume, config),
-    volume: buildVolumeRef(session.id, volume),
+    ref: {
+      sessionId,
+      runtimeId: runtime.id as RuntimeId,
+      generation: runtime.generation as RuntimeGeneration,
+      sandboxName: runtime.sandboxName,
+      region: volume.region,
+      agentPort: config.agentPort,
+    },
+    volume: { sessionId, name: volume.providerRef, region: volume.region },
     timeoutMs: config.sandboxTimeoutMs,
     allowedDomains,
     ...(githubAllowedRepositories.length === 0 ? {} : { githubAllowedRepositories }),
@@ -131,17 +111,8 @@ export function buildEnsureRuntimeInput(input: {
   };
 }
 
-export function buildScopedRuntimeInput(
-  input: Parameters<typeof buildEnsureRuntimeInput>[0],
-): EnsureRuntimeInput {
-  if (!input.runtime.sandboxName || !input.volume.providerRef) {
-    throw new ProviderError('INVALID_ARGUMENT', 'Scoped Sandbox and Drive names must be reserved');
-  }
-  return buildEnsureRuntimeInput(input);
-}
-
 export function buildScopedBootstrapInput(
-  input: Parameters<typeof buildEnsureRuntimeInput>[0],
+  input: Parameters<typeof buildScopedRuntimeInput>[0],
 ): BootstrapExistingInput {
   const scoped = buildScopedRuntimeInput(input);
   const sandboxSessionId = input.runtime.sandboxSessionId;
@@ -158,7 +129,7 @@ export function buildScopedBootstrapInput(
 }
 
 export function buildScopedTurnBootstrapInput(
-  input: Parameters<typeof buildEnsureRuntimeInput>[0] & { turn: TurnRow; recoveryTurn?: TurnRow },
+  input: Parameters<typeof buildScopedRuntimeInput>[0] & { turn: TurnRow; recoveryTurn?: TurnRow },
 ): BootstrapExistingInput {
   const scoped = buildScopedBootstrapInput(input);
   const { session, turn, recoveryTurn } = input;

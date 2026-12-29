@@ -1044,18 +1044,11 @@ const ENV_DEFINITIONS: readonly EnvDefinition[] = [
     note: 'Default 48',
   },
   {
-    name: 'IDLE_TIMEOUT_MS',
-    category: 'deployment-config',
-    secret: false,
-    format: 'presence',
-    note: 'Default 600000',
-  },
-  {
     name: 'TURN_TIMEOUT_MS',
     category: 'deployment-config',
     secret: false,
     format: 'presence',
-    note: 'Default 3600000',
+    note: 'Default 1500000',
   },
   {
     name: 'PROMPT_RECONCILE_TIMEOUT_MS',
@@ -2611,38 +2604,12 @@ async function checkJournalWhileStopped(
       typeof beforeStop.json.opencodeSessionId === 'string'
         ? beforeStop.json.opencodeSessionId
         : null;
-    const scoped =
-      beforeStop.status === 200 && isRecord(beforeStop.json) && !('runtime' in beforeStop.json);
-    let state: string | null =
-      scoped && isRecord(beforeStop.json) && typeof beforeStop.json.phase === 'string'
+    const state =
+      beforeStop.status === 200 &&
+      isRecord(beforeStop.json) &&
+      typeof beforeStop.json.phase === 'string'
         ? beforeStop.json.phase
         : null;
-    if (!scoped) {
-      const stop = await client.requestJson(`/v1/sessions/${sessionId}/runtime/stop`, {
-        method: 'POST',
-        body: '{}',
-      });
-      if (stop.status !== 200 && stop.status !== 202) {
-        updateCheck(
-          results,
-          'poc2.runtime-stopped-journal',
-          'fail',
-          `POST runtime/stop returned HTTP ${stop.status}${
-            stop.problemCode === null ? '' : ` code=${stop.problemCode}`
-          }`,
-        );
-        return;
-      }
-      const startedAt = performance.now();
-      while (performance.now() - startedAt <= options.cleanupWaitMs) {
-        const runtime = await client.requestJson(`/v1/sessions/${sessionId}/runtime`);
-        if (runtime.status === 200 && isRecord(runtime.json)) {
-          state = typeof runtime.json.state === 'string' ? runtime.json.state : null;
-          if (state === 'stopped') break;
-        }
-        await sleep(500);
-      }
-    }
     if (state !== 'stopped') {
       updateCheck(
         results,
@@ -2689,88 +2656,21 @@ async function checkJournalWhileStopped(
       }`,
     );
 
-    if (scoped) {
-      const followUpChecks = new Map(results);
-      const next = await runTurnFlow(client, options, sessionId, followUpChecks, {});
-      const after = await client.requestJson(`/v1/sessions/${sessionId}`);
-      const same =
-        after.status === 200 &&
-        isRecord(after.json) &&
-        after.json.opencodeSessionId === opencodeSessionIdBefore &&
-        opencodeSessionIdBefore !== null &&
-        after.json.phase === 'stopped';
-      const historyOk = followUpChecks.get('poc1.history-read')?.status === 'pass';
-      updateCheck(
-        results,
-        'poc1.stop-resume',
-        next.terminalEvent === 'turn.completed' && same && historyOk ? 'pass' : 'fail',
-        `scoped second Turn=${next.terminalEvent ?? 'unconfirmed'} sameOpenCodeSession=${same} historyVerified=${historyOk}`,
-      );
-      return;
-    }
-
-    // Resume the same Session and verify the OpenCode Session identity and
-    // conversation history survive the stop/start cycle.
-    const resume = await client.requestJson(`/v1/sessions/${sessionId}/runtime/start`, {
-      method: 'POST',
-      body: '{}',
-      idempotencyKey: `verify-poc-resume-${randomUUID()}`,
-    });
-    if (resume.status !== 200 && resume.status !== 201 && resume.status !== 202) {
-      updateCheck(
-        results,
-        'poc1.stop-resume',
-        'fail',
-        `POST runtime/start returned HTTP ${resume.status}${
-          resume.problemCode === null ? '' : ` code=${resume.problemCode}`
-        }`,
-      );
-      return;
-    }
-    let resumedState: string | null = null;
-    const resumeStartedAt = performance.now();
-    while (performance.now() - resumeStartedAt <= options.waitMs) {
-      const runtime = await client.requestJson(`/v1/sessions/${sessionId}/runtime`);
-      if (runtime.status === 200 && isRecord(runtime.json)) {
-        resumedState = typeof runtime.json.state === 'string' ? runtime.json.state : null;
-        if (resumedState === 'ready' || resumedState === 'busy') break;
-        if (resumedState === 'error' || resumedState === 'stopped') break;
-      }
-      await sleep(500);
-    }
-    if (resumedState !== 'ready' && resumedState !== 'busy') {
-      updateCheck(
-        results,
-        'poc1.stop-resume',
-        'fail',
-        `Runtime did not resume within ${options.waitMs}ms (last state=${resumedState ?? 'unknown'})`,
-      );
-      return;
-    }
-    const afterResume = await client.requestJson(`/v1/sessions/${sessionId}`);
-    const opencodeSessionIdAfter =
-      afterResume.status === 200 &&
-      isRecord(afterResume.json) &&
-      typeof afterResume.json.opencodeSessionId === 'string'
-        ? afterResume.json.opencodeSessionId
-        : null;
-    const messages = await client.requestJson(
-      `/v1/sessions/${sessionId}/messages?limit=20&order=asc`,
-    );
-    const historyItems =
-      isRecord(messages.json) && Array.isArray(messages.json.items) ? messages.json.items : null;
-    const sameOpencodeSession =
-      opencodeSessionIdBefore !== null && opencodeSessionIdAfter === opencodeSessionIdBefore;
-    const historyOk = messages.status === 200 && historyItems !== null && historyItems.length > 0;
+    const followUpChecks = new Map(results);
+    const next = await runTurnFlow(client, options, sessionId, followUpChecks, {});
+    const after = await client.requestJson(`/v1/sessions/${sessionId}`);
+    const same =
+      after.status === 200 &&
+      isRecord(after.json) &&
+      after.json.opencodeSessionId === opencodeSessionIdBefore &&
+      opencodeSessionIdBefore !== null &&
+      after.json.phase === 'stopped';
+    const historyOk = followUpChecks.get('poc1.history-read')?.status === 'pass';
     updateCheck(
       results,
       'poc1.stop-resume',
-      sameOpencodeSession && historyOk ? 'pass' : 'fail',
-      `runtimeState=${resumedState} opencodeSessionId=${
-        sameOpencodeSession
-          ? 'same'
-          : `${opencodeSessionIdBefore ?? 'none'}->${opencodeSessionIdAfter ?? 'none'}`
-      } messagesStatus=${messages.status} historyItems=${historyItems?.length ?? 'missing'}`,
+      next.terminalEvent === 'turn.completed' && same && historyOk ? 'pass' : 'fail',
+      `scoped second Turn=${next.terminalEvent ?? 'unconfirmed'} sameOpenCodeSession=${same} historyVerified=${historyOk}`,
     );
   } catch (error) {
     updateCheck(

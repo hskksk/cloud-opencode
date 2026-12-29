@@ -1,4 +1,3 @@
-import { and, eq } from 'drizzle-orm';
 import {
   decodeListCursor,
   encodeListCursor,
@@ -9,18 +8,7 @@ import {
   type MessageList,
   type SessionId,
 } from '@cloud-opencode/contracts';
-import {
-  createRuntimeInTransaction,
-  lockSessionForUpdate,
-  readMessageCachePage,
-  type SessionDetail,
-  runtimes,
-  volumes,
-  withAppOwnerScope,
-  type Db,
-  type ManagedSessionRow,
-  type RuntimeRow,
-} from '@cloud-opencode/db';
+import { readMessageCachePage, type SessionDetail, type Db } from '@cloud-opencode/db';
 import { ApiProblemError, HistoryReaderUnavailableError } from '../errors.js';
 import type { ControlPlaneConfig } from '../config.js';
 import {
@@ -28,8 +16,7 @@ import {
   type RuntimeProvider,
   type VolumeProvider,
 } from '@cloud-opencode/runtime-provider';
-import { assertOwnerRuntimeQuotaInTransaction } from './quota.js';
-import { buildEnsureRuntimeInput, buildScopedBootstrapInput } from './runtime-bootstrap.js';
+import { buildScopedBootstrapInput } from './runtime-bootstrap.js';
 import type { SessionService } from './session-service.js';
 
 export type HistoryOrder = 'asc' | 'desc';
@@ -155,21 +142,14 @@ export class DefaultHistoryService implements HistoryService {
       }
       cursor = { createdAt: decoded.payload.createdAt, id: decoded.payload.id };
     }
-    if (this.config.sandboxMode === 'scoped' && detail.session.deletingAt) {
-      throw new ApiProblemError('SESSION_DELETING');
-    }
+    if (detail.session.deletingAt !== null) throw new ApiProblemError('SESSION_DELETING');
     if (
       detail.session.opencodeSessionId === null ||
-      (this.config.sandboxMode === 'scoped' &&
-        detail.session.opencodeSessionState === 'uninitialized')
+      detail.session.opencodeSessionState === 'uninitialized'
     ) {
       return MessageListSchema.parse({ items: [], nextCursor: null });
     }
-    if (detail.session.deletingAt !== null) throw new ApiProblemError('SESSION_DELETING');
-    const page =
-      this.config.sandboxMode === 'scoped'
-        ? await this.readScopedHistory(input, detail, cursor)
-        : await this.readLegacyHistory(input, detail, cursor, detail.session.opencodeSessionId);
+    const page = await this.readScopedHistory(input, detail, cursor);
     const nextCursor = page.nextCursor
       ? encodeListCursor(
           {
@@ -184,28 +164,6 @@ export class DefaultHistoryService implements HistoryService {
         )
       : null;
     return MessageListSchema.parse({ items: page.items, nextCursor });
-  }
-
-  private async readLegacyHistory(
-    input: ListMessagesServiceInput,
-    detail: SessionDetail,
-    cursor: { createdAt: number; id: string } | null,
-    opencodeSessionId: string,
-  ) {
-    const runtime = await this.ensureRuntimeForHistoryRead(detail.session, detail.runtime);
-    const messages = await this.reader.listMessages({
-      ownerId: input.ownerId,
-      sessionId: input.sessionId,
-      opencodeSessionId,
-      runtimeId: runtime.id,
-      runtimeGeneration: runtime.generation,
-      agentEndpoint: runtime.agentEndpoint,
-    });
-    return paginateMessages({
-      ...input,
-      cursor,
-      messages: messages.map((message) => MessageSchema.parse(message)),
-    });
   }
 
   private async readScopedHistory(
@@ -278,140 +236,5 @@ export class DefaultHistoryService implements HistoryService {
     const cached = await readMessageCachePage(this.db, { ...input, cursor });
     if (!cached) throw new ApiProblemError('HISTORY_UNAVAILABLE');
     return cached;
-  }
-
-  private async ensureRuntimeForHistoryRead(
-    session: ManagedSessionRow,
-    currentRuntime: RuntimeRow | null,
-  ): Promise<RuntimeRow & { agentEndpoint: string }> {
-    if (
-      currentRuntime &&
-      (currentRuntime.state === 'ready' || currentRuntime.state === 'busy') &&
-      currentRuntime.agentEndpoint !== null
-    ) {
-      return currentRuntime as RuntimeRow & { agentEndpoint: string };
-    }
-    if (
-      currentRuntime &&
-      (currentRuntime.state === 'starting' ||
-        currentRuntime.state === 'stopping' ||
-        currentRuntime.state === 'error')
-    ) {
-      throw new ApiProblemError('RUNTIME_START_FAILED', {
-        detail: 'Runtime is not available for a synchronous history read',
-      });
-    }
-    if (session.opencodeSessionState === 'recovery_required') {
-      throw new ApiProblemError('SESSION_RECOVERY_REQUIRED');
-    }
-    if (session.deletingAt !== null) {
-      throw new ApiProblemError('SESSION_DELETING');
-    }
-
-    const started = await withAppOwnerScope(this.db, session.ownerId, async (tx) => {
-      const lockedSession = await lockSessionForUpdate(tx, session.ownerId, session.id);
-      if (lockedSession.deletingAt !== null) {
-        throw new ApiProblemError('SESSION_DELETING');
-      }
-      const volumeRows = await tx
-        .select()
-        .from(volumes)
-        .where(and(eq(volumes.sessionId, session.id), eq(volumes.ownerId, session.ownerId)));
-      const volume = volumeRows[0];
-      if (!volume || volume.state !== 'ready') {
-        throw new ApiProblemError('RUNTIME_START_FAILED', {
-          detail: 'Volume is not ready for a synchronous history read',
-        });
-      }
-      const liveRows = await tx
-        .select()
-        .from(runtimes)
-        .where(and(eq(runtimes.sessionId, session.id), eq(runtimes.ownerId, session.ownerId)))
-        .limit(10);
-      const live = liveRows.find((row) => row.state !== 'stopped') ?? null;
-      if (live) {
-        if ((live.state === 'ready' || live.state === 'busy') && live.agentEndpoint) {
-          return { runtime: live, session: lockedSession, volume, existing: true as const };
-        }
-        throw new ApiProblemError('RUNTIME_START_FAILED', {
-          detail: 'Runtime is not ready for a synchronous history read',
-        });
-      }
-      await assertOwnerRuntimeQuotaInTransaction(tx, {
-        ownerId: session.ownerId,
-        maxConcurrent: this.config.maxConcurrentRuntimesPerOwner,
-      });
-      const created = await createRuntimeInTransaction(tx, {
-        ownerId: session.ownerId,
-        sessionId: session.id,
-        provider: 'vercel_sandbox',
-      });
-      return {
-        runtime: created.runtime,
-        session: created.session,
-        volume,
-        existing: false as const,
-      };
-    });
-
-    if (started.existing) {
-      return started.runtime as RuntimeRow & { agentEndpoint: string };
-    }
-
-    try {
-      const handle = await this.runtimes.ensureRunning(
-        buildEnsureRuntimeInput({
-          config: this.config,
-          session: started.session,
-          runtime: started.runtime,
-          volume: started.volume,
-        }),
-      );
-      const now = new Date();
-      const updated = await withAppOwnerScope(this.db, session.ownerId, async (tx) => {
-        const rows = await tx
-          .update(runtimes)
-          .set({
-            state: 'ready',
-            sandboxName: handle.sandboxName,
-            sandboxSessionId: handle.sandboxSessionId,
-            agentEndpoint: handle.endpoint,
-            agentStartedAt: new Date(handle.startedAt),
-            heartbeatAt: now,
-            idleDeadline: new Date(now.getTime() + this.config.idleTimeoutMs),
-            opencodeVersion: this.config.opencodeVersion,
-            lastError: null,
-            updatedAt: now,
-          })
-          .where(
-            and(
-              eq(runtimes.id, started.runtime.id),
-              eq(runtimes.ownerId, session.ownerId),
-              eq(runtimes.state, 'starting'),
-            ),
-          )
-          .returning();
-        return rows[0] ?? null;
-      });
-      if (!updated || !updated.agentEndpoint) {
-        throw new ApiProblemError('RUNTIME_START_FAILED');
-      }
-      return updated as RuntimeRow & { agentEndpoint: string };
-    } catch (error) {
-      if (error instanceof ApiProblemError) throw error;
-      await withAppOwnerScope(this.db, session.ownerId, async (tx) => {
-        await tx
-          .update(runtimes)
-          .set({ state: 'error', lastError: 'runtimes_start_failed', updatedAt: new Date() })
-          .where(
-            and(
-              eq(runtimes.id, started.runtime.id),
-              eq(runtimes.ownerId, session.ownerId),
-              eq(runtimes.state, 'starting'),
-            ),
-          );
-      });
-      throw new ApiProblemError('RUNTIME_START_FAILED');
-    }
   }
 }
