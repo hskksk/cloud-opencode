@@ -1,23 +1,22 @@
-import { spawn } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { resolve } from 'node:path';
-import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { stripVTControlCharacters } from 'node:util';
+import { isOpencodeExecutionTerminalType } from '../packages/contracts/src/opencode.js';
 import { ModelRefSchema } from '../packages/contracts/src/common.js';
 import { ProblemCodeSchema, type ProblemCode } from '../packages/contracts/src/errors.js';
 import {
   CreateSessionRequestSchema,
-  RuntimeSchema,
-  RuntimeStateCheckSchema,
   SendMessageRequestSchema,
-  SessionSchema,
+  ScopedSessionSchema,
   TurnSchema,
   type CreateSessionRequest,
 } from '../packages/contracts/src/public-api.js';
 import { createDb, type DbHandle } from '../packages/db/src/client.js';
 import { loadEnvFiles } from '../apps/control-plane/src/dev-server.js';
-import { sandboxNameForSession } from '../apps/control-plane/src/services/runtime-service.js';
 import { SESSION_ID_PATTERN } from '../packages/contracts/src/id-schemas.js';
 import { runManageApiKeyCli } from './manage-api-key.js';
 import { followTurn } from './poc-turn-stream.js';
@@ -35,7 +34,6 @@ import { followTurn } from './poc-turn-stream.js';
  *   delete --session <ses_...>
  *   key <create|rotate|revoke|list> ...
  *   db <check|sessions|turns|runtimes|operations|outbox|events|keys> ...
- *   shell --session <ses_...> [--project <project>] [--scope <team>]
  *   cleanup --session <ses_...> [--revoke-key <keyId>]
  */
 
@@ -46,20 +44,25 @@ class CliError extends Error {
   }
 }
 
+const DEFAULT_START_WAIT_MS = 180_000;
+const DEFAULT_SEND_WAIT_MS = 1_800_000;
+const MAX_OPERATION_WAIT_MS = 3_600_000;
+
 const USAGE = `Usage: poc <command> [options]
 
 Commands:
   health                             Check GET /v1/health on CONTROL_PLANE_URL (no API key needed)
   preflight                          Check PoC environment variables, Control Plane health, DB schema
-  start [--session <ses_...>]        Create a PoC Session or start an existing one; wait for Runtime
+  start [--session <ses_...>]        Create or find a PoC Session and wait for provisioning
     [--title <title>] [--repository-url <url>] [--repository-ref <ref>]
-    [--wait-ms <n>]                  Startup timeout in milliseconds (default 180000)
+    [--wait-ms <n>]                  Startup timeout in milliseconds (default ${DEFAULT_START_WAIT_MS})
                                     Delete a newly created Session if startup fails
-  ensure-state --session <ses_...>  Compare Sandbox with its Runtime and record a confirmed stop
+  ensure-state --session <ses_...>  Read the Session phase and active Turn without changing state
     [--wait-ms <n>]                  Time to wait for an ongoing transition (default 15000 ms)
   send --session <ses_...> --text <message>
     [--model <provider/model>]      Model for this Turn
-    [--wait-ms <n>]                  Send a message and stream the assistant response (default 180000 ms)
+    [--wait-ms <n>]                  Send a message and stream the assistant response
+                                    (default ${DEFAULT_SEND_WAIT_MS} ms, max ${MAX_OPERATION_WAIT_MS} ms)
   delete --session <ses_...>        Request asynchronous Session deletion through the public API
   key <subcommand> [...]             API key operations (delegates to scripts/manage-api-key.ts)
                                      create --owner <id> --name <name> [--expires-at <iso>]
@@ -75,8 +78,6 @@ Commands:
     outbox [--limit <n>]
     events --turn <trn_...>
     keys --owner <id>
-  shell --session <ses_...>          Open a shell in the running Vercel Sandbox at /vol
-        [--project <project>] [--scope <team>]
   cleanup --session <ses_...>      DELETE a PoC Session via the API and report remaining rows
           [--purge-rows]            Also delete leftover DB rows (FK order) when the API
                                     cannot see the Session (other owner / already gone)
@@ -91,9 +92,10 @@ Environment (values are never printed):
   CONTROL_PLANE_URL, POC_API_KEY, DIRECT_DATABASE_URL / DATABASE_URL, API_KEY_PEPPER,
   RUNTIME_TOKEN_SECRET, CURSOR_SIGNING_SECRET, OPENCODE_GO_API_KEY, GITHUB_TOKEN,
   GITHUB_ALLOWED_REPOSITORIES, SUPABASE_URL, SUPABASE_SECRET_KEY,
-  SANDBOX_REGION, OPENCODE_VERSION, OPENCODE_DEFAULT_MODEL, OPENCODE_ALLOWED_MODELS
+  SANDBOX_REGION, OPENCODE_VERSION, OPENCODE_DEFAULT_MODEL, OPENCODE_ALLOWED_MODELS,
+  POC_CLI_STATE_DIR (optional; pending send attempt state)
 
-Exit codes: 0 ok, 1 check/operation failed, 2 usage error.`;
+Exit codes: 0 ok, 1 check/operation failed, 2 usage error, 130 interrupted.`;
 
 interface ParsedArgs {
   readonly positionals: string[];
@@ -115,8 +117,6 @@ const VALUE_FLAGS = new Set([
   '--state',
   '--key-id',
   '--wait-ms',
-  '--project',
-  '--scope',
 ]);
 const BOOLEAN_FLAGS = new Set(['--json', '--allow-remote', '--purge-rows', '--help', '-h']);
 
@@ -164,39 +164,6 @@ function requiredSessionId(args: ParsedArgs): string {
     throw new CliError('--session must be a cloud-opencode session ID (ses_...)');
   }
   return sessionId;
-}
-
-function runSandboxShell(
-  args: ParsedArgs,
-  env: NodeJS.ProcessEnv,
-  stderr: (text: string) => void,
-): Promise<number> {
-  const sessionId = requiredSessionId(args);
-  const project = args.values['--project']?.trim();
-  const scope = args.values['--scope']?.trim();
-  const command = [
-    'connect',
-    '--no-extend-timeout',
-    '--workdir',
-    '/vol',
-    ...(project ? ['--project', project] : []),
-    ...(scope ? ['--scope', scope] : []),
-    sandboxNameForSession(sessionId),
-  ];
-  return new Promise((resolve, reject) => {
-    const child = spawn('sandbox', command, { env, stdio: 'inherit' });
-    child.once('error', (error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') {
-        stderr(
-          'Sandbox CLI not found. Install it with npm install -g sandbox and run sandbox login.\n',
-        );
-        resolve(1);
-      } else {
-        reject(error);
-      }
-    });
-    child.once('close', (code, signal) => resolve(code ?? (signal === 'SIGINT' ? 130 : 1)));
-  });
 }
 
 function optionalLimit(args: ParsedArgs, fallback: number, max: number): number {
@@ -516,8 +483,7 @@ async function runDbView(
         await run(
           'runtimes',
           db.sql`
-          select id, generation, state, agent_endpoint, heartbeat_at, idle_deadline,
-                 lease_owner, lease_expires_at, last_error, ended_at, updated_at
+          select id, generation, state, sandbox_name, sandbox_session_id, ended_at, updated_at
           from control.runtimes where session_id = ${id} order by generation desc
         `,
         );
@@ -586,8 +552,7 @@ async function runDbView(
         await run(
           'runtimes',
           db.sql`
-          select id, generation, state, agent_endpoint, heartbeat_at, idle_deadline,
-                 lease_owner, lease_expires_at, last_error, ended_at, updated_at
+          select id, generation, state, sandbox_name, sandbox_session_id, ended_at, updated_at
           from control.runtimes where session_id = ${sessionId}
           order by generation desc limit ${limit}
         `,
@@ -710,21 +675,30 @@ function controlPlaneFetch(args: ParsedArgs, env: NodeJS.ProcessEnv) {
   };
 }
 
-function readOperationWaitMs(args: ParsedArgs, defaultWaitMs = 180_000): number {
+function sanitizeTerminalText(fragment: string): string {
+  return [...stripVTControlCharacters(fragment)]
+    .filter((character) => {
+      const code = character.charCodeAt(0);
+      return code === 9 || code === 10 || (code >= 32 && (code < 127 || code > 159));
+    })
+    .join('');
+}
+
+function readOperationWaitMs(args: ParsedArgs, defaultWaitMs = DEFAULT_START_WAIT_MS): number {
   const waitMs = Number(args.values['--wait-ms'] ?? defaultWaitMs);
-  if (!Number.isInteger(waitMs) || waitMs < 1 || waitMs > 600_000) {
-    throw new CliError('--wait-ms must be an integer between 1 and 600000');
+  if (!Number.isInteger(waitMs) || waitMs < 1 || waitMs > MAX_OPERATION_WAIT_MS) {
+    throw new CliError(`--wait-ms must be an integer between 1 and ${MAX_OPERATION_WAIT_MS}`);
   }
   return waitMs;
 }
 
-function jsonPost(payload: object): RequestInit {
+function jsonPost(payload: object, idempotencyKey: string = randomUUID()): RequestInit {
   return {
     method: 'POST',
     headers: {
       accept: 'application/json',
       'content-type': 'application/json',
-      'idempotency-key': randomUUID(),
+      'idempotency-key': idempotencyKey,
     },
     body: JSON.stringify(payload),
   };
@@ -810,7 +784,7 @@ async function runStart(
   const repositoryUrl = args.values['--repository-url']?.trim();
   const repositoryRef = args.values['--repository-ref']?.trim();
   const rawSessionId = args.values['--session'];
-  const parsedSessionId = SessionSchema.shape.id.safeParse(rawSessionId?.trim());
+  const parsedSessionId = ScopedSessionSchema.shape.id.safeParse(rawSessionId?.trim());
   if (rawSessionId !== undefined && !parsedSessionId.success) {
     throw new CliError('--session must be a cloud-opencode session ID (ses_...)');
   }
@@ -857,7 +831,7 @@ async function runStart(
     });
     if (created && path === '/v1/sessions' && response.status === 201) {
       const location = response.headers.get('location') ?? '';
-      const id = SessionSchema.shape.id.safeParse(location.slice('/v1/sessions/'.length));
+      const id = ScopedSessionSchema.shape.id.safeParse(location.slice('/v1/sessions/'.length));
       if (location.startsWith('/v1/sessions/') && id.success) sessionId = id.data;
     }
     const payload = await readApiJson(response, `${method} ${path}`);
@@ -868,7 +842,7 @@ async function runStart(
     new Promise<void>((resolve) => setTimeout(resolve, Math.min(500, remainingMs())));
 
   try {
-    let session = SessionSchema.safeParse(
+    let session = ScopedSessionSchema.safeParse(
       sessionId === undefined
         ? await request('/v1/sessions', createBody.data)
         : await request(`/v1/sessions/${sessionId}`),
@@ -883,29 +857,22 @@ async function runStart(
     // Let the Drive provision before enqueueing Runtime startup.
     while (session.data.phase === 'provisioning') {
       await pause();
-      session = SessionSchema.safeParse(await request(sessionPath));
+      session = ScopedSessionSchema.safeParse(await request(sessionPath));
       if (!session.success || session.data.id !== sessionId) {
         throw new Error('Control Plane returned an invalid Session');
       }
     }
 
-    const runtimePath = `${sessionPath}/runtime`;
-    let runtime = RuntimeSchema.safeParse(await request(`${runtimePath}/start`, {}));
-    if (!runtime.success) throw new Error('Control Plane returned an invalid Runtime');
-    while (runtime.data.state === 'starting') {
-      await pause();
-      runtime = RuntimeSchema.safeParse(await request(runtimePath));
-      if (!runtime.success) throw new Error('Control Plane returned an invalid Runtime');
+    if (session.data.phase === 'error' || session.data.phase === 'deleting') {
+      throw new Error(`Session is unavailable (phase=${session.data.phase})`);
     }
-
-    const state = runtime.data.state;
-    if ((state !== 'ready' && state !== 'busy') || runtime.data.sandboxSessionId === null) {
-      throw new Error(`Runtime did not become ready (state=${state})`);
-    }
-    const result = { sessionId, created, runtime: runtime.data };
-    emit(args, stdout, result, () => {
-      stdout(`Session ${sessionId}: Runtime ${state} (${runtime.data.sandboxSessionId})\n`);
-    });
+    const result = {
+      sessionId,
+      created,
+      phase: session.data.phase,
+      activeTurnId: session.data.activeTurnId,
+    };
+    emit(args, stdout, result, () => stdout(`Session ${sessionId}: ${result.phase}\n`));
     return 0;
   } catch (error) {
     const message = error instanceof Error ? error.message : 'unknown error';
@@ -925,11 +892,92 @@ async function runStart(
   }
 }
 
+const SEND_ATTEMPT_TTL_MS = 48 * 60 * 60 * 1000;
+
+interface SendAttemptRecord {
+  readonly key: string;
+  readonly requestHash: string;
+  readonly createdAt: number;
+}
+
+function sendAttemptFilePath(env: NodeJS.ProcessEnv, sessionId: string): string {
+  const override = env.POC_CLI_STATE_DIR?.trim();
+  const stateHome = env.XDG_STATE_HOME?.trim() || join(homedir(), '.local', 'state');
+  const base =
+    override !== undefined && override.length > 0
+      ? override
+      : join(stateHome, 'cloud-opencode', 'poc-cli');
+  return join(base, 'send-attempts', `${sessionId}.json`);
+}
+
+function sendRequestHash(body: object): string {
+  return createHash('sha256').update(JSON.stringify(body)).digest('hex');
+}
+
+async function loadSendAttemptKey(path: string, requestHash: string): Promise<string | null> {
+  try {
+    const parsed = JSON.parse(await readFile(path, 'utf8')) as Partial<SendAttemptRecord>;
+    if (
+      typeof parsed.key !== 'string' ||
+      parsed.key.length < 8 ||
+      parsed.key.length > 128 ||
+      parsed.requestHash !== requestHash ||
+      typeof parsed.createdAt !== 'number' ||
+      Date.now() - parsed.createdAt > SEND_ATTEMPT_TTL_MS
+    ) {
+      return null;
+    }
+    return parsed.key;
+  } catch {
+    return null;
+  }
+}
+
+async function saveSendAttempt(path: string, record: SendAttemptRecord): Promise<void> {
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, `${JSON.stringify(record)}\n`, { mode: 0o600 });
+}
+
+async function clearSendAttempt(path: string): Promise<void> {
+  try {
+    await unlink(path);
+  } catch {
+    // Best-effort cleanup; a stale record can still be reused idempotently.
+  }
+}
+
+async function requestTurnAbort(
+  api: ReturnType<typeof controlPlaneFetch>,
+  sessionPath: string,
+  turnId: string | null,
+  stderr: (text: string) => void,
+): Promise<boolean> {
+  try {
+    const response = await api(`${sessionPath}/abort`, {
+      ...jsonPost(turnId === null ? {} : { turnId }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const payload = await readApiJson(response, 'Abort Turn');
+    const turn = TurnSchema.safeParse(payload);
+    if (turn.success) {
+      stderr(`Turn ${turn.data.id}: abort requested (${turn.data.status})\n`);
+    } else {
+      stderr(`Turn ${turnId ?? 'active'}: abort requested\n`);
+    }
+    return true;
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : 'unknown error';
+    stderr(`Abort request failed: ${reason}\n`);
+    return false;
+  }
+}
+
 async function runSend(
   args: ParsedArgs,
   env: NodeJS.ProcessEnv,
   stdout: (text: string) => void,
   stderr: (text: string) => void,
+  interrupt?: AbortSignal,
 ): Promise<number> {
   const sessionId = requiredSessionId(args);
   const text = args.values['--text'];
@@ -941,15 +989,52 @@ async function runSend(
   const message = SendMessageRequestSchema.safeParse({ text, model });
   if (!message.success) throw new CliError('--text must be at most 32000 characters');
   const api = controlPlaneFetch(args, env);
-  const waitMs = readOperationWaitMs(args);
-  const signal = AbortSignal.timeout(waitMs);
+  const waitMs = readOperationWaitMs(args, DEFAULT_SEND_WAIT_MS);
+  const timeoutSignal = AbortSignal.timeout(waitMs);
+  const signal = interrupt ? AbortSignal.any([timeoutSignal, interrupt]) : timeoutSignal;
   const sessionPath = `/v1/sessions/${sessionId}`;
+  const attemptPath = sendAttemptFilePath(env, sessionId);
+  const requestHash = sendRequestHash(message.data);
+  const savedKey = await loadSendAttemptKey(attemptPath, requestHash);
+  const idempotencyKey = savedKey ?? randomUUID();
+  try {
+    await saveSendAttempt(attemptPath, {
+      key: idempotencyKey,
+      requestHash,
+      createdAt: Date.now(),
+    });
+  } catch {
+    stderr('warning: could not save send attempt state; retries may create a duplicate Turn\n');
+  }
   let turnId: string | null = null;
   let wroteText = false;
+  let announcedFinalizing = false;
+  let reasoningKey: string | null = null;
+  let reasoningOpen = false;
+
+  const closeReasoning = () => {
+    if (!reasoningOpen) return;
+    stdout('\n</thinking>\n');
+    reasoningOpen = false;
+    reasoningKey = null;
+  };
+  const openReasoning = (key: string) => {
+    if (reasoningOpen && reasoningKey !== key) closeReasoning();
+    if (reasoningOpen) return;
+    stdout('<thinking>\n');
+    reasoningOpen = true;
+    reasoningKey = key;
+  };
+  const reasoningKeyOf = (data: Record<string, unknown>): string => {
+    const id = typeof data.assistantMessageID === 'string' ? data.assistantMessageID : '';
+    const ordinal =
+      typeof data.ordinal === 'number' && Number.isSafeInteger(data.ordinal) ? data.ordinal : 0;
+    return `${id}:${ordinal}`;
+  };
 
   try {
     const response = await api(`${sessionPath}/messages`, {
-      ...jsonPost(message.data),
+      ...jsonPost(message.data, idempotencyKey),
       signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
     });
     const turn = TurnSchema.safeParse(await readApiJson(response, 'Send message'));
@@ -957,6 +1042,7 @@ async function runSend(
       throw new Error('Control Plane returned an invalid Turn');
     }
     turnId = turn.data.id;
+    await clearSendAttempt(attemptPath);
     stderr(`Turn accepted: ${turnId}\n`);
     const eventsPath = `${sessionPath}/turns/${turnId}/events`;
     const { providerFailure, ...terminal } = await followTurn(
@@ -974,16 +1060,56 @@ async function runSend(
       signal,
       (fragment) => {
         if (args.json) return;
-        const printable = [...stripVTControlCharacters(fragment)]
-          .filter((character) => {
-            const code = character.charCodeAt(0);
-            return code === 9 || code === 10 || (code >= 32 && (code < 127 || code > 159));
-          })
-          .join('');
+        const printable = sanitizeTerminalText(fragment);
         stdout(printable);
         wroteText ||= printable.length > 0;
       },
+      (event) => {
+        if (args.json) return;
+        if (event.event !== 'opencode.event') {
+          if (
+            event.event === 'turn.completed' ||
+            event.event === 'turn.failed' ||
+            event.event === 'turn.aborted'
+          ) {
+            closeReasoning();
+          }
+          return;
+        }
+        const envelope = event.data;
+        const data = envelope.data;
+        const type = envelope.type;
+        if (type === 'session.reasoning.delta') {
+          const delta = data.delta;
+          if (typeof delta === 'string' && delta.length > 0) {
+            openReasoning(reasoningKeyOf(data));
+            const printable = sanitizeTerminalText(delta);
+            if (printable.length > 0) stdout(printable);
+          }
+          return;
+        }
+        if (type === 'session.reasoning.ended') {
+          const key = reasoningKeyOf(data);
+          if (!reasoningOpen || reasoningKey !== key) {
+            const text = data.text;
+            if (typeof text === 'string' && text.length > 0) {
+              openReasoning(key);
+              const printable = sanitizeTerminalText(text);
+              if (printable.length > 0) stdout(printable);
+            }
+          }
+          closeReasoning();
+          return;
+        }
+        if (type === 'session.reasoning.started') return;
+        closeReasoning();
+        if (!announcedFinalizing && isOpencodeExecutionTerminalType(type)) {
+          announcedFinalizing = true;
+          stderr(`Turn ${turnId}: finalizing (stopping Sandbox)\n`);
+        }
+      },
     );
+    closeReasoning();
     emit(args, stdout, { sessionId, turnId, ...terminal }, () => {
       if (wroteText) stdout('\n');
     });
@@ -1004,8 +1130,20 @@ async function runSend(
     }
     return terminal.status === 'completed' ? 0 : 1;
   } catch (error) {
+    closeReasoning();
     if (wroteText) stdout('\n');
-    const failure = signal.aborted
+    if (turnId === null && error instanceof ApiRequestError && error.status < 500) {
+      await clearSendAttempt(attemptPath);
+    }
+    if (interrupt?.aborted) {
+      stderr(
+        `Interrupted; requesting abort for ${turnId ? `Turn ${turnId}` : `Session ${sessionId}`}\n`,
+      );
+      const aborted = await requestTurnAbort(api, sessionPath, turnId, stderr);
+      if (turnId === null && aborted) await clearSendAttempt(attemptPath);
+      return 130;
+    }
+    const failure = timeoutSignal.aborted
       ? `Timed out after ${waitMs} ms while waiting for the Turn`
       : error instanceof Error
         ? error.message
@@ -1025,29 +1163,16 @@ async function runEnsureState(
   const api = controlPlaneFetch(args, env);
   const waitMs = readOperationWaitMs(args, 15_000);
   const signal = AbortSignal.timeout(waitMs);
-  const path = `/v1/sessions/${sessionId}/runtime/ensure-state`;
+  const path = `/v1/sessions/${sessionId}`;
   try {
-    let result;
-    do {
-      const response = await api(path, { method: 'POST', signal });
-      const parsed = RuntimeStateCheckSchema.safeParse(
-        await readApiJson(response, 'Ensure Runtime state'),
-      );
-      if (!parsed.success) throw new Error('Control Plane returned an invalid Runtime state check');
-      result = parsed.data;
-      if (result.outcome !== 'pending') break;
-      await delay(1000, undefined, { signal }).catch((error: unknown) => {
-        if (!signal.aborted) throw error;
-      });
-    } while (!signal.aborted);
-    emit(args, stdout, { sessionId, ...result }, () => {
-      const sandbox = result.sandbox.sessionId === null ? '' : ` (${result.sandbox.sessionId})`;
-      const reason = result.reason === null ? '' : ` (${result.reason})`;
-      stdout(
-        `Session ${sessionId}: ${result.outcome}${reason}, Sandbox ${result.sandbox.state}${sandbox}, Runtime ${result.runtime.state}\n`,
-      );
-    });
-    return result.outcome === 'aligned' || result.outcome === 'reconciled' ? 0 : 1;
+    const response = await api(path, { method: 'GET', signal });
+    const parsed = ScopedSessionSchema.safeParse(await readApiJson(response, 'Read Session state'));
+    if (!parsed.success || parsed.data.id !== sessionId) {
+      throw new Error('Control Plane returned an invalid Session');
+    }
+    const result = { sessionId, phase: parsed.data.phase, activeTurnId: parsed.data.activeTurnId };
+    emit(args, stdout, result, () => stdout(`Session ${sessionId}: ${result.phase}\n`));
+    return result.phase === 'error' ? 1 : 0;
   } catch (error) {
     const reason = signal.aborted
       ? `Runtime state check timed out after ${waitMs} ms`
@@ -1131,8 +1256,8 @@ async function runCleanup(
     if (!baseUrl) throw new CliError('CONTROL_PLANE_URL is required (or pass --purge-rows)');
   }
   const waitMs = Number(args.values['--wait-ms'] ?? 30_000);
-  if (!Number.isInteger(waitMs) || waitMs < 0 || waitMs > 600_000) {
-    throw new CliError('--wait-ms must be an integer between 0 and 600000');
+  if (!Number.isInteger(waitMs) || waitMs < 0 || waitMs > MAX_OPERATION_WAIT_MS) {
+    throw new CliError(`--wait-ms must be an integer between 0 and ${MAX_OPERATION_WAIT_MS}`);
   }
 
   let deleteStatus: number | null = null;
@@ -1320,13 +1445,14 @@ export interface PocCliOptions {
   readonly env?: NodeJS.ProcessEnv;
   readonly stdout?: (text: string) => void;
   readonly stderr?: (text: string) => void;
+  /** Interrupt signal (SIGINT); send requests Turn abort when aborted. */
+  readonly signal?: AbortSignal;
 }
 
 export async function runPocCli(options: PocCliOptions): Promise<number> {
   const stdout = options.stdout ?? ((text: string) => process.stdout.write(text));
   const stderr = options.stderr ?? ((text: string) => process.stderr.write(text));
-  // The shell uses the Sandbox CLI login without loading project secrets.
-  if (options.env === undefined && options.argv[0] !== 'shell') {
+  if (options.env === undefined) {
     loadEnvFiles(process.cwd());
   }
   const env = options.env ?? process.env;
@@ -1357,13 +1483,11 @@ export async function runPocCli(options: PocCliOptions): Promise<number> {
       case 'ensure-state':
         return await runEnsureState(args, env, stdout, stderr);
       case 'send':
-        return await runSend(args, env, stdout, stderr);
+        return await runSend(args, env, stdout, stderr, options.signal);
       case 'delete':
         return await runDelete(args, env, stdout, stderr);
       case 'db':
         return await runDbView(args, env, stdout);
-      case 'shell':
-        return await runSandboxShell(args, env, stderr);
       case 'cleanup':
         return await runCleanup(args, env, stdout);
       default:
@@ -1381,13 +1505,25 @@ export async function runPocCli(options: PocCliOptions): Promise<number> {
 
 const entry = process.argv[1];
 if (entry !== undefined && import.meta.url === pathToFileURL(resolve(entry)).href) {
-  runPocCli({ argv: process.argv.slice(2) }).then(
-    (code) => {
-      process.exitCode = code;
-    },
+  const interrupt = new AbortController();
+  let interrupted = false;
+  const onSigint = () => {
+    if (process.argv[2] !== 'send' || interrupted) {
+      process.exit(130);
+    }
+    interrupted = true;
+    interrupt.abort();
+  };
+  process.on('SIGINT', onSigint);
+  const finish = (code: number) => {
+    process.off('SIGINT', onSigint);
+    process.exitCode = code;
+  };
+  runPocCli({ argv: process.argv.slice(2), signal: interrupt.signal }).then(
+    (code) => finish(code),
     () => {
       process.stderr.write('operation failed\n');
-      process.exitCode = 1;
+      finish(1);
     },
   );
 }

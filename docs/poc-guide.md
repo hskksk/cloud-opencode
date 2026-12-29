@@ -9,7 +9,7 @@
 - Node.js 24 系（リポジトリの `engines` は `>=24 <25`）
 
 > **重要な注意（未検証範囲）**
-> このリポジトリ作業では credential が提供されていないため、Vercel Sandbox / Vercel Drive / OpenCode Go / GitHub / Supabase remote への実接続は行っていません。実行確認済みなのは、credential なし環境での `--help`、`--dry-run`、`--require-credentials`、`--execute`（不足 credential で exit 3）、`--self-test`、ESLint、Prettier、型検査、およびローカル Postgres + mock OpenCode での Turn 疎通（`pnpm dev:turn-e2e`）です。実環境の結果は必ず運用者が記録し、未実施項目を「合格」と記録しないでください。
+> このリポジトリ作業では credential が提供されていないため、Vercel Sandbox / Vercel Drive / OpenCode Go / GitHub / Supabase remote への実接続は行っていません。実行確認済みなのは、credential なし環境での `--help`、`--dry-run`、`--require-credentials`、`--execute`（不足 credential で exit 3）、`--self-test`、ESLint、Prettier、型検査、およびローカル Postgres + fake provider での scoped Turn 疎通（`pnpm dev:turn-e2e`）です。実環境の結果は必ず運用者が記録し、未実施項目を「合格」と記録しないでください。
 
 ## 0. どちらの構成を選ぶか
 
@@ -27,7 +27,7 @@
 
 ### 1.1 料金・上限に関する警告
 
-- **Sandbox は割当中（idle 中を含む）も課金対象**です。`IDLE_TIMEOUT_MS` や `SANDBOX_TIMEOUT_MS` を長くしたまま放置しないでください。
+- **Sandbox は割当中（idle 中を含む）も課金対象**です。`SANDBOX_TIMEOUT_MS` を長くしたまま放置しないでください。
 - **Snapshot は Sandbox を削除しても残る別リソース**であり、保持期限まで課金され得ます。Drive も Sandbox 削除だけでは消えません。
 - Drive / Snapshot / Sandbox / DB / Realtime / Functions / Queue / OpenCode Go の利用量と料金は、検証後に管理画面・請求・利用上限画面で必ず確認してください。`verify-poc.ts` は料金を自動取得しません。`--measurements` に渡された値だけを集計し、未入力の料金を推測で埋めません。
 - **OpenCode Go には 5 時間・週・月の利用上限**があります。`--run-turn` は実際に推論を 1 Turn 実行するため、消費と課金が発生します。連続実行を避け、使用量を記録してください。
@@ -108,14 +108,11 @@ pnpm dev:control-plane
 
 - `supabase start` が既存プロジェクトとポート衝突する場合は、そのプロジェクトを停止するか `supabase/config.toml` のポートを変えてください。
 - dev サーバーは Vercel の代わりに fake provider を使うため、Sandbox / Drive / Queue の実 API は呼びません。
-- mock OpenCode 込みの Turn 1 周は次で確認できます（実 OpenCode CLI も Vercel も不要）。ローカル API（dev サーバー）起動 → Session 作成 → 指示 → Turn 終端 → journal 確認 → `DELETE /v1/sessions/:id` でクローズまでを 1 コマンドで実行します。
+- 使い捨て DB に migrations を適用してから、ローカルで scoped Turn の予約・実行・解放を確認できます。
 
   ```bash
-  DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres' pnpm dev:turn-e2e
-  # => PASS local turn e2e
+  TEST_DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres' pnpm dev:turn-e2e
   ```
-
-- 実 OpenCode CLI まで動かすには CLI 2.6.7 と `opencode auth login` 済みの credential が必要です（下の 3b を参照）。mock では推論は行いません。
 
 ## A.2 環境変数・secret 設定手順
 
@@ -181,52 +178,11 @@ pnpm poc:verify --dry-run --json --out poc-preflight.json
 pnpm poc:verify --execute --base-url http://127.0.0.1:3000 --stage poc1 \
   --json --out poc-live-basic.json
 
-# 3. mock OpenCode での Turn 疎通（実推論なし）
-DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres' pnpm dev:turn-e2e
-
-# 3b. 実 OpenCode CLI での Turn 疎通（実推論・課金・利用上限あり）
-#    ローカルの opencode 設定 / 認証を HOME 経由で使い、DB だけ一時 Drive に隔離する
-#    Session 作成 → 指示 → Turn 終端 → journal 確認 → DELETE でクローズまで実行
-#    ローカル auth ストアは一時 DB へ自動 import する
-#    （export は一時ファイルに書き、import 後に即削除。値は表示しない）
-#    送信した指示と応答テキスト（user: / assistant:）も表示する
-#    --opencode-print-logs で opencode serve のログを画面へ流す（--opencode-log <file> で保存も可）
-#    --opencode-print-events で runtime-agent が受けた OpenCode イベントを表示
-DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres' \
-  pnpm exec tsx scripts/dev-turn-e2e.ts --opencode real --model <provider>/<model> \
-  --opencode-print-logs --opencode-print-events
+# 3. ローカル DB と fake provider での scoped Turn の検証
+TEST_DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres' pnpm dev:turn-e2e
 ```
 
-実 OpenCode モードの前提:
-
-- `opencode` CLI が PATH にあり、`--model`（または既定モデル）がそのアカウントで利用できること。リポジトリの固定 version は 2.6.7 で、異なる version では警告が出ます（互換性は best-effort）。
-- 実際に推論が走り、OpenCode Go / provider の利用上限と料金を消費します。
-- ローカル設定の MCP サーバー / plugin も読み込まれるため、起動が遅くなったり認証エラーが出たりします。検証用の最小設定を使うのがおすすめです。
-- 認証・設定は実 HOME から読み、OpenCode DB は一時 Drive 内に作られます（終了時に削除）。
-- `--opencode-print-logs` は `opencode serve` のログ（既定 debug）を画面へ流します。`--opencode-log <file>` と併用するとファイルにも保存します。ログには prompt や provider の詳細が含まれ得るため共有しないでください。
-- `--opencode-print-events` は runtime-agent が `/api/event` から受信した OpenCode イベント（`session.inbox.*` / `session.execution.*` など）を画面へ流します。OpenCode のサーバーログには session イベントが出ないため、Turn のイベント列を確認するときはこちらを使います。
-- ローカル OpenCode が固定版と異なる場合（例: 2.4.3）、Turn が `Model unavailable`（`provider.no-route`）で失敗することがあります。これは OpenCode 側のモデル解決の問題で、リポジトリの対応版は 2.6.7 です。`pnpm opencode:demo` で同じモデルの切り分けができます。
-- **credential の入り口は provider ごとに違います**（OpenCode v2 のソースで確認）:
-  - `opencode/*` モデル: `OPENCODE_API_KEY` env（または `opencode auth login opencode`）。キーがないと有料モデルが無効化され、無料モデルだけが残ります。
-  - `opencode-go/*` モデル: `opencode-go` integration の credential として auth ストアに保存する（`opencode auth login opencode-go`）。`OPENCODE_GO_API_KEY` env は OpenCode には読まれません。
-  - その他の provider: `opencode auth login` か各 provider の env キー。
-- 本番の Control Plane では `OPENCODE_GO_API_KEY` / `GITHUB_TOKEN` を egress brokering 元として使い、Sandbox の OpenCode には渡しません。
-- **ローカルで OpenCode Go を検証する手順（確定）**:
-  1. `opencode auth login opencode-go` で認証する
-  2. `--opencode real` で実行する（ローカル auth ストアを一時 DB へ自動 import します）
-- **Sandbox 側**: 実トークンは置かず、Control Plane が `OPENCODE_GO_API_KEY` を `OPENCODE_API_KEY` の placeholder (`brokered-by-egress`) として渡し、Vercel の egress firewall が `opencode.ai` の `/inference/openai/` と `/inference/go/` に対する `Authorization: Bearer` header に実キーを注入します。provider の有効化と実機での brokering 成立は PoC-1 で確認します（設計 §13.2）。
-
-```bash
-# 4. PoC-4 の集計（実測値を用意できた場合）
-pnpm poc:verify --dry-run --stage poc4 --measurements ./poc4-measurements.json \
-  --json --out poc4-report.json
-
-# 5. 後片付け
-pnpm poc cleanup --session ses_... --key-id key_...
-# API の DELETE が 404 / 401 でも DB 行が残る場合は --purge-rows を付ける
-# （API キーの owner が異なる / Session が既に消えているケース）
-pnpm poc cleanup --session ses_... --purge-rows
-```
+実 OpenCode の Turn は専用検証環境で `pnpm poc:verify --execute --stage poc1,poc2 --allow-remote --create-test-session --run-turn` を実行します。
 
 ローカルで**できない**こと（B で実施）:
 
@@ -305,7 +261,7 @@ pnpm poc cleanup --session ses_... --purge-rows
 | `CURSOR_SIGNING_SECRET` | `API_KEY_PEPPER` と別のランダム値 | 一覧 cursor 署名 |
 | `SUPABASE_URL` / `SUPABASE_SECRET_KEY` | Supabase の URL / secret key | Realtime Broadcast（任意） |
 | `OPENCODE_GO_API_KEY` | OpenCode Go のキー | egress brokering 元（Sandbox へ渡さない） |
-| `GITHUB_TOKEN` | read-only fine-grained token | private clone の brokering 元 |
+| `GITHUB_TOKEN` | 必要な repository / 操作に限定した fine-grained token | Git と GitHub API の brokering 元 |
 | `GITHUB_ALLOWED_REPOSITORIES` | `*:owner/repo` または `ownerId:owner/repo` | clone 許可リスト |
 | `SANDBOX_IMAGE` | VCR のタグまたは digest 付き参照 | 新規 Sandbox の custom image |
 | `SANDBOX_REGION` | `hnd1` | Sandbox region |
@@ -407,9 +363,19 @@ pnpm poc delete --allow-remote --session ses_...
 ```
 
 `send` はアシスタントのテキストを SSE で表示し、切断後は最後に受信した位置から
-再接続します。`--wait-ms` で待ち時間を変更できます。スクリプトから使う場合は
+再接続します。`--wait-ms` で待ち時間を変更できます（既定 1800000 ms、最大 3600000 ms）。
+OpenCode の reasoning イベント（`session.reasoning.delta` など）も受信し、`<thinking>` /
+`</thinking>` で囲んで表示します（`--json` では出力しません）。
+スクリプトから使う場合は
 `pnpm --silent poc send ... --json` で、Turn の終端で状態と応答テキストを JSON に出力できます。
 Turn が失敗・中断した場合は終了コード 1 になります。
+`send` 中に Ctrl-C（SIGINT）すると、実行中の Turn に対して `POST /v1/sessions/{id}/abort` を送って
+終了コード 130 で終了します。2 回目の Ctrl-C は即時終了します。
+POST `/messages` の応答前に切断された場合に備え、未確定の `Idempotency-Key` を
+`$POC_CLI_STATE_DIR`（既定は `$XDG_STATE_HOME` または `~/.local/state` 配下の
+`cloud-opencode/poc-cli/send-attempts/<sessionId>.json`）に保存し、同じ入力の再実行では
+同じキーを再利用して Turn の二重作成を防ぎます。Turn が受理されたか、サーバーから明確な
+エラー応答があった場合は削除されます。
 `--model provider/model` でその Turn のモデルを指定できます。プロバイダーからエラーの HTTP
 ステータスや再試行までの時間が返された場合は、標準エラーに表示します。
 `Model unavailable (provider.no-route)` は OpenCode がそのモデルの推論先を解決できなかった状態です。
@@ -450,24 +416,6 @@ pnpm poc cleanup --allow-remote --session ses_... --purge-rows
 ```
 
 `--create-test-session` を付けない場合、Session 依存の自動チェックは skip になります。`--keep-resources` を付けると CLI は Session を削除しません（手動 cleanup 対象としてレポートに残ります）。
-
-### 稼働中の Sandbox にシェルで接続する
-
-ローカルで Vercel の [Sandbox CLI](https://vercel.com/docs/sandbox/sdk/cli) を用意し、対象の
-Control Plane プロジェクトにアクセスできるアカウントでログインします。セッション ID は
-PoC レポートの `common.session-access` で確認できます。
-
-```bash
-npm install -g sandbox
-sandbox login
-pnpm poc shell --session ses_... \
-  --project cloud-opencode-control-plane --scope hskksk-6496s-projects
-```
-
-シェルは稼働中の Sandbox の `/vol` から始まります。リポジトリ初期化後の作業ディレクトリは
-`/vol/workspace` です。`exit` で切断でき、接続時に Sandbox のタイムアウトは延長しません。
-停止中なら Control Plane から Runtime を起動し、CLI の自動 cleanup で削除済みなら別の
-検証用セッションを使います。
 
 ## B.4 Vercel デプロイ設定（PoC は Control Plane のみ / Console は任意）
 

@@ -5,7 +5,7 @@ create extension if not exists pgtap with schema extensions;
 -- Test-local privilege so assertions can run after SET ROLE (rolled back).
 grant usage on schema extensions to control_plane_app, control_plane_worker, control_plane_dispatcher;
 
-select extensions.plan(18);
+select extensions.plan(16);
 
 -- Setup as migration/admin role (postgres has BYPASSRLS locally).
 insert into control.owners (id, name) values
@@ -51,71 +51,72 @@ insert into control.volumes (id, session_id, owner_id, provider, state) values
 
 insert into control.runtimes (
   id, session_id, owner_id, generation, provider, state,
-  heartbeat_at, idle_deadline, created_at, updated_at
+  created_at, updated_at
 ) values
   ('rtm_healthy', 'ses_healthy', 'own_a', 1, 'vercel_sandbox', 'ready',
-    now() - interval '1 minute', now() + interval '1 hour', now() - interval '1 hour', now() - interval '1 minute'),
+    now() - interval '1 hour', now() - interval '1 minute'),
   ('rtm_future', 'ses_future', 'own_b', 1, 'vercel_sandbox', 'starting',
-    null, null, now() - interval '1 minute', now() - interval '1 minute'),
+    now() - interval '1 minute', now() - interval '1 minute'),
   ('rtm_done', 'ses_done', 'own_a', 1, 'vercel_sandbox', 'ready',
-    now() - interval '1 minute', now() + interval '1 hour', now() - interval '1 hour', now() - interval '1 minute'),
+    now() - interval '1 hour', now() - interval '1 minute'),
   ('rtm_trn_deadline', 'ses_trn_deadline', 'own_a', 1, 'vercel_sandbox', 'ready',
-    now() - interval '1 minute', now() + interval '1 hour', now() - interval '1 hour', now() - interval '1 minute'),
+    now() - interval '1 hour', now() - interval '1 minute'),
   ('rtm_trn_timeout', 'ses_trn_timeout', 'own_b', 1, 'vercel_sandbox', 'ready',
-    now() - interval '1 minute', now() + interval '1 hour', now() - interval '1 hour', now() - interval '1 minute'),
+    now() - interval '1 hour', now() - interval '1 minute'),
   ('rtm_trn_abort', 'ses_trn_abort_fallback', 'own_a', 1, 'vercel_sandbox', 'ready',
-    now() - interval '1 minute', now() + interval '1 hour', now() - interval '1 hour', now() - interval '1 minute'),
+    now() - interval '1 hour', now() - interval '1 minute'),
   ('rtm_trn_runtime_dead', 'ses_trn_runtime_dead', 'own_b', 1, 'vercel_sandbox', 'error',
-    now() - interval '1 minute', null, now() - interval '1 hour', now() - interval '1 minute'),
+    now() - interval '1 hour', now() - interval '1 minute'),
   ('rtm_trn_hb', 'ses_trn_hb', 'own_a', 1, 'vercel_sandbox', 'ready',
-    now() - interval '20 minutes', now() + interval '1 hour', now() - interval '1 hour', now() - interval '20 minutes'),
+    now() - interval '1 hour', now() - interval '20 minutes'),
   ('rtm_null_rt', 'ses_trn_null_rt', 'own_b', 1, 'vercel_sandbox', 'ready',
-    now() - interval '20 minutes', now() + interval '1 hour', now() - interval '1 hour', now() - interval '20 minutes'),
+    now() - interval '1 hour', now() - interval '20 minutes'),
   ('rtm_rt_heartbeat', 'ses_rt_heartbeat', 'own_a', 1, 'vercel_sandbox', 'ready',
-    now() - interval '20 minutes', null, now() - interval '1 hour', now() - interval '20 minutes'),
+    now() - interval '1 hour', now() - interval '20 minutes'),
   ('rtm_rt_idle', 'ses_rt_idle', 'own_b', 1, 'vercel_sandbox', 'ready',
-    now() - interval '1 minute', now() - interval '1 minute', now() - interval '1 hour', now() - interval '1 minute'),
+    now() - interval '1 hour', now() - interval '1 minute'),
   ('rtm_rt_starting', 'ses_rt_starting', 'own_a', 1, 'vercel_sandbox', 'starting',
-    null, null, now() - interval '1 hour', now() - interval '1 hour'),
+    now() - interval '1 hour', now() - interval '1 hour'),
   ('rtm_rt_stopping', 'ses_rt_stopping', 'own_b', 1, 'vercel_sandbox', 'stopping',
-    now() - interval '1 minute', null, now() - interval '2 hours', now() - interval '1 hour'),
+    now() - interval '2 hours', now() - interval '1 hour'),
   ('rtm_rt_error', 'ses_rt_error', 'own_a', 1, 'vercel_sandbox', 'error',
-    now() - interval '1 minute', null, now() - interval '1 hour', now() - interval '1 minute'),
+    now() - interval '1 hour', now() - interval '1 minute'),
   ('rtm_rt_busy', 'ses_rt_busy', 'own_b', 1, 'vercel_sandbox', 'busy',
-    now() - interval '1 minute', null, now() - interval '1 hour', now() - interval '1 minute'),
+    now() - interval '1 hour', now() - interval '1 minute'),
   ('rtm_rt_stopped', 'ses_rt_stopped', 'own_a', 1, 'vercel_sandbox', 'stopped',
-    now() - interval '1 minute', null, now() - interval '1 hour', now() - interval '1 minute');
+    now() - interval '1 hour', now() - interval '1 minute');
 
 insert into control.turns (
+  deadline_at,
   id, session_id, owner_id, runtime_id, runtime_generation,
   status, dispatch_state, input_text, opencode_user_message_id,
   reconcile_deadline, started_at, ended_at, created_at, updated_at
 ) values
-  ('trn_healthy', 'ses_healthy', 'own_a', 'rtm_healthy', 1,
+  (now(), 'trn_healthy', 'ses_healthy', 'own_a', 'rtm_healthy', 1,
     'running', 'accepted', 'hello', 'msg_healthy',
     null, now() - interval '1 minute', null, now() - interval '1 minute', now() - interval '1 minute'),
-  ('trn_future', 'ses_future', 'own_b', null, null,
+  (now(), 'trn_future', 'ses_future', 'own_b', null, null,
     'pending', 'queued', 'hello', 'msg_future',
     null, null, null, now() - interval '1 minute', now() - interval '1 minute'),
-  ('trn_done', 'ses_done', 'own_a', 'rtm_done', 1,
+  (now(), 'trn_done', 'ses_done', 'own_a', 'rtm_done', 1,
     'completed', 'accepted', 'hello', 'msg_done',
     null, now() - interval '2 hours', now() - interval '1 hour', now() - interval '2 hours', now() - interval '1 hour'),
-  ('trn_deadline', 'ses_trn_deadline', 'own_a', 'rtm_trn_deadline', 1,
+  (now(), 'trn_deadline', 'ses_trn_deadline', 'own_a', 'rtm_trn_deadline', 1,
     'running', 'accepted', 'hello', 'msg_deadline',
     now() - interval '1 minute', now() - interval '1 minute', null, now() - interval '2 minutes', now() - interval '1 minute'),
-  ('trn_timeout', 'ses_trn_timeout', 'own_b', 'rtm_trn_timeout', 1,
+  (now(), 'trn_timeout', 'ses_trn_timeout', 'own_b', 'rtm_trn_timeout', 1,
     'running', 'accepted', 'hello', 'msg_timeout',
     null, now() - interval '2 hours', null, now() - interval '2 hours', now() - interval '2 hours'),
-  ('trn_abort_fallback', 'ses_trn_abort_fallback', 'own_a', 'rtm_trn_abort', 1,
+  (now(), 'trn_abort_fallback', 'ses_trn_abort_fallback', 'own_a', 'rtm_trn_abort', 1,
     'aborting', 'accepted', 'hello', 'msg_abort_fallback',
     null, now() - interval '10 minutes', null, now() - interval '10 minutes', now() - interval '10 minutes'),
-  ('trn_runtime_dead', 'ses_trn_runtime_dead', 'own_b', 'rtm_trn_runtime_dead', 1,
+  (now(), 'trn_runtime_dead', 'ses_trn_runtime_dead', 'own_b', 'rtm_trn_runtime_dead', 1,
     'running', 'accepted', 'hello', 'msg_runtime_dead',
     null, now() - interval '1 minute', null, now() - interval '1 minute', now() - interval '1 minute'),
-  ('trn_runtime_hb', 'ses_trn_hb', 'own_a', 'rtm_trn_hb', 1,
+  (now(), 'trn_runtime_hb', 'ses_trn_hb', 'own_a', 'rtm_trn_hb', 1,
     'running', 'accepted', 'hello', 'msg_runtime_hb',
     null, now() - interval '1 minute', null, now() - interval '1 minute', now() - interval '1 minute'),
-  ('trn_null_rt', 'ses_trn_null_rt', 'own_b', null, null,
+  (now(), 'trn_null_rt', 'ses_trn_null_rt', 'own_b', null, null,
     'running', 'accepted', 'hello', 'msg_null_rt',
     null, now() - interval '1 minute', null, now() - interval '1 minute', now() - interval '1 minute');
 
@@ -175,71 +176,22 @@ select extensions.is(
 );
 
 -- Set the same transaction-local thresholds the Reaper uses.
-select set_config('control.reaper_at', now()::text, true);
-select set_config('control.reaper_heartbeat_cutoff', (now() - interval '10 minutes')::text, true);
 select set_config('control.reaper_stalled_cutoff', (now() - interval '15 minutes')::text, true);
-select set_config('control.reaper_reconcile_cutoff', (now() - interval '5 minutes')::text, true);
-select set_config('control.reaper_turn_cutoff', (now() - interval '30 minutes')::text, true);
 select set_config('control.reaper_tombstone_cutoff', (now() - interval '24 hours')::text, true);
 
--- 2. Worker sees only sessions that own stalled rows or are stalled deletes.
+-- Worker sees only sessions due for deletion or tombstone GC.
 select extensions.results_eq(
   $$ select id::text from control.managed_sessions order by id $$,
-  $$
-    values
+  $$ values
       ('ses_delete_candidate'::text),
       ('ses_delete_stalled'::text),
       ('ses_delete_tombstone'::text),
-      ('ses_delete_tombstone_blocked'::text),
-      ('ses_rt_busy'::text),
-      ('ses_rt_error'::text),
-      ('ses_rt_heartbeat'::text),
-      ('ses_rt_idle'::text),
-      ('ses_rt_starting'::text),
-      ('ses_rt_stopped'::text),
-      ('ses_rt_stopping'::text),
-      ('ses_trn_abort_fallback'::text),
-      ('ses_trn_deadline'::text),
-      ('ses_trn_hb'::text),
-      ('ses_trn_null_rt'::text),
-      ('ses_trn_runtime_dead'::text),
-      ('ses_trn_timeout'::text)
+      ('ses_delete_tombstone_blocked'::text)
   $$,
-  'worker sees stalled sessions and sessions owning stalled turns/runtimes only'
+  'worker sees only stalled deletes and tombstones'
 );
-
--- 3. Worker sees only stalled active turns.
-select extensions.results_eq(
-  $$ select id::text from control.turns order by id $$,
-  $$
-    values
-      ('trn_abort_fallback'::text),
-      ('trn_deadline'::text),
-      ('trn_runtime_dead'::text),
-      ('trn_runtime_hb'::text),
-      ('trn_timeout'::text)
-  $$,
-  'worker sees only stalled active turns (reconcile/turn timeout/dead runtime)'
-);
-
--- 4. Worker sees only stalled/unusable runtimes.
-select extensions.results_eq(
-  $$ select id::text from control.runtimes order by id $$,
-  $$
-    values
-      ('rtm_null_rt'::text),
-      ('rtm_rt_busy'::text),
-      ('rtm_rt_error'::text),
-      ('rtm_rt_heartbeat'::text),
-      ('rtm_rt_idle'::text),
-      ('rtm_rt_starting'::text),
-      ('rtm_rt_stopped'::text),
-      ('rtm_rt_stopping'::text),
-      ('rtm_trn_hb'::text),
-      ('rtm_trn_runtime_dead'::text)
-  $$,
-  'worker sees only stopping/error/stopped/busy/heartbeat-stale/idle-expired runtimes'
-);
+select extensions.is((select count(*)::int from control.turns), 0, 'delete scan cannot see turns');
+select extensions.is((select count(*)::int from control.runtimes), 0, 'delete scan cannot see non-deleting runtimes');
 
 -- 5. Worker sees volumes only for stalled deleting sessions.
 select extensions.results_eq(
@@ -274,141 +226,6 @@ select extensions.is(
   ),
   0,
   'worker cannot see healthy, future, or recent deleting sessions'
-);
-
--- 8. Healthy / future / terminal turns stay hidden.
-select extensions.is(
-  (
-    select count(*)::int
-    from control.turns
-    where id in ('trn_healthy', 'trn_future', 'trn_done')
-  ),
-  0,
-  'worker cannot see healthy, future, or terminal turns'
-);
-
--- 9. Healthy / future runtimes stay hidden.
-select extensions.is(
-  (
-    select count(*)::int
-    from control.runtimes
-    where id in (
-      'rtm_healthy', 'rtm_future', 'rtm_done',
-      'rtm_trn_deadline', 'rtm_trn_timeout', 'rtm_trn_abort'
-    )
-  ),
-  0,
-  'worker cannot see healthy or future runtimes'
-);
-
--- 10. Safe under-visibility: a turn with runtime_id NULL is hidden even when
--- only managed_sessions.current_runtime_id points at a stalled runtime.
-select extensions.is(
-  (select count(*)::int from control.turns where id = 'trn_null_rt'),
-  0,
-  'turn with NULL runtime_id stays hidden to avoid managed_sessions recursion'
-);
-
--- ---------------------------------------------------------------------------
--- Reaper queries as executed on control_plane_worker
--- ---------------------------------------------------------------------------
-
--- 11. Stalled turns query (reconcile deadline / fallback / timeout / runtime).
-select extensions.results_eq(
-  $$
-    select t.id::text
-    from control.turns as t
-    join control.managed_sessions as s
-      on s.id = t.session_id and s.owner_id = t.owner_id
-    left join control.runtimes as r
-      on r.id = coalesce(t.runtime_id, s.current_runtime_id)
-     and r.owner_id = t.owner_id
-    where t.status in ('pending', 'running', 'aborting')
-      and s.deleting_at is null
-      and (
-        (t.reconcile_deadline is not null
-          and t.reconcile_deadline <= current_setting('control.reaper_at', true)::timestamptz)
-        or (
-          t.reconcile_deadline is null
-          and (t.status = 'aborting' or (t.status = 'pending' and t.dispatch_state = 'reconciling'))
-          and t.updated_at <= current_setting('control.reaper_reconcile_cutoff', true)::timestamptz
-        )
-        or coalesce(t.started_at, t.created_at)
-           <= current_setting('control.reaper_turn_cutoff', true)::timestamptz
-        or (
-          r.id is not null
-          and (
-            (
-              r.state in ('ready', 'busy', 'starting')
-              and coalesce(r.heartbeat_at, r.updated_at)
-                  <= current_setting('control.reaper_heartbeat_cutoff', true)::timestamptz
-            )
-            or r.state in ('stopping', 'error', 'stopped')
-          )
-        )
-      )
-    order by t.id
-  $$,
-  $$
-    values
-      ('trn_abort_fallback'::text),
-      ('trn_deadline'::text),
-      ('trn_runtime_dead'::text),
-      ('trn_runtime_hb'::text),
-      ('trn_timeout'::text)
-  $$,
-  'Reaper stalled-turn query returns the expected worker-visible turns'
-);
-
--- 12. Stalled runtimes query (heartbeat/idle/state, no active turn).
-select extensions.results_eq(
-  $$
-    select r.id::text
-    from control.runtimes as r
-    join control.managed_sessions as s
-      on s.id = r.session_id and s.owner_id = r.owner_id
-    where s.deleting_at is null
-      and r.state <> 'stopped'
-      and not exists (
-        select 1
-        from control.turns as t
-        where t.session_id = r.session_id
-          and t.owner_id = r.owner_id
-          and t.status in ('pending', 'running', 'aborting')
-      )
-      and (
-        r.state in ('error', 'busy')
-        or (
-          r.state = 'ready'
-          and (
-            (r.idle_deadline is not null
-              and r.idle_deadline <= current_setting('control.reaper_at', true)::timestamptz)
-            or coalesce(r.heartbeat_at, r.updated_at)
-               <= current_setting('control.reaper_heartbeat_cutoff', true)::timestamptz
-          )
-        )
-        or (
-          r.state = 'starting'
-          and r.updated_at <= current_setting('control.reaper_heartbeat_cutoff', true)::timestamptz
-        )
-        or (
-          r.state = 'stopping'
-          and r.updated_at <= current_setting('control.reaper_stalled_cutoff', true)::timestamptz
-        )
-      )
-    order by r.id
-  $$,
-  $$
-    values
-      ('rtm_null_rt'::text),
-      ('rtm_rt_busy'::text),
-      ('rtm_rt_error'::text),
-      ('rtm_rt_heartbeat'::text),
-      ('rtm_rt_idle'::text),
-      ('rtm_rt_starting'::text),
-      ('rtm_rt_stopping'::text)
-  $$,
-  'Reaper stalled-runtime query returns the expected worker-visible runtimes'
 );
 
 -- 13. Stalled deletes query (volume live + no session.delete operation).
@@ -472,7 +289,7 @@ select extensions.results_eq(
 );
 
 -- 15. Clearing any required reaper threshold makes all cross-owner rows hidden again.
-select set_config('control.reaper_turn_cutoff', '', true);
+select set_config('control.reaper_tombstone_cutoff', '', true);
 
 select extensions.is(
   (
@@ -488,7 +305,8 @@ select extensions.is(
   'missing reaper cutoff GUC fails closed even when other GUCs are set'
 );
 
-select set_config('control.reaper_turn_cutoff', (now() - interval '30 minutes')::text, true);
+
+select set_config('control.reaper_tombstone_cutoff', (now() - interval '24 hours')::text, true);
 
 -- 16. Worker with an owner scope stays owner-isolated (reaper policies require owner_id empty).
 set local control.owner_id = 'own_a';
@@ -563,6 +381,30 @@ select extensions.is(
   ),
   '{"managed_sessions": 0, "volumes": 0, "runtimes": 0, "turns": 0, "operations": 0}'::jsonb,
   'control_plane_app without owner scope still sees no domain rows'
+);
+
+reset role;
+update control.managed_sessions set next_probe_at = now() - interval '1 minute' where id = 'ses_healthy';
+update control.managed_sessions set next_probe_at = now() + interval '1 minute' where id = 'ses_future';
+set local role control_plane_worker;
+set local control.worker_id = 'scoped-reaper';
+set local control.owner_id = '';
+set local control.reaper_stalled_cutoff = '';
+set local control.reaper_tombstone_cutoff = '';
+set local control.scoped_reaper_at = '';
+select extensions.is(
+  (select count(*)::integer from control.managed_sessions where id in ('ses_healthy', 'ses_future')),
+  0, 'scoped reaper visibility requires a transaction-local deadline'
+);
+select set_config('control.scoped_reaper_at', now()::text, true);
+select extensions.is(
+  (select array_agg(id order by id) from control.managed_sessions where id in ('ses_healthy', 'ses_future')),
+  array['ses_healthy'], 'scoped reaper sees only due sessions'
+);
+set local control.owner_id = 'own_b';
+select extensions.is(
+  (select array_agg(id order by id) from control.managed_sessions where id in ('ses_healthy', 'ses_future')),
+  array['ses_future'], 'owner scope disables scoped reaper cross-owner reads'
 );
 
 select * from extensions.finish();

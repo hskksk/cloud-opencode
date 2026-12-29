@@ -1,20 +1,11 @@
 import {
   MessageSchema,
-  RuntimeSchema,
-  SessionSchema,
+  ScopedSessionSchema,
   TurnSchema,
   type Message,
-  type Runtime,
-  type Session,
   type Turn,
 } from '@cloud-opencode/contracts';
-import type {
-  ManagedSessionRow,
-  RuntimeRow,
-  TurnRow,
-  VolumeRow,
-  SessionDetail,
-} from '@cloud-opencode/db';
+import type { ManagedSessionRow, TurnRow, VolumeRow, SessionDetail } from '@cloud-opencode/db';
 
 function iso(value: Date | null | undefined): string | null {
   if (!value) return null;
@@ -31,31 +22,8 @@ export function toVolumeDto(volume: VolumeRow) {
   };
 }
 
-export function toRuntimeDto(runtime: RuntimeRow | null): Runtime {
-  if (runtime === null || runtime.state === 'stopped') {
-    return RuntimeSchema.parse({
-      state: 'stopped',
-      generation: null,
-      sandboxSessionId: null,
-      startedAt: null,
-      lastActivityAt: null,
-      idleDeadline: null,
-      opencodeVersion: null,
-    });
-  }
-  return RuntimeSchema.parse({
-    state: runtime.state,
-    generation: runtime.generation,
-    sandboxSessionId: runtime.sandboxSessionId,
-    startedAt: iso(runtime.agentStartedAt),
-    lastActivityAt: iso(runtime.heartbeatAt),
-    idleDeadline: iso(runtime.idleDeadline),
-    opencodeVersion: runtime.opencodeVersion,
-  });
-}
-
-export function toSessionDto(detail: SessionDetail): Session {
-  const { session, volume, runtime } = detail;
+export function toSessionDto(detail: SessionDetail): ReturnType<typeof ScopedSessionSchema.parse> {
+  const { session, volume } = detail;
   if (!volume) {
     throw new Error(`Session ${session.id} has no volume row`);
   }
@@ -71,7 +39,7 @@ export function toSessionDto(detail: SessionDetail): Session {
           ...(session.repositoryRef !== null ? { ref: session.repositoryRef } : {}),
         }
       : null;
-  return SessionSchema.parse({
+  const common = {
     id: session.id,
     ownerId: session.ownerId,
     title: session.title,
@@ -83,12 +51,12 @@ export function toSessionDto(detail: SessionDetail): Session {
     source,
     network: { domains: session.networkAllowedDomains },
     volume: toVolumeDto(volume),
-    runtime: toRuntimeDto(runtime),
     metadata: session.metadata,
     createdAt: session.createdAt.toISOString(),
     updatedAt: session.updatedAt.toISOString(),
     lastActivityAt: iso(session.lastActivityAt),
-  });
+  };
+  return ScopedSessionSchema.parse(common);
 }
 
 export function toTurnDto(turn: TurnRow): Turn {

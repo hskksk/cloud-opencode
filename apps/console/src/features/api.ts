@@ -107,6 +107,7 @@ const errors: Record<string, string> = {
   NO_ACTIVE_TURN: '対象の Turn はすでに終了しています。',
   SESSION_DELETING: 'このセッションは削除中です。',
   RUNTIME_STOPPING: 'Runtime の停止が完了するまでお待ちください。',
+  HISTORY_UNAVAILABLE: '会話履歴を取得できません。後で再試行してください。',
   RUNTIME_START_FAILED: 'Runtime を起動できませんでした。実行環境を確認してください。',
   SESSION_RECOVERY_REQUIRED:
     'セッションの復旧が必要です。リクエスト ID を運用者に共有してください。',

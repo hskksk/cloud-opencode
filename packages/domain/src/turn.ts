@@ -271,3 +271,61 @@ export function terminalEventName(
 ): TurnTerminalEventName {
   return `turn.${status}`;
 }
+
+export type ScopedAbortAction = 'ignore' | 'abort_queued' | 'finish' | 'interrupt';
+
+export function evaluateScopedAbort(input: {
+  state: TurnMachineState;
+  hasRuntimeReservation: boolean;
+  resultRecorded: boolean;
+}): ScopedAbortAction {
+  const { state } = input;
+  if (isTurnTerminal(state.status) || input.resultRecorded) return 'ignore';
+  if (state.dispatchState !== 'queued') return 'interrupt';
+  if (!input.hasRuntimeReservation && state.status === 'pending') return 'abort_queued';
+  return 'finish';
+}
+
+export type ScopedTerminal =
+  | { status: 'completed' | 'aborted'; failureReason: null }
+  | { status: 'failed'; failureReason: FailureReason };
+
+export interface ScopedTerminalInput {
+  runtimeLifetimeExceeded?: boolean;
+  runtimeCrashed?: boolean;
+  deadlineReached?: boolean;
+  deadlineInterrupted?: boolean;
+  journalSyncFailed?: boolean;
+  startFailure?: 'runtime_start_failed' | 'repository_clone_failed';
+  abortRequested?: boolean;
+  execution?: 'completed' | 'failed' | 'interrupted' | 'not_sent';
+  flushConfirmed?: boolean;
+}
+
+/** Select the result after stop and Drive release have been confirmed. */
+export function chooseTerminal(input: ScopedTerminalInput): ScopedTerminal {
+  if (input.runtimeLifetimeExceeded) {
+    return { status: 'failed', failureReason: 'runtime_lifetime_exceeded' };
+  }
+  if (input.runtimeCrashed) return { status: 'failed', failureReason: 'runtime_crashed' };
+  const executionRecorded = input.execution === 'completed' || input.execution === 'failed';
+  if (input.deadlineInterrupted || (input.deadlineReached && !executionRecorded)) {
+    return { status: 'failed', failureReason: 'turn_timeout' };
+  }
+  if (
+    input.execution !== 'not_sent' &&
+    (input.journalSyncFailed || (input.execution === 'completed' && !input.flushConfirmed))
+  ) {
+    return { status: 'failed', failureReason: 'journal_sync_failed' };
+  }
+  if (input.startFailure) return { status: 'failed', failureReason: input.startFailure };
+  if (
+    input.abortRequested &&
+    (input.execution === 'interrupted' || input.execution === 'not_sent')
+  ) {
+    return { status: 'aborted', failureReason: null };
+  }
+  if (input.execution === 'completed') return { status: 'completed', failureReason: null };
+  if (input.execution === 'failed') return { status: 'failed', failureReason: 'llm_error' };
+  return { status: 'failed', failureReason: 'internal_error' };
+}

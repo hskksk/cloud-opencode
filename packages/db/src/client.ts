@@ -12,12 +12,13 @@ export type DbTransaction = Parameters<Parameters<Db['transaction']>[0]>[0];
 
 export type DbExecutor = Db | DbTransaction;
 
-export type ControlRole = 'app' | 'worker' | 'dispatcher';
+export type ControlRole = 'app' | 'worker' | 'dispatcher' | 'cache_gc';
 
 export const CONTROL_ROLE_NAMES: Readonly<Record<ControlRole, string>> = {
   app: 'control_plane_app',
   worker: 'control_plane_worker',
   dispatcher: 'control_plane_dispatcher',
+  cache_gc: 'control_plane_cache_gc',
 };
 
 export interface CreateDbOptions {

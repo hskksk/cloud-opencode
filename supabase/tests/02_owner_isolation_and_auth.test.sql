@@ -29,11 +29,12 @@ insert into control.runtimes (id, session_id, owner_id, generation, provider, st
   ('rtm_b', 'ses_b', 'own_b', 1, 'vercel_sandbox', 'ready');
 
 insert into control.turns (
+  deadline_at,
   id, session_id, owner_id, runtime_id, runtime_generation,
   status, dispatch_state, input_text, opencode_user_message_id, ended_at, last_seq
 ) values
-  ('trn_a', 'ses_a', 'own_a', 'rtm_a', 1, 'completed', 'accepted', 'hello', 'msg_a', now(), 0),
-  ('trn_b', 'ses_b', 'own_b', 'rtm_b', 1, 'completed', 'accepted', 'hello', 'msg_b', now(), 0);
+  (now(), 'trn_a', 'ses_a', 'own_a', 'rtm_a', 1, 'completed', 'accepted', 'hello', 'msg_a', now(), 0),
+  (now(), 'trn_b', 'ses_b', 'own_b', 'rtm_b', 1, 'completed', 'accepted', 'hello', 'msg_b', now(), 0);
 
 insert into control.turn_events (
   turn_id, session_id, owner_id, seq, event_id, agent_seq, type, payload, expires_at
@@ -272,7 +273,7 @@ select extensions.results_eq(
   $$
     with updated as (
       update control.runtimes
-      set heartbeat_at = now()
+      set updated_at = now()
       where id = 'rtm_a'
       returning 1
     )
@@ -304,7 +305,7 @@ select extensions.results_eq(
   $$
     with updated as (
       update control.runtimes
-      set heartbeat_at = now()
+      set updated_at = now()
       where id = 'rtm_a'
       returning 1
     )
