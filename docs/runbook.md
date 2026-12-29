@@ -12,7 +12,7 @@
 
 - **Vercel Functions（Control Plane）**: Hono API。`api/handler.ts` が公開 API、
   `api/queues/operations.ts` が operation consumer、`api/outbox/dispatch.ts` が outbox
-  dispatcher、cron `/api/cron/reaper` が Reaper を起動します。
+  dispatcher です。Supabase は毎分 `/api/cron/reaper` に POST し、Reaper を Queue に登録します。
 - **Supabase Postgres**: private `control` schema（Data API 非公開、RLS 有効）。
   `control_plane_app` / `control_plane_worker` / `control_plane_dispatcher` の
   3 group role はすべて `NOLOGIN NOINHERIT NOBYPASSRLS` です（詳細は
@@ -40,6 +40,7 @@
 | `SUPABASE_URL` / `SUPABASE_SECRET_KEY` | Vercel 設定 / secret | Realtime Broadcast（任意） |
 | `OPENCODE_GO_API_KEY` / `GITHUB_TOKEN` | Vercel secret | egress brokering 元（Sandbox へ渡さない） |
 | `SANDBOX_IMAGE` | Vercel | 本番では GitHub Actions が公開した VCR イメージの `:latest` 参照 |
+| `REAPER_CRON_SECRET` | Vercel secret / Supabase Vault | scoped Reaper の毎分 POST を認証 |
 | `RATE_LIMIT_PER_MINUTE` / `RATE_LIMIT_WRITE_PER_MINUTE` | Vercel | owner 単位 rate limit（既定 600 / 120、0 で無効） |
 | `LOG_LEVEL` | Vercel | JSON logger の出力下限（既定 `info`） |
 | `MAX_CONCURRENT_RUNTIMES_PER_OWNER` | Vercel / DB | owner quota（既定 1） |
@@ -291,7 +292,7 @@ DIRECT_DATABASE_URL='postgresql://...' \
   quota エラーとして扱われます。
 - コスト上限の目安:
   - **Vercel**: Turn 実行中の Sandbox は memory 課金対象。
-    `TURN_TIMEOUT_MS`（既定 60 分、24h 未満）を長く放置しない。Drive / Snapshot は Sandbox
+    `TURN_TIMEOUT_MS`（既定 25 分）は `SANDBOX_TIMEOUT_MS`（既定 30 分）より短く設定する。Drive / Snapshot は Sandbox
     削除だけでは止まらないため削除確認（`confirmDeleted`）を維持する。Functions duration /
     Queue / Log Drain の使用量をダッシュボードで確認する。
   - **Supabase**: DB サイズ、Realtime メッセージ数、backup / PITR の保持を管理する。
@@ -501,13 +502,10 @@ transaction でのみ解除します。旧実装の生成物や対象外 Runtime
 
 ### 5.10 Reaper 停止
 
-検出: Queue / Schedule の未実行、`REAPER_*` alert の増加、cron ログ欠落。
-
-確認: `/api/cron/reaper` の実行履歴、Queue `control-operations` の配送、cron 設定
-（`vercel.json`）、Vercel の deployment / region 状態を確認します。Reaper は Vercel Schedule → Queue → operation worker の `reaperRunner` 経由で起動します。Reaper が止まっても
-Queue からの通常 operation 配送は継続しますが、lease recovery / TTL GC / stale outbox /
-stalled delete の回復が止まるため、原因（deploy 失敗、環境変数不備、DB 接続 / RLS 設定）
-を解消して再デプロイします。復旧後は `ops-alerts.ts` で解消を確認します。
+`control.reaper_scan.last_success_at` の更新が止まったら、Supabase の
+[毎分スケジュール](#scoped-reaper-の毎分実行)、`/api/cron/reaper` の応答、
+Queue `control-operations` の配送と worker の実行を順に確認します。POST が 202 を返した時点では Queue 登録まで完了しています。
+Vercel の `REAPER_CRON_SECRET` と Vault の対応、DB 接続、RLS 設定を照合し、復旧後に `last_success_at` の更新と `ops-alerts.ts` を確認します。
 
 ### 5.11 Reaper の RLS と worker role
 
@@ -666,6 +664,7 @@ Terraform 管理下の Production では、以下の発行・切り替え・失�
 | `SUPABASE_SECRET_KEY` | Realtime Broadcast / server-side subscription の認証 | Supabase で新 key を発行し Vercel secret を更新・再デプロイ。旧 key を失効。Realtime が失敗しても DB poll fallback（2 秒）で継続する。`SUPABASE_URL` 未設定時は Noop |
 | `OPENCODE_GO_API_KEY` | egress brokering 経由の LLM 呼び出し | OpenCode Go で新 key を発行し Vercel secret 更新・再デプロイ。移行確認後に旧 key を失効。provider error / 利用上限を監視 |
 | `GITHUB_TOKEN` | private repository の Git / GitHub API | GitHub で新 token を発行し Vercel secret 更新・再デプロイ。旧 token を失効。`repository_clone_failed` と `GITHUB_ALLOWED_REPOSITORIES` を確認 |
+| `REAPER_CRON_SECRET` | scoped Reaper のスケジュール認証 | [毎分スケジュール](#scoped-reaper-の毎分実行) を停止し、Vault と Vercel の値を更新する。再デプロイ後に POST の 202 を確認してから再開する |
 
 共通: 変更は Vercel の environment（production / preview / development）ごとに行い、
 変更後にヘルスチェック・認証スモーク・`ops-alerts.ts` を確認します。secret の値を

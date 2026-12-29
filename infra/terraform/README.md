@@ -139,7 +139,7 @@ API が返し得る設定に秘密値がないことを作業前に確認しま�
    検査は保存 plan と JSON に既知の秘密値がないこと、および Production 専用の Vercel 対象と操作を確認します。
    旧値なども検査する場合は運用者の secret manager から `TF_AUDIT_EXTRA_SECRETS` を JSON 文字列配列で注入します。
    検査の対象は注入した既知値です。初回は provider が読み込む設定の棚卸しも行います。
-   新規 Vercel 変数の作成を承認済みなら `--allow-create 'vercel_project_environment_variable.control_plane_secret["API_KEY_PEPPER_PREVIOUS"]'`
+   新規 Vercel 変数の作成を承認済みなら `--allow-create 'vercel_project_environment_variable.control_plane_secret["REAPER_CRON_SECRET"]'`
    のように該当アドレスを許可します。置換は適用しません。
 
 4. 検査後に手元で `terraform -chdir=infra/terraform/prod show "$plan"` を確認します。
@@ -171,6 +171,9 @@ write-only 値の drift は取得できないため、Vercel / Supabase の監�
 - `API_KEY_PEPPER` と `API_KEY_PEPPER_PREVIOUS` は [runbook §2.2](../../docs/runbook.md#22-ローテーション) に沿って
   同時に切り替えます。rehash が完了したら previous の定義と ephemeral 値を外し、検査時に
   `--allow-pepper-removal` を指定して単独の削除を確認してから適用・再デプロイします。
+- `REAPER_CRON_SECRET` の変更前に Supabase のスケジュールを停止します。Vercel の `version` を増やし、
+  ephemeral map と Vault を同じ新しい値で更新します。Control Plane の再デプロイ後、認証済み POST の 202 を
+  確認してスケジュールを再開し、`control.reaper_scan.last_success_at` が進むことを確認します。
 - Supabase は `supabase_database_password_version` を増やして `TF_VAR_supabase_database_password` に新しい値を渡します。
   パスワードを使用するすべての接続を棚卸しし、メンテナンス時間を確保します。Supabase の変更、該当する Vercel の
   接続文字列と運用端末・CI の接続更新、再デプロイ、TLS での疎通を順に確認します。`DATABASE_URL` が別の LOGIN role を

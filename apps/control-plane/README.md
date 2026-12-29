@@ -133,7 +133,9 @@ Drive を削除し、削除済みの Session を tombstone として保持しま
 - `GITHUB_ALLOWED_REPOSITORIES`（`ownerId:owner/repo` をカンマ区切り。`*:owner/repo` 可）
 - `WORKER_LEASE_SECONDS` / `WORKER_RETRY_DELAY_MS` / `WORKER_MAX_ATTEMPTS` / `WORKER_ID`
 - `SUPABASE_URL` / `SUPABASE_SECRET_KEY`（任意。Realtime wake-up）
-- `TURN_TIMEOUT_MS`（既定 3,600,000）
+- `TURN_TIMEOUT_MS`（既定 1,500,000）/ `SANDBOX_TIMEOUT_MS`（既定 1,800,000）。Turn の期限を Sandbox の期限より短くする
+- `SCOPED_SANDBOX_IDLE_DELETE_MS`（既定 8 日）
+- `REAPER_CRON_SECRET`（Supabase の毎分 POST で使用。Vault の `reaper_cron_secret` と同じ値）
 - `PROMPT_RECONCILE_TIMEOUT_MS`（既定 300,000）
 - `RELAY_CLOSE_MARGIN_MS`（既定 30,000）
 - `RELAY_MAX_DURATION_MS`（既定 300,000）/ `RELAY_KEEP_ALIVE_MS`（既定 15,000）/

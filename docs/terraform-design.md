@@ -21,10 +21,11 @@ Preview 環境の環境変数は、安定した Preview URL と OAuth callback �
 
 | 対象 | 管理方法 | 理由 |
 | --- | --- | --- |
-| アプリケーションコードとビルド設定 | リポジトリのコード、`package.json`、`vercel.json` | Terraform はデプロイ設定の一部だけを管理し、ルーティング（rewrites）、cron、Queue trigger は `apps/control-plane/vercel.json` を正とする |
+| アプリケーションコードとビルド設定 | リポジトリのコード、`package.json`、`vercel.json` | ルーティング、Queue trigger、outbox の Vercel cron は `apps/control-plane/vercel.json` を正とする |
 | Supabase の schema、role、RLS、policy、index、制約 | `supabase/migrations/*.sql` と Supabase CLI | アプリのリリースと migration 履歴で管理する。Terraform から DDL を実行しない |
 | ローカル Supabase 設定とテスト | `supabase/config.toml`、`supabase/tests/` | 開発環境の設定であり、本番 API とは独立している |
 | Supabase API key の作成・失効 | Supabase Dashboard / CLI（初回導入では手動） | secret の state 混入とローテーション手順を避ける。必要になれば write-only 対応後に追加する |
+| scoped Reaper のスケジュールと Vault | Supabase `pg_cron` / `pg_net` / Vault | 毎分 POST と Vault の値は [runbook](runbook.md#scoped-reaper-の毎分実行) に従う。Vercel の `REAPER_CRON_SECRET` は write-only で管理する |
 | セッションごとの Sandbox / Drive / Queue | アプリが実行時に作成 | 実行時に増減するデータプレーンであり、永続化された `control` schema の状態が正である |
 | GitHub Actions の secret / 変数 | GitHub リポジトリ設定 | 認証情報を Terraform state へ持ち込まない |
 
@@ -106,7 +107,7 @@ infra/terraform/
 
 プロジェクトは既存のものを import し、実際の設定と一致させてから管理する。`git_repository` を Terraform に書くと既存の Git 連携を再設定する可能性があるため、import 直後に plan で差分を確認する。provider が対応していない設定（Node.js バージョンなど、provider schema にない項目）は Terraform で無理に扱わず、ダッシュボード側の設定として残す。
 
-`apps/control-plane/vercel.json` の rewrite、`experimentalTriggers`、cron はリポジトリを正とし、Terraform では管理しない。Vercel のプロジェクト設定を Terraform から変更すると再デプロイや再リンクが起こり得るため、適用は低トラフィックの時間帯に行い、適用後に health、Queue、cron を確認する。
+`apps/control-plane/vercel.json` の rewrite、`experimentalTriggers`、outbox cron はリポジトリを正とする。Reaper は Supabase の毎分 POST から Queue に登録される。Vercel のプロジェクト設定を Terraform から変更すると再デプロイや再リンクが起こり得るため、適用は低トラフィックの時間帯に行い、適用後に health、Queue、outbox cron と Reaper の完了を確認する。
 
 ### 4.2 環境変数の管理
 
@@ -120,9 +121,11 @@ infra/terraform/
 
 `docs/runbook.md` §1.1 と `.env.example` を正とする。Terraform 管理対象は次のとおり。
 
-- **秘密値**: `DATABASE_URL`、`SUPABASE_SECRET_KEY`、`API_KEY_PEPPER`、`API_KEY_PEPPER_PREVIOUS`（ローテーション期間のみ）、`CURSOR_SIGNING_SECRET`、`RUNTIME_TOKEN_SECRET`、`OPENCODE_GO_API_KEY`、`GITHUB_TOKEN`
-- **非秘密の設定値**: `SUPABASE_URL`、`SANDBOX_IMAGE`、`SANDBOX_REGION`、`SANDBOX_TIMEOUT_MS`、`OPENCODE_VERSION`、`OPENCODE_DEFAULT_MODEL`、`OPENCODE_ALLOWED_MODELS`、`GITHUB_ALLOWED_REPOSITORIES`、`RATE_LIMIT_PER_MINUTE`、`RATE_LIMIT_WRITE_PER_MINUTE`、`LOG_LEVEL`、`JOURNAL_TTL_HOURS`、`IDEMPOTENCY_TTL_HOURS`、`IDLE_TIMEOUT_MS`、`TURN_TIMEOUT_MS`、`PROMPT_RECONCILE_TIMEOUT_MS`、`RELAY_CLOSE_MARGIN_MS`、`MAX_CONCURRENT_RUNTIMES_PER_OWNER`
+- **秘密値**: `DATABASE_URL`、`SUPABASE_SECRET_KEY`、`API_KEY_PEPPER`、`API_KEY_PEPPER_PREVIOUS`（ローテーション期間のみ）、`CURSOR_SIGNING_SECRET`、`RUNTIME_TOKEN_SECRET`、`OPENCODE_GO_API_KEY`、`GITHUB_TOKEN`、`REAPER_CRON_SECRET`
+- **非秘密の設定値**: `SUPABASE_URL`、`SANDBOX_IMAGE`、`SANDBOX_REGION`、`SANDBOX_TIMEOUT_MS`、`OPENCODE_VERSION`、`OPENCODE_DEFAULT_MODEL`、`OPENCODE_ALLOWED_MODELS`、`GITHUB_ALLOWED_REPOSITORIES`、`RATE_LIMIT_PER_MINUTE`、`RATE_LIMIT_WRITE_PER_MINUTE`、`LOG_LEVEL`、`JOURNAL_TTL_HOURS`、`IDEMPOTENCY_TTL_HOURS`、`SCOPED_SANDBOX_IDLE_DELETE_MS`、`TURN_TIMEOUT_MS`、`PROMPT_RECONCILE_TIMEOUT_MS`、`RELAY_CLOSE_MARGIN_MS`、`MAX_CONCURRENT_RUNTIMES_PER_OWNER`
 - **管理しない値**: `CONTROL_PLANE_URL`（Vercel の system environment variable から自動導出する）、Vercel が自動設定する変数
+
+既定は `TURN_TIMEOUT_MS` が 25 分、`SANDBOX_TIMEOUT_MS` が 30 分、`SCOPED_SANDBOX_IDLE_DELETE_MS` が 8 日。Terraform は Turn と Sandbox の期限の大小関係を plan 時に検証する。取り込み前に旧 scoped 切り替えフラグと廃止済み設定を [デプロイ手順](runbook.md#scoped-専用版のデプロイ) に沿って確認する。
 
 #### Console の環境変数
 

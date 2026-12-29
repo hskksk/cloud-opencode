@@ -6,9 +6,12 @@ console_project_id       = "prj_console"
 
 control_plane_config = {
   LOG_LEVEL = { value = "info", import_id = "controlPlaneLogLevelId" }
+  # Include retention or timeout overrides only if they are configured in Production.
+  # SCOPED_SANDBOX_IDLE_DELETE_MS = { value = "691200000", import_id = "sandboxRetentionId" }
 }
 control_plane_secrets = {
-  DATABASE_URL = { import_id = "controlPlaneDatabaseUrlId", version = 1 }
+  DATABASE_URL       = { import_id = "controlPlaneDatabaseUrlId", version = 1 }
+  REAPER_CRON_SECRET = { import_id = "controlPlaneReaperCronSecretId", version = 1 }
 }
 console_config = {
   AUTH_URL                  = { value = "https://console.example.com", import_id = "consoleAuthUrlId" }

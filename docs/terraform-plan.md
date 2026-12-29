@@ -49,7 +49,7 @@
 
 - **内容**: `vercel_project.control_plane` と Production の環境変数リソースを定義し、既存プロジェクトを import する。プロジェクト名、`root_directory = "apps/control-plane"`、Git 接続、framework などの現状値を一致させる。環境変数は秘密値を `value_wo` + `value_wo_version`、非秘密値を `value` に分け、`CONTROL_PLANE_URL` など管理しない値は触らない。`prevent_destroy = true` を付ける。
 - **成果物**: `vercel_control_plane.tf`、`variables.tf` の追加、import 記録
-- **完了条件**: import 後の plan が「変更なし」または事前に合意した差分だけになり、destroy / replace がない。適用後にデプロイ、`/v1/health`、Queue consumer、cron、Realtime 用の環境変数が従来どおり動く。
+- **完了条件**: import 後の plan が「変更なし」または事前に合意した差分だけになり、destroy / replace がない。適用後にデプロイ、`/v1/health`、Queue consumer、outbox cron、Realtime と、Supabase の毎分 POST で起動する scoped Reaper の完了を確認する。
 - **依存**: TF-01
 - **主なコマンド例**:
   ```bash
@@ -122,7 +122,7 @@ TF-02 と TF-04 は独立して進められるが、Vercel の環境変数が Su
 - [ ] `terraform state list` が想定したリソースだけを含み、既存リソースが重複していない。
 - [ ] `terraform plan` に destroy / replace がなく、差分がレビュー済みの内容だけである。
 - [ ] state と plan ファイルに既知の秘密値が含まれない（値を画面やログへ出さない検査で確認する）。
-- [ ] Vercel のデプロイ、`/v1/health`、Console のログイン、Queue / cron が動作する。
+- [ ] Vercel のデプロイ、`/v1/health`、Console のログイン、Queue / outbox cron が動作し、scoped Reaper の `last_success_at` が進む。
 - [ ] Supabase の `control` schema が Data API の公開スキーマに含まれておらず、security advisors が 0 件である。
 - [ ] `supabase/migrations/` の適用履歴と `supabase test db` の結果に変化がない。
 - [ ] 問題発生時に戻す手順（設定の revert、Terraform Cloud の state 履歴、Supabase のバックアップ）を確認している。
