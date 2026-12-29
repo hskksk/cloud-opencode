@@ -673,9 +673,11 @@ docker rm -f cloud-opencode-restore-pg
   Node `24`（pnpm cache）。`pnpm install --frozen-lockfile` の後、DB 環境変数なしで
   `pnpm check`（typecheck / lint / format / unit・contract test。DB integration test は
   skip される）。
-- **db job**: service container `public.ecr.aws/supabase/postgres:17.11.0.011`
-  （`POSTGRES_PASSWORD=postgres`、healthcheck
-  `pg_isready -U postgres -h 127.0.0.1`、port 5432）。`postgresql-client` を入れ、
+- **db job**: PostgreSQL と Supabase CLI の `pg_prove` の Docker イメージを、タグ・OS・アーキテクチャごとに
+  GitHub Actions キャッシュへ保存します。ヒット時は `docker load` で復元し、ミス時は ECR から取得して
+  `docker save` で保存します。PostgreSQL は復元後に `docker run --pull=never` で起動し、
+  `pg_isready` で確認します（`POSTGRES_PASSWORD=postgres`、`127.0.0.1:5432`）。
+  Supabase CLI のバージョンを更新するときは `PG_PROVE_IMAGE` も確認します。`postgresql-client` を入れ、
   `supabase/migrations/*.sql` を名前順に `psql -v ON_ERROR_STOP=1` で適用。
   `supabase/setup-cli@v1`（version `2.122.0`）で
   `supabase test db --db-url "postgresql://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable"`。
