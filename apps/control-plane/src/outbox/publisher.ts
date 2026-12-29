@@ -13,6 +13,7 @@ export interface OutboxPublishable {
   readonly topic: string;
   readonly payload: Record<string, unknown>;
   readonly publishedAt?: Date | null;
+  readonly deliveryGeneration?: number;
 }
 
 export interface PublishOutboxResult {
@@ -57,7 +58,9 @@ export class OutboxPublisher {
         ...outbox.payload,
         operationId: outbox.operationId,
       },
-      idempotencyKey: outbox.operationId,
+      idempotencyKey: outbox.deliveryGeneration
+        ? `${outbox.operationId}_${outbox.deliveryGeneration}`
+        : outbox.operationId,
     };
     try {
       await this.queue.send(message);
@@ -134,6 +137,7 @@ export async function dispatchDueOutbox(
       topic: item.topic,
       payload: item.payload,
       publishedAt: null,
+      deliveryGeneration: item.deliveryGeneration,
     });
     results.push(result);
   }

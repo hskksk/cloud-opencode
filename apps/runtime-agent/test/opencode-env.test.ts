@@ -1,3 +1,4 @@
+import { GH_TOKEN_PLACEHOLDER } from '@cloud-opencode/contracts';
 import { describe, expect, it } from 'vitest';
 import { loadRuntimeAgentConfigFromEnv } from '../src/config.js';
 import { buildOpencodeServeEnv } from '../src/main.js';
@@ -16,6 +17,23 @@ function makeConfig() {
 }
 
 describe('buildOpencodeServeEnv', () => {
+  it('passes only the non-secret GitHub placeholder to OpenCode', () => {
+    const paths = createDrivePaths('/vol');
+    expect(
+      buildOpencodeServeEnv(makeConfig(), paths, { GH_TOKEN: GH_TOKEN_PLACEHOLDER }).GH_TOKEN,
+    ).toBe(GH_TOKEN_PLACEHOLDER);
+    expect(
+      buildOpencodeServeEnv(makeConfig(), paths, { GH_TOKEN: 'real-secret' }).GH_TOKEN,
+    ).toBeUndefined();
+  });
+  it('uses persistent mise shims for non-interactive agent commands', () => {
+    const env = buildOpencodeServeEnv(makeConfig(), createDrivePaths('/vol'), {
+      PATH: '/usr/bin:/bin',
+    });
+    expect(env.MISE_DATA_DIR).toBe('/vol/home/.local/share/mise');
+    expect(env.PATH).toBe('/vol/home/.local/share/mise/shims:/usr/bin:/bin');
+  });
+
   it('passes the non-secret OPENCODE_API_KEY placeholder to opencode serve', () => {
     const env = buildOpencodeServeEnv(makeConfig(), createDrivePaths('/vol'), {
       PATH: '/usr/bin',

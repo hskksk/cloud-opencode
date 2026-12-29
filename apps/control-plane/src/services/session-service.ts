@@ -3,12 +3,12 @@ import {
   decodeListCursor,
   encodeListCursor,
   SESSION_ID_PATTERN,
-  SessionListSchema,
-  SessionPhaseSchema,
+  SessionListResponseSchema,
+  ScopedSessionPhaseSchema,
   UpdateSessionRequestSchema,
   type CreateSessionRequest,
-  type Session,
-  type SessionList,
+  type SessionResponse as Session,
+  type SessionListResponse as SessionList,
   type SessionPhase,
   type UpdateSessionRequest,
 } from '@cloud-opencode/contracts';
@@ -144,7 +144,10 @@ export class SessionService {
         const detail = await this.repository.detail(input.ownerId, row.id);
         if (!detail) continue;
         if (phase !== null && detail.phase !== phase) continue;
-        collected.push({ session: toSessionDto(detail), createdAt: detail.session.createdAt });
+        collected.push({
+          session: toSessionDto(detail),
+          createdAt: detail.session.createdAt,
+        });
         if (collected.length > limit) {
           hasMore = true;
           break;
@@ -177,7 +180,7 @@ export class SessionService {
         );
       }
     }
-    return SessionListSchema.parse({ items, nextCursor });
+    return SessionListResponseSchema.parse({ items, nextCursor });
   }
 
   async get(ownerId: string, sessionId: string): Promise<Session> {
@@ -215,7 +218,7 @@ export class SessionService {
 
 export function parseSessionPhaseFilter(raw: string | undefined): SessionPhase | undefined {
   if (raw === undefined) return undefined;
-  const parsed = SessionPhaseSchema.safeParse(raw);
+  const parsed = ScopedSessionPhaseSchema.safeParse(raw);
   if (!parsed.success) {
     throw new ApiProblemError('INVALID_REQUEST', {
       detail: 'phase must be a valid SessionPhase',

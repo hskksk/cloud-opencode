@@ -44,7 +44,7 @@ variable "control_plane_config" {
       "LOG_LEVEL",
       "JOURNAL_TTL_HOURS",
       "IDEMPOTENCY_TTL_HOURS",
-      "IDLE_TIMEOUT_MS",
+      "SCOPED_SANDBOX_IDLE_DELETE_MS",
       "TURN_TIMEOUT_MS",
       "PROMPT_RECONCILE_TIMEOUT_MS",
       "RELAY_CLOSE_MARGIN_MS",
@@ -82,6 +82,7 @@ variable "control_plane_secrets" {
       "RUNTIME_TOKEN_SECRET",
       "OPENCODE_GO_API_KEY",
       "GITHUB_TOKEN",
+      "REAPER_CRON_SECRET",
     ])) == 0
     error_message = "Only the documented control-plane secret environment variables are allowed."
   }

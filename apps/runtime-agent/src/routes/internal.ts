@@ -186,8 +186,7 @@ export function createInternalApp(service: RuntimeAgentService, runtimeToken: st
   app.post('/internal/shutdown/finalize', async (c) => {
     const claims = parseOptionalClaims(await readOptionalJson(c));
     service.assertRuntimeClaims(claims);
-    await service.finalizeShutdown();
-    return c.json({ ok: true });
+    return c.json(await service.finalizeShutdown());
   });
 
   app.notFound((c) =>

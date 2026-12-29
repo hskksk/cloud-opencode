@@ -3,8 +3,8 @@
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import type {
-  Session,
-  SessionList as Page,
+  SessionResponse as Session,
+  SessionListResponse as Page,
   SessionPhase,
 } from '@cloud-opencode/contracts/public-api';
 import { apiQuery, errorText } from '../api';

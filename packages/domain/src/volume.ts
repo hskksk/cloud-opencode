@@ -15,6 +15,7 @@ export type VolumeTransitionResult =
 export function transitionVolume(state: VolumeState, event: VolumeEvent): VolumeTransitionResult {
   switch (state) {
     case 'provisioning':
+      if (event.type === 'start_delete') return { ok: true, state: 'deleting' };
       if (event.type === 'provisioned') return { ok: true, state: 'ready' };
       if (event.type === 'provision_failed') return { ok: true, state: 'error' };
       break;

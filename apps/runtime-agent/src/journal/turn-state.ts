@@ -71,6 +71,8 @@ export const TurnStateSchema = z.strictObject({
   startCursor: AgentCursorSchema.nullable(),
   status: TurnStateStatusSchema,
   inboxResponded: z.boolean(),
+  sendStarted: z.boolean().optional(),
+  cancelRequested: z.boolean().optional(),
   promptAccepted: z.boolean(),
   promptAcceptedAction: PromptAcceptedActionSchema.nullable(),
   terminal: TurnTerminalStateSchema.nullable(),

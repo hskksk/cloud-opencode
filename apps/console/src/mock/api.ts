@@ -6,15 +6,7 @@ import {
   UpdateSessionRequestSchema,
 } from '@cloud-opencode/contracts/public-api';
 import type { Message, Session, SseEvent } from '@cloud-opencode/contracts/public-api';
-import {
-  completeTurn,
-  initialDemoData,
-  mockRuntime,
-  mockSession,
-  mockTurn,
-  stoppedRuntime,
-  storageKey,
-} from './data';
+import { completeTurn, initialDemoData, mockSession, mockTurn, storageKey } from './data';
 import type { DemoData, DemoTurn } from './data';
 
 let current: DemoData | undefined;
@@ -48,8 +40,7 @@ function settleTurns() {
     const session = sessions.find((item) => item.activeTurnId === entry.turn.id);
     if (session) {
       session.activeTurnId = null;
-      session.phase = 'idle';
-      session.runtime = mockRuntime(session, 'ready');
+      session.phase = 'stopped';
       session.updatedAt = finished.endedAt;
       session.lastActivityAt = finished.endedAt;
     }
@@ -270,11 +261,6 @@ export function requestMock(path: string, init: RequestInit = {}) {
   }
   if (operation === 'messages') {
     if (method === 'GET') {
-      if (session.opencodeSessionId && session.runtime.state === 'stopped') {
-        session.runtime = mockRuntime(session, 'ready');
-        session.phase = 'idle';
-        save();
-      }
       const messages = history(turns);
       return page(query.get('order') === 'desc' ? messages.reverse() : messages, query);
     }
@@ -294,7 +280,6 @@ export function requestMock(path: string, init: RequestInit = {}) {
       session.opencodeSessionId = session.id;
       session.activeTurnId = turn.id;
       session.phase = 'busy';
-      session.runtime = mockRuntime(session, 'busy');
       session.updatedAt = turn.createdAt;
       save();
       return Response.json(turn, { status: 202 });
@@ -309,16 +294,6 @@ export function requestMock(path: string, init: RequestInit = {}) {
     active.turn = { ...active.turn, status: 'aborting' };
     save();
     return Response.json(active.turn, { status: 202 });
-  }
-  if (operation === 'runtime') {
-    if (method === 'GET' && !subId) return Response.json(session.runtime);
-    if (method === 'POST' && (subId === 'start' || subId === 'stop')) {
-      if (session.activeTurnId) return problem(409, 'SESSION_BUSY');
-      session.runtime = subId === 'start' ? mockRuntime(session, 'ready') : stoppedRuntime;
-      session.phase = subId === 'start' ? 'idle' : 'stopped';
-      save();
-      return Response.json(session.runtime, { status: 202 });
-    }
   }
   return problem(404, 'CONSOLE_ROUTE_NOT_FOUND');
 }

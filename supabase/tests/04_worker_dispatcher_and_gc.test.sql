@@ -17,11 +17,12 @@ insert into control.managed_sessions (id, owner_id) values
   ('ses_b', 'own_b');
 
 insert into control.turns (
+  deadline_at,
   id, session_id, owner_id, status, dispatch_state, input_text,
   opencode_user_message_id, ended_at, last_seq
 ) values
-  ('trn_a', 'ses_a', 'own_a', 'completed', 'accepted', 'hello', 'msg_a', now(), 0),
-  ('trn_b', 'ses_b', 'own_b', 'completed', 'accepted', 'hello', 'msg_b', now(), 0);
+  (now(), 'trn_a', 'ses_a', 'own_a', 'completed', 'accepted', 'hello', 'msg_a', now(), 0),
+  (now(), 'trn_b', 'ses_b', 'own_b', 'completed', 'accepted', 'hello', 'msg_b', now(), 0);
 
 insert into control.operations (
   id, type, owner_id, session_id, state, attempts, max_attempts,

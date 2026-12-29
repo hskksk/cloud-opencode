@@ -77,26 +77,6 @@ export function registerT10Routes(
     });
     return jsonResponse(result.turn, { status: 202 });
   });
-
-  app.post('/v1/sessions/:sessionId/runtime/stop', async (c: Context<AppEnv>) => {
-    const auth = c.get('auth');
-    await readJsonObject(c, { required: false });
-    const idempotencyKey = parseIdempotencyKey(c);
-    const result = await service.stopRuntime({
-      ownerId: auth.ownerId,
-      sessionId: c.req.param('sessionId') ?? '',
-      ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
-    });
-    return jsonResponse(result.runtime, { status: 202 });
-  });
-
-  app.post('/v1/sessions/:sessionId/runtime/ensure-state', async (c: Context<AppEnv>) => {
-    const { ownerId } = c.get('auth');
-    const detail = await container.sessions.getDetail(ownerId, c.req.param('sessionId') ?? '');
-    return jsonResponse(await container.runtimeShutdown.ensureState(ownerId, detail), {
-      status: 200,
-    });
-  });
 }
 
 export function createT10RouteExtensions(

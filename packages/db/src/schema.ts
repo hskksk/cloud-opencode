@@ -1,5 +1,7 @@
 import { sql } from 'drizzle-orm';
 import {
+  bigint,
+  boolean,
   index,
   integer,
   jsonb,
@@ -9,7 +11,7 @@ import {
   timestamp,
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
-import type { DurableCursor } from '@cloud-opencode/contracts';
+import type { DurableCursor, Message, ScopedRecoverySuccess } from '@cloud-opencode/contracts';
 
 /**
  * Private Control Plane schema. It is never exposed through the Supabase Data
@@ -79,6 +81,15 @@ export const managedSessions = controlSchema.table(
     opencodeDurableCursor: jsonb('opencode_durable_cursor').$type<DurableCursor>(),
     activeTurnId: text('active_turn_id'),
     currentRuntimeId: text('current_runtime_id'),
+    nextGeneration: integer('next_generation').notNull().default(1),
+    cleanupStep: text('cleanup_step'),
+    cleanupSince: timestamptz('cleanup_since'),
+    cleanupError: text('cleanup_error'),
+    dbDirty: boolean('db_dirty').notNull().default(false),
+    recoverTurnId: text('recover_turn_id'),
+    nextProbeAt: timestamptz('next_probe_at'),
+    historyGeneration: integer('history_generation'),
+    historyExpiresAt: timestamptz('history_expires_at'),
     version: integer('version').notNull().default(0),
     metadata: jsonb('metadata')
       .$type<Record<string, string>>()
@@ -97,6 +108,9 @@ export const managedSessions = controlSchema.table(
     index('managed_sessions_current_runtime_id_idx')
       .on(table.currentRuntimeId)
       .where(sql`current_runtime_id is not null`),
+    index('managed_sessions_next_probe_idx')
+      .on(table.nextProbeAt, table.id)
+      .where(sql`next_probe_at is not null`),
     index('managed_sessions_deleting_at_idx')
       .on(table.deletingAt)
       .where(sql`deleting_at is not null`),
@@ -111,6 +125,9 @@ export const volumes = controlSchema.table(
     ownerId: text('owner_id').notNull(),
     provider: text('provider').notNull(),
     providerRef: text('provider_ref'),
+    provisionOperationId: text('provision_operation_id'),
+    provisionRequestedAt: timestamptz('provision_requested_at'),
+    provisionResult: text('provision_result'),
     region: text('region').notNull().default('hnd1'),
     maxSizeGib: integer('max_size_gib'),
     state: text('state').notNull().default('provisioning'),
@@ -137,29 +154,26 @@ export const runtimes = controlSchema.table(
     provider: text('provider').notNull(),
     sandboxName: text('sandbox_name'),
     sandboxSessionId: text('sandbox_session_id'),
+    sandboxNeedsRecreate: boolean('sandbox_needs_recreate').notNull().default(false),
+    sandboxDeleteRequestedAt: timestamptz('sandbox_delete_requested_at'),
     state: text('state').notNull().default('starting'),
-    agentEndpoint: text('agent_endpoint'),
-    agentStartedAt: timestamptz('agent_started_at'),
-    heartbeatAt: timestamptz('heartbeat_at'),
-    idleDeadline: timestamptz('idle_deadline'),
-    leaseOwner: text('lease_owner'),
-    leaseExpiresAt: timestamptz('lease_expires_at'),
     opencodeVersion: text('opencode_version'),
-    lastError: text('last_error'),
     endedAt: timestamptz('ended_at'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (table) => [
     uniqueIndex('runtimes_id_session_id_key').on(table.id, table.sessionId),
+    uniqueIndex('runtimes_id_session_generation_key').on(
+      table.id,
+      table.sessionId,
+      table.generation,
+    ),
     uniqueIndex('runtimes_session_generation_key').on(table.sessionId, table.generation),
     uniqueIndex('runtimes_one_live_per_session_idx')
       .on(table.sessionId)
       .where(sql`state <> 'stopped'`),
     index('runtimes_provider_sandbox_name_idx').on(table.provider, table.sandboxName),
-    index('runtimes_active_lease_idx')
-      .on(table.leaseExpiresAt)
-      .where(sql`lease_owner is not null`),
   ],
 );
 
@@ -173,6 +187,21 @@ export const turns = controlSchema.table(
     runtimeGeneration: integer('runtime_generation'),
     status: text('status').notNull().default('pending'),
     dispatchState: text('dispatch_state').notNull().default('queued'),
+    executionMode: text('execution_mode').notNull().default('scoped'),
+    deadlineAt: timestamptz('deadline_at'),
+    createRequestedAt: timestamptz('create_requested_at'),
+    resumeFromSandboxSessionId: text('resume_from_sandbox_session_id'),
+    bootstrapRequestedAt: timestamptz('bootstrap_requested_at'),
+    finishCause: text('finish_cause'),
+    resultStatus: text('result_status'),
+    resultReason: text('result_reason'),
+    resultCursor: jsonb('result_cursor').$type<DurableCursor>(),
+    recoveryReceipt: jsonb('recovery_receipt').$type<ScopedRecoverySuccess>(),
+    interruptRequestedAt: timestamptz('interrupt_requested_at'),
+    promptNotSentAt: timestamptz('prompt_not_sent_at'),
+    flushConfirmedAt: timestamptz('flush_confirmed_at'),
+    stopRequestedAt: timestamptz('stop_requested_at'),
+    stopAckAt: timestamptz('stop_ack_at'),
     inputText: text('input_text').notNull(),
     agent: text('agent'),
     modelProvider: text('model_provider'),
@@ -199,6 +228,9 @@ export const turns = controlSchema.table(
   },
   (table) => [
     uniqueIndex('turns_id_session_id_key').on(table.id, table.sessionId),
+    uniqueIndex('turns_scoped_runtime_idx')
+      .on(table.runtimeId)
+      .where(sql`execution_mode = 'scoped' and runtime_id is not null`),
     uniqueIndex('turns_one_active_per_session_idx')
       .on(table.sessionId)
       .where(sql`status in ('pending', 'running', 'aborting')`),
@@ -300,6 +332,8 @@ export const operations = controlSchema.table(
     runtimeGeneration: integer('runtime_generation'),
     state: text('state').notNull().default('queued'),
     attempts: integer('attempts').notNull().default(0),
+    failureCount: integer('failure_count').notNull().default(0),
+    dedupeKey: text('dedupe_key'),
     maxAttempts: integer('max_attempts').notNull().default(5),
     availableAt: timestamptz('available_at').notNull().defaultNow(),
     leaseOwner: text('lease_owner'),
@@ -309,6 +343,9 @@ export const operations = controlSchema.table(
     updatedAt: updatedAt(),
   },
   (table) => [
+    uniqueIndex('operations_active_dedupe_idx')
+      .on(table.ownerId, table.dedupeKey)
+      .where(sql`dedupe_key is not null and state in ('queued', 'running')`),
     index('operations_type_target_idx').on(table.type, table.sessionId, table.turnId),
     index('operations_claimable_idx')
       .on(table.availableAt, table.id)
@@ -333,6 +370,7 @@ export const outboxEvents = controlSchema.table(
       .notNull()
       .default(emptyJsonbObject()),
     publishedAt: timestamptz('published_at'),
+    deliveryGeneration: integer('delivery_generation').notNull().default(0),
     publishAttempts: integer('publish_attempts').notNull().default(0),
     lastError: text('last_error'),
     createdAt: createdAt(),
@@ -345,10 +383,42 @@ export const outboxEvents = controlSchema.table(
   ],
 );
 
+export const messageCache = controlSchema.table(
+  'message_cache',
+  {
+    sessionId: text('session_id').notNull(),
+    ownerId: text('owner_id').notNull(),
+    generation: integer('generation').notNull(),
+    messageId: text('message_id').notNull(),
+    createdMs: bigint('created_ms', { mode: 'number' }).notNull(),
+    body: jsonb('body').$type<Message>().notNull(),
+    expiresAt: timestamptz('expires_at').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.sessionId, table.generation, table.messageId] }),
+    index('message_cache_page_idx').on(
+      table.sessionId,
+      table.generation,
+      table.createdMs,
+      table.messageId,
+    ),
+    index('message_cache_expiry_idx').on(table.expiresAt),
+  ],
+);
+
+export const reaperScan = controlSchema.table('reaper_scan', {
+  id: integer('id').primaryKey(),
+  providerCursor: text('provider_cursor'),
+  updatedAt: updatedAt(),
+  lastSuccessAt: timestamptz('last_success_at'),
+});
+
 export const schema = {
   owners,
   apiKeys,
   managedSessions,
+  messageCache,
+  reaperScan,
   volumes,
   runtimes,
   turns,
@@ -363,6 +433,8 @@ export const schemaTables = [
   owners,
   apiKeys,
   managedSessions,
+  messageCache,
+  reaperScan,
   volumes,
   runtimes,
   turns,

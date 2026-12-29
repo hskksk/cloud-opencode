@@ -6,14 +6,15 @@ import {
   generateTurnId,
   type FailureReason,
   type PromptAcceptedAction,
-  type RuntimeState,
   type TurnStatus,
 } from '@cloud-opencode/contracts';
 import {
+  evaluateScopedSend,
   transitionOpencodeSessionState,
-  transitionRuntime,
   transitionTurn,
   type OpencodeSessionState,
+  type ScopedCleanupStep,
+  type VolumeState,
   type TurnDispatchState,
   type TurnMachineState,
 } from '@cloud-opencode/domain';
@@ -23,29 +24,23 @@ import { beginIdempotency, completeIdempotency } from './idempotency.js';
 import {
   appendAgentBatchInTransaction,
   appendJournalEventInTransaction,
-  appendTerminalInTransaction,
+  finalizeScopedTurn,
+  requestFinish,
   type AgentBatchInput,
   type AgentBatchResult,
   type JournalWriterOptions,
-  type TerminalJournalResult,
 } from './journal.js';
 import {
   acquireJournalLocks,
   findTurnUnlocked,
   isActiveTurnStatus,
-  lockRuntimeForUpdate,
   lockSessionForUpdate,
 } from './locks.js';
-import {
-  cancelQueuedOperationsForTurnInTransaction,
-  enqueueOperationInTransaction,
-  type EnqueuedOperation,
-} from './operations.js';
+import { enqueueOperationInTransaction, type EnqueuedOperation } from './operations.js';
 import {
   managedSessions,
   operations,
   outboxEvents,
-  runtimes,
   turnEvents,
   turnReconciliations,
   turns,
@@ -71,6 +66,7 @@ export interface TurnIdempotencyInput {
 export interface AcceptTurnInput {
   ownerId: string;
   sessionId: string;
+  scoped: { deadlineAt: (createdAt: Date) => Date };
   text: string;
   agent?: string | null;
   model?: string | null;
@@ -121,23 +117,40 @@ function turnMachineState(turn: TurnRow): TurnMachineState {
   };
 }
 
-async function hasIncompleteReconciliation(
+export async function getScopedReconciliation(
   tx: DbTransaction,
-  ownerId: string,
-  sessionId: string,
-): Promise<boolean> {
+  session: ManagedSessionRow,
+): Promise<'none' | 'recoverable_dirty' | 'blocked'> {
   const rows = await tx
-    .select({ turnId: turnReconciliations.turnId })
+    .select({
+      turnId: turnReconciliations.turnId,
+      reconciliationState: turnReconciliations.state,
+      turnStatus: turns.status,
+    })
     .from(turnReconciliations)
+    .innerJoin(turns, eq(turns.id, turnReconciliations.turnId))
     .where(
       and(
-        eq(turnReconciliations.sessionId, sessionId),
-        eq(turnReconciliations.ownerId, ownerId),
+        eq(turnReconciliations.sessionId, session.id),
+        eq(turnReconciliations.ownerId, session.ownerId),
         sql`${turnReconciliations.state} <> 'complete'`,
       ),
     )
-    .limit(1);
-  return rows.length > 0;
+    .limit(2);
+  const [row] = rows;
+  if (!row && session.recoverTurnId === null) {
+    return session.dbDirty ? 'recoverable_dirty' : 'none';
+  }
+  if (
+    session.dbDirty &&
+    rows.length === 1 &&
+    row?.turnId === session.recoverTurnId &&
+    row.reconciliationState === 'pending' &&
+    !isActiveTurnStatus(row.turnStatus)
+  ) {
+    return 'recoverable_dirty';
+  }
+  return 'blocked';
 }
 
 export async function acceptTurnInTransaction(
@@ -246,52 +259,43 @@ export async function acceptTurnInTransaction(
 
   const session = await lockSessionForUpdate(tx, input.ownerId, input.sessionId);
 
-  const runtime = session.currentRuntimeId
-    ? await lockRuntimeForUpdate(tx, input.ownerId, session.currentRuntimeId)
-    : null;
-  if (runtime && runtime.state === 'stopping') {
-    throw new DbError('RUNTIME_STOPPING', 'Runtime is stopping');
-  }
-
   const volumeRows = await tx
     .select()
     .from(volumes)
     .where(and(eq(volumes.sessionId, input.sessionId), eq(volumes.ownerId, input.ownerId)));
   const volume = volumeRows[0] ?? null;
-  if (volume && (volume.state === 'error' || volume.state === 'deleted')) {
-    throw new DbError('VOLUME_EXPIRED', 'Volume is unavailable');
-  }
-  if (session.deletingAt !== null) {
-    throw new DbError('SESSION_DELETING', 'Session is being deleted');
-  }
-  if (session.activeTurnId !== null) {
-    throw new DbError('SESSION_BUSY', 'Session already has an active Turn');
-  }
-  const activeTurnRows = await tx
-    .select({ id: turns.id })
+  const activeRows = await tx
+    .select({ status: turns.status })
     .from(turns)
     .where(
       and(
-        eq(turns.sessionId, input.sessionId),
-        eq(turns.ownerId, input.ownerId),
-        sql`${turns.status} in ('pending', 'running', 'aborting')`,
+        eq(turns.sessionId, session.id),
+        eq(turns.ownerId, session.ownerId),
+        session.activeTurnId !== null
+          ? eq(turns.id, session.activeTurnId)
+          : sql`${turns.status} in ('pending', 'running', 'aborting')`,
       ),
     )
     .limit(1);
-  if (activeTurnRows.length > 0) {
-    throw new DbError('SESSION_BUSY', 'Session already has an active Turn');
-  }
-  if (session.opencodeSessionState === 'recovery_required') {
-    throw new DbError(
-      'SESSION_RECOVERY_REQUIRED',
-      'OpenCode session requires quarantine reconciliation',
-    );
-  }
-  if (await hasIncompleteReconciliation(tx, input.ownerId, input.sessionId)) {
-    throw new DbError('SESSION_RECOVERY_REQUIRED', 'Previous Turn reconciliation is incomplete');
-  }
+  const status = activeRows[0]?.status as TurnStatus | undefined;
+  const decision = evaluateScopedSend({
+    deletingAt: session.deletingAt?.toISOString() ?? null,
+    volumeState: (volume?.state as VolumeState | undefined) ?? null,
+    opencodeSessionState: session.opencodeSessionState as OpencodeSessionState,
+    activeTurnStatus: status ?? (session.activeTurnId ? 'failed' : null),
+    hasRuntimeReservation: session.currentRuntimeId !== null,
+    cleanupStep: session.cleanupStep as ScopedCleanupStep | null,
+    reconciliation: await getScopedReconciliation(tx, session),
+  });
+  if (!decision.ok) throw new DbError(decision.code);
 
-  const now = new Date();
+  const [clock] = await tx
+    .select({ now: sql`clock_timestamp()`.mapWith(managedSessions.createdAt) })
+    .from(managedSessions)
+    .where(eq(managedSessions.id, session.id));
+  if (!clock) throw new DbError('SESSION_NOT_FOUND');
+  const now = clock.now;
+  const deadlineAt = input.scoped.deadlineAt(now);
   const turnId = generateTurnId(now);
   const userMessageId = generateMessageId(now);
   let opencodeSessionId = session.opencodeSessionId;
@@ -325,8 +329,10 @@ export async function acceptTurnInTransaction(
       id: turnId,
       sessionId: input.sessionId,
       ownerId: input.ownerId,
-      runtimeId: runtime?.id ?? null,
-      runtimeGeneration: runtime?.generation ?? null,
+      runtimeId: null,
+      runtimeGeneration: null,
+      executionMode: 'scoped',
+      deadlineAt,
       status: 'pending',
       dispatchState: 'queued',
       inputText: input.text,
@@ -351,6 +357,7 @@ export async function acceptTurnInTransaction(
     .update(managedSessions)
     .set({
       activeTurnId: turnId,
+      nextProbeAt: new Date(Math.min(deadlineAt.getTime(), now.getTime() + 60_000)),
       opencodeSessionId,
       opencodeSessionState,
       version: sql`${managedSessions.version} + 1`,
@@ -363,12 +370,7 @@ export async function acceptTurnInTransaction(
         eq(managedSessions.ownerId, input.ownerId),
         isNull(managedSessions.deletingAt),
         isNull(managedSessions.activeTurnId),
-        sql`not exists (
-          select 1
-          from control.runtimes as r
-          where r.id = ${managedSessions.currentRuntimeId}
-            and r.state = 'stopping'
-        )`,
+        isNull(managedSessions.currentRuntimeId),
       ),
     )
     .returning();
@@ -385,7 +387,7 @@ export async function acceptTurnInTransaction(
       ownerId: input.ownerId,
       turnId,
       sessionId: input.sessionId,
-      runtimeId: runtime?.id ?? null,
+      runtimeId: null,
       type: 'turn.accepted',
       eventId: deriveEventId('turn.accepted', turnId),
       payload: { turnId, eventsUrl, acceptedAt },
@@ -401,9 +403,10 @@ export async function acceptTurnInTransaction(
   const enqueued = await enqueueOperationInTransaction(tx, {
     ownerId: input.ownerId,
     type: 'turn.dispatch',
+    dedupeKey: `turn.dispatch:${turnId}`,
     sessionId: input.sessionId,
     turnId,
-    runtimeGeneration: runtime?.generation ?? null,
+    runtimeGeneration: null,
     traceId: input.traceId ?? null,
   });
 
@@ -626,7 +629,6 @@ export async function markPromptAcceptedInTransaction(
   const now = new Date();
   let updatedTurn = turn;
   let updatedSession = session;
-  let updatedRuntime: RuntimeRow | null = runtime;
   let event: TurnEventRow | null = null;
 
   if (transition.changed) {
@@ -698,33 +700,11 @@ export async function markPromptAcceptedInTransaction(
     updatedSession = sessionRows[0];
   }
 
-  if (runtime.state === 'ready') {
-    const runtimeTransition = transitionRuntime(runtime.state as RuntimeState, {
-      type: 'prompt_accepted',
-    });
-    if (runtimeTransition.ok) {
-      const runtimeRows = await tx
-        .update(runtimes)
-        .set({ state: runtimeTransition.state, updatedAt: now })
-        .where(
-          and(
-            eq(runtimes.id, runtime.id),
-            eq(runtimes.ownerId, input.ownerId),
-            eq(runtimes.state, 'ready'),
-          ),
-        )
-        .returning();
-      if (runtimeRows[0]) {
-        updatedRuntime = runtimeRows[0];
-      }
-    }
-  }
-
   return {
     action,
     turn: updatedTurn,
     session: updatedSession,
-    runtime: updatedRuntime,
+    runtime,
     event,
   };
 }
@@ -778,105 +758,51 @@ export async function abortTurnInTransaction(
   if (!isActiveTurnStatus(turn.status)) {
     throw new DbError('NO_ACTIVE_TURN', 'No active Turn to abort');
   }
-  const at = input.at ?? new Date();
-  const transition = transitionTurn(turnMachineState(turn), {
-    type: 'abort_requested',
-    at: at.toISOString(),
+  if (turn.executionMode !== 'scoped') throw new DbError('ILLEGAL_TRANSITION');
+  const cause = input.origin === 'delete' ? 'delete' : 'abort';
+  const immediate =
+    turn.status === 'pending' && turn.dispatchState === 'queued' && turn.runtimeId === null;
+  const result = await requestFinish(tx, {
+    ownerId: input.ownerId,
+    sessionId: input.sessionId,
+    turnId: turn.id,
+    cause,
+    ...(immediate ? { candidate: { status: 'aborted', failureReason: null } } : {}),
   });
-  if (!transition.ok) {
-    if (transition.code === 'TURN_ALREADY_TERMINAL') {
-      throw new DbError('NO_ACTIVE_TURN', 'No active Turn to abort');
-    }
-    throw new DbError('ILLEGAL_TRANSITION', `Abort transition failed: ${transition.code}`);
-  }
-
-  const effects = transition.effects;
-  if (transition.state.status === 'aborted' && transition.state.endedAt !== null) {
-    const cancelledOperations = await cancelQueuedOperationsForTurnInTransaction(tx, {
-      ownerId: input.ownerId,
-      turnId: turn.id,
-      types: ['turn.dispatch'],
-    });
-    const terminal = await appendTerminalInTransaction(
+  if (!result) throw new DbError('NO_ACTIVE_TURN');
+  if (immediate) {
+    await tx
+      .update(managedSessions)
+      .set({ cleanupStep: 'verify' })
+      .where(eq(managedSessions.id, input.sessionId));
+    const terminal = await finalizeScopedTurn(
       tx,
       {
         ownerId: input.ownerId,
-        turnId: turn.id,
         sessionId: input.sessionId,
-        status: 'aborted',
-        endedAt: at,
-        eventId: deriveEventId('turn.aborted', turn.id),
+        turnId: turn.id,
+        release: { kind: 'unused' },
+        flushConfirmed: false,
       },
       journalOptions,
     );
+    if (!terminal) throw new DbError('NO_ACTIVE_TURN');
     return {
       immediate: true,
       status: 'aborted',
       turn: terminal.turn,
       event: terminal.event,
-      cancelledOperations,
-      operations: [],
+      operations: [result.finish],
+      cancelledOperations: [],
     };
   }
-
-  const turnRows = await tx
-    .update(turns)
-    .set({
-      status: transition.state.status,
-      updatedAt: at,
-    })
-    .where(and(eq(turns.id, turn.id), eq(turns.ownerId, input.ownerId)))
-    .returning();
-  const updatedTurn = turnRows[0];
-  if (!updatedTurn) {
-    throw new DbError('TURN_NOT_FOUND', `Turn ${turn.id} not found`);
-  }
-
-  const operationsCreated: EnqueuedOperation[] = [];
-  const runtimeGeneration = locks.runtime?.generation ?? turn.runtimeGeneration ?? null;
-  const ensureOperation = async (type: string) => {
-    const existing = await tx
-      .select({ id: operations.id })
-      .from(operations)
-      .where(
-        and(
-          eq(operations.turnId, turn.id),
-          eq(operations.ownerId, input.ownerId),
-          eq(operations.type, type),
-          sql`${operations.state} in ('queued', 'running')`,
-        ),
-      )
-      .limit(1);
-    if (existing.length > 0) return;
-    operationsCreated.push(
-      await enqueueOperationInTransaction(tx, {
-        ownerId: input.ownerId,
-        type,
-        sessionId: input.sessionId,
-        turnId: turn.id,
-        runtimeGeneration,
-        traceId: input.traceId ?? null,
-      }),
-    );
-  };
-  for (const effect of effects) {
-    if (
-      effect.type === 'ensure_interrupt_operation' ||
-      effect.type === 'register_interrupt_operation'
-    ) {
-      await ensureOperation('turn.interrupt');
-    } else if (effect.type === 'register_dispatch_reconcile_operation') {
-      await ensureOperation('turn.reconcile');
-    }
-  }
-
   return {
     immediate: false,
     status: 'aborting',
-    turn: updatedTurn,
+    turn: result.turn,
     event: null,
+    operations: [result.finish],
     cancelledOperations: [],
-    operations: operationsCreated,
   };
 }
 
@@ -922,15 +848,7 @@ export class TurnRepository {
 
   appendAgentBatch(input: AgentBatchInput): Promise<AgentBatchResult> {
     return withAppOwnerScope(this.db, input.ownerId, (tx) =>
-      appendAgentBatchInTransaction(tx, input, this.journalOptions),
-    );
-  }
-
-  appendTerminal(
-    input: Parameters<typeof appendTerminalInTransaction>[1],
-  ): Promise<TerminalJournalResult> {
-    return withAppOwnerScope(this.db, input.ownerId, (tx) =>
-      appendTerminalInTransaction(tx, input, this.journalOptions),
+      appendAgentBatchInTransaction(tx, input),
     );
   }
 }

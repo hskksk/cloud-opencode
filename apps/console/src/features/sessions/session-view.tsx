@@ -4,23 +4,21 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { TURN_TERMINAL_STATUSES } from '@cloud-opencode/contracts/public-api';
-import type { Message, MessageList, Session, Turn } from '@cloud-opencode/contracts/public-api';
+import type {
+  Message,
+  MessageList,
+  SessionResponse as Session,
+  Turn,
+} from '@cloud-opencode/contracts/public-api';
 import { apiQuery, ConsoleApiError, errorText, sessionPath } from '../api';
 import { Composer } from '../chat/composer';
 import { ResponseMarkdown } from '../chat/response-markdown';
 import { chronologicalMessages, chronologicalTurns, messageText } from '../chat/history';
 import { assistantMessages } from '../chat/history';
+import { streamedText } from '../chat/projection';
 import { useTurnStream } from '../chat/use-turn-stream';
 import { Modal } from './dialog';
-import {
-  dateTime,
-  failures,
-  mergeById,
-  runtimeStates,
-  sessionHref,
-  titleOf,
-  turnStatuses,
-} from './presentation';
+import { dateTime, failures, mergeById, sessionHref, titleOf, turnStatuses } from './presentation';
 import { useLifecycle } from './lifecycle';
 import { SessionActions } from './session-actions';
 import { useSessionData } from './session-data';
@@ -195,8 +193,6 @@ export function SessionView({
     );
   }
 
-  const historyStartsRuntime =
-    session.runtime.state === 'stopped' && session.opencodeSessionId !== null;
   const canonical = new Map(messages.map((message) => [message.id, message]));
   const assigned = new Set(
     turns.flatMap((turn) => [
@@ -220,25 +216,6 @@ export function SessionView({
 
   const detail = (
     <>
-      <section>
-        <h3>Runtime</h3>
-        <dl className="facts">
-          <dt>状態</dt>
-          <dd>{runtimeStates[session.runtime.state]}</dd>
-          <dt>世代</dt>
-          <dd>{session.runtime.generation ?? '—'}</dd>
-          <dt>Sandbox</dt>
-          <dd className="mono">{session.runtime.sandboxSessionId ?? '—'}</dd>
-          <dt>起動時刻</dt>
-          <dd>{dateTime(session.runtime.startedAt)}</dd>
-          <dt>最終アクティビティ</dt>
-          <dd>{dateTime(session.runtime.lastActivityAt)}</dd>
-          <dt>OpenCode</dt>
-          <dd>{session.runtime.opencodeVersion ?? '—'}</dd>
-          <dt>アイドル停止予定</dt>
-          <dd>{dateTime(session.runtime.idleDeadline)}</dd>
-        </dl>
-      </section>
       <section>
         <h3>Drive</h3>
         <dl className="facts">
@@ -316,11 +293,7 @@ export function SessionView({
               disabled={historyPending || deleting}
               onClick={() => void readHistory()}
             >
-              {historyPending
-                ? '履歴を読み込み中…'
-                : historyStartsRuntime
-                  ? '起動して履歴を読む'
-                  : '会話履歴を取得'}
+              {historyPending ? '履歴を読み込み中…' : '会話履歴を取得'}
             </button>
           )}
           <button
@@ -332,9 +305,6 @@ export function SessionView({
           >
             詳細
           </button>
-          {historyStartsRuntime && (
-            <p className="small history-note">会話履歴の取得には Runtime の起動が必要です。</p>
-          )}
         </header>
         <div
           className="messages"
@@ -424,6 +394,9 @@ export function SessionView({
               const canonicalUser = canonical.get(item.opencodeUserMessageId);
               const projection = stream.snapshots.get(item.id)?.projection;
               const assistants = assistantMessages(item, canonical, projection);
+              const reasoning = projection
+                ? [...projection.reasoning.values()].map(streamedText).filter(Boolean).join('\n\n')
+                : '';
               const status =
                 projection?.status && TURN_TERMINAL_STATUSES.has(projection.status)
                   ? projection.status
@@ -437,6 +410,12 @@ export function SessionView({
                   {assistants.map((assistant) => (
                     <Bubble key={assistant.id} text={assistant.text} />
                   ))}
+                  {reasoning && (
+                    <details className="toolbox">
+                      <summary>思考の進捗</summary>
+                      <pre className="tool-output">{reasoning}</pre>
+                    </details>
+                  )}
                   {projection && projection.tools.size > 0 && (
                     <details className="toolbox">
                       <summary>ツールの進捗（{projection.tools.size}）</summary>

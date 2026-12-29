@@ -21,6 +21,7 @@ import {
   type OutboxEventRow,
   type TurnRow,
 } from '@cloud-opencode/db';
+import { computeDeadline } from '../config.js';
 import type { ControlPlaneConfig } from '../config.js';
 import { ApiProblemError } from '../errors.js';
 import { computeRequestHash } from '../http/request.js';
@@ -84,6 +85,16 @@ export class TurnApiServiceImpl implements TurnApiService {
     const accepted = await this.repository.accept({
       ownerId: input.ownerId,
       sessionId: input.sessionId,
+      scoped: {
+        deadlineAt: (createdAt: Date) =>
+          computeDeadline(
+            {
+              sandboxTimeoutMs: this.config.sandboxTimeoutMs,
+              turnTimeoutMs: this.config.turnTimeoutMs ?? 1_500_000,
+            },
+            createdAt,
+          ).deadlineAt,
+      },
       text: body.text,
       ...(body.agent === undefined ? {} : { agent: body.agent }),
       ...(body.model === undefined ? {} : { model: body.model }),

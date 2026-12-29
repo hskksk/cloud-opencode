@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import {
   operations,
   withWorkerOwnerScope,
@@ -21,17 +21,18 @@ export async function withOperationLease<T>(
     const rows = await tx
       .select()
       .from(operations)
-      .where(and(eq(operations.id, input.operationId), eq(operations.ownerId, input.ownerId)))
+      .where(
+        and(
+          eq(operations.id, input.operationId),
+          eq(operations.ownerId, input.ownerId),
+          eq(operations.state, 'running'),
+          eq(operations.leaseOwner, input.workerId),
+          sql`${operations.leaseExpiresAt} > clock_timestamp()`,
+        ),
+      )
       .for('update');
     const operation = rows[0];
-    if (
-      !operation ||
-      operation.state !== 'running' ||
-      operation.leaseOwner !== input.workerId ||
-      (operation.leaseExpiresAt !== null && operation.leaseExpiresAt.getTime() <= Date.now())
-    ) {
-      throw new OperationLeaseLostError();
-    }
+    if (!operation) throw new OperationLeaseLostError();
     return fn(tx, operation);
   });
 }

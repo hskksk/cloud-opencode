@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto';
 import type { ControlPlaneContainer } from '../container.js';
 import { createDefaultControlPlane } from '../default-container.js';
 import { jsonResponse } from '../http/request.js';
@@ -12,7 +13,7 @@ export interface ReaperCronResult {
 }
 
 /**
- * Vercel Schedules -> Queue hand-off. Schedule delivery has jitter and can
+ * Scheduled HTTP requests -> Queue hand-off. Schedule delivery has jitter and can
  * duplicate; the minute-bucket idempotencyKey dedupes queue jobs and Reaper
  * itself is idempotent.
  */
@@ -40,15 +41,22 @@ export function createReaperCronHandler(
   now: () => Date = () => new Date(),
 ): ReaperCronHandler {
   return async (request: Request) => {
-    if (request.method !== 'GET' && request.method !== 'POST') {
+    if (request.method !== 'POST') {
       return jsonResponse({ error: 'method_not_allowed' }, { status: 405 });
+    }
+    const secret = container.config.reaperCronSecret;
+    if (!secret) return jsonResponse({ error: 'reaper_schedule_unavailable' }, { status: 503 });
+    const actual = Buffer.from(request.headers.get('authorization') ?? '');
+    const expected = Buffer.from(`Bearer ${secret}`);
+    if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) {
+      return jsonResponse({ error: 'unauthorized' }, { status: 401 });
     }
     try {
       const result = await scheduleReaperRun(container, now());
       return jsonResponse({ scheduled: result.scheduled, jobId: result.jobId }, { status: 202 });
     } catch (error) {
       container.logger.error?.('reaper_schedule_failed', {
-        message: error instanceof Error ? error.message : 'unknown',
+        code: error instanceof Error ? error.name : 'unknown',
       });
       return jsonResponse({ error: 'reaper_schedule_failed' }, { status: 503 });
     }
@@ -61,10 +69,6 @@ export function getDefaultReaperCronHandler(): ReaperCronHandler {
   if (cachedHandler !== null) return cachedHandler;
   cachedHandler = createReaperCronHandler(createDefaultControlPlane());
   return cachedHandler;
-}
-
-export async function GET(request: Request): Promise<Response> {
-  return getDefaultReaperCronHandler()(request);
 }
 
 export async function POST(request: Request): Promise<Response> {

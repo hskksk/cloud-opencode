@@ -18,7 +18,13 @@ import type {
   RuntimeProviderCoreOptions,
 } from './core.js';
 import { RuntimeProviderCore } from './core.js';
-import { isProviderError, ProviderError, readHttpStatus, wrapProviderError } from './errors.js';
+import {
+  isProviderError,
+  ProviderError,
+  readApiErrorCode,
+  readHttpStatus,
+  wrapProviderError,
+} from './errors.js';
 import {
   httpAgentReadinessProbe,
   waitForAgentReady,
@@ -29,6 +35,7 @@ import type {
   RuntimeHandle,
   RuntimeProvider,
   SandboxSessionStatus,
+  SandboxSnapshot,
   VolumeProvider,
   VolumeRef,
 } from './types.js';
@@ -56,10 +63,23 @@ function isFsNotFoundError(error: unknown): boolean {
 
 export const OPENCODE_AI_DOMAIN = 'opencode.ai';
 export const OPENCODE_BROKERED_INFERENCE_PATHS = ['/inference/openai/', '/inference/go/'] as const;
+export const GITHUB_DOMAIN = 'github.com';
+export const GITHUB_API_DOMAIN = 'api.github.com';
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function githubBrokeredRepositoryPathRegex(repository: string): string {
+  const escaped = escapeRegex(repository.trim().toLowerCase());
+  return `^/${escaped}(?:\\.git)?/(?:info/refs|git-upload-pack|git-receive-pack)$`;
+}
 
 export function buildVercelNetworkPolicy(options: {
   allowedDomains: readonly string[];
   opencodeGoApiKey?: string | null;
+  githubToken?: string | null;
+  githubAllowedRepositories?: readonly string[];
 }): NetworkPolicy {
   const allow: Record<string, NetworkPolicyRule[]> = {};
   const domains = [
@@ -69,7 +89,46 @@ export function buildVercelNetworkPolicy(options: {
         .filter((domain) => domain.length > 0),
     ),
   ];
+  const githubToken = options.githubToken?.trim();
+  const githubRepositories = [
+    ...new Set(
+      (options.githubAllowedRepositories ?? [])
+        .map((repository) => repository.trim().toLowerCase())
+        .filter((repository) => /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/.test(repository)),
+    ),
+  ];
   for (const domain of domains) {
+    if (domain === GITHUB_API_DOMAIN) {
+      // GitHub GraphQL uses a shared endpoint, so its repository scope is the
+      // token's scope, not the per-owner Git clone allowlist.
+      allow[domain] =
+        githubToken && githubRepositories.length
+          ? [
+              {
+                transform: [
+                  { headers: { authorization: `Bearer ${githubToken}`, host: GITHUB_API_DOMAIN } },
+                ],
+              },
+            ]
+          : [{ response: { statusCode: 403 } }];
+      continue;
+    }
+    if (domain === GITHUB_DOMAIN) {
+      const rules: NetworkPolicyRule[] = [];
+      if (githubToken && githubToken.length > 0) {
+        const authorization = `Basic ${Buffer.from(`x-access-token:${githubToken}`).toString('base64')}`;
+        for (const repository of githubRepositories) {
+          rules.push({
+            match: { path: { regex: githubBrokeredRepositoryPathRegex(repository) } },
+            transform: [{ headers: { authorization, host: GITHUB_DOMAIN } }],
+          });
+        }
+      }
+      // github.com stays reachable without credentials; only allowlisted Git
+      // smart-HTTP endpoints receive the brokered token; GitHub enforces its permissions.
+      allow[domain] = rules;
+      continue;
+    }
     if (domain !== OPENCODE_AI_DOMAIN) {
       allow[domain] = [];
       continue;
@@ -126,15 +185,21 @@ function readMounts(sandbox: Sandbox): Record<string, BackendMount> {
 interface VercelSandboxHandleOptions {
   sandbox: Sandbox;
   readinessProbe: AgentReadinessProbe;
+  historicalSession?: { id: string; stopReason?: string; startedAt?: number; createdAt?: number };
+  previousSessionId?: string;
 }
 
 class VercelSandboxHandle implements BackendSandboxHandle {
   private readonly sandbox: Sandbox;
   private readonly readinessProbe: AgentReadinessProbe;
+  private readonly historicalSession: VercelSandboxHandleOptions['historicalSession'];
+  readonly previousSessionId: string | null;
 
   constructor(options: VercelSandboxHandleOptions) {
     this.sandbox = options.sandbox;
     this.readinessProbe = options.readinessProbe;
+    this.historicalSession = options.historicalSession;
+    this.previousSessionId = options.previousSessionId ?? null;
   }
 
   get name(): string {
@@ -161,7 +226,15 @@ class VercelSandboxHandle implements BackendSandboxHandle {
     try {
       return this.sandbox.currentSession().sessionId;
     } catch {
-      return null;
+      return this.historicalSession?.id ?? null;
+    }
+  }
+
+  get stopReason(): string | null {
+    try {
+      return this.sandbox.currentSession().stopReason ?? null;
+    } catch {
+      return this.historicalSession?.stopReason ?? null;
     }
   }
 
@@ -170,8 +243,13 @@ class VercelSandboxHandle implements BackendSandboxHandle {
       const session = this.sandbox.currentSession();
       return (session.startedAt ?? session.createdAt).toISOString();
     } catch {
-      return null;
+      const startedAt = this.historicalSession?.startedAt ?? this.historicalSession?.createdAt;
+      return startedAt === undefined ? null : new Date(startedAt).toISOString();
     }
+  }
+
+  get currentSnapshotId(): string | null {
+    return this.sandbox.currentSnapshotId ?? null;
   }
 
   get expiresAt(): string | null {
@@ -189,6 +267,11 @@ class VercelSandboxHandle implements BackendSandboxHandle {
     }
   }
 
+  async probeReady(port: number, runtimeToken: string): Promise<boolean> {
+    const endpoint = this.endpoint(port);
+    return endpoint !== null && this.readinessProbe.isReady(endpoint, runtimeToken);
+  }
+
   async stop(): Promise<void> {
     // Retire legacy persistent Sandboxes without asking them to snapshot on stop.
     if (this.sandbox.persistent) {
@@ -198,8 +281,36 @@ class VercelSandboxHandle implements BackendSandboxHandle {
     await this.sandbox.stop();
   }
 
-  async delete(opts: { deleteOrphanSnapshots: boolean }): Promise<void> {
-    await this.sandbox.delete({ deleteOrphanSnapshots: opts.deleteOrphanSnapshots });
+  async stopPreservingSnapshot(): Promise<SandboxSnapshot | null> {
+    try {
+      const { snapshot } = await this.sandbox.stop({ signal: AbortSignal.timeout(20_000) });
+      return snapshot
+        ? {
+            id: snapshot.id,
+            sourceSessionId: snapshot.sourceSessionId,
+            status: snapshot.status,
+            ...(snapshot.expiresAt === undefined ? {} : { expiresAt: snapshot.expiresAt }),
+          }
+        : null;
+    } catch (error) {
+      throw wrapProviderError(error, 'Failed to stop scoped Sandbox', { retryable: true });
+    }
+  }
+
+  async updateTags(tags: Record<string, string>): Promise<void> {
+    await this.sandbox.update({ tags }, { signal: AbortSignal.timeout(10_000) });
+  }
+
+  async prepareResume(config: {
+    timeout: number;
+    tags: Record<string, string>;
+    networkPolicy: NetworkPolicy;
+  }) {
+    await this.sandbox.update(config, { signal: AbortSignal.timeout(10_000) });
+  }
+
+  async delete(opts: { deleteOrphanSnapshots: boolean; signal?: AbortSignal }): Promise<void> {
+    await this.sandbox.delete(opts);
   }
 
   async extendTimeout(ms: number): Promise<void> {
@@ -266,16 +377,21 @@ export interface VercelSandboxBackendOptions {
   readinessProbe?: AgentReadinessProbe;
   /** Secret injected by the Sandbox firewall for brokered OpenCode inference requests. */
   opencodeGoApiKey?: string | null;
+  /** Secret injected by the Sandbox firewall for allowlisted GitHub Git requests. */
+  githubToken?: string | null;
   /** Injectable factories for tests; defaults use the pinned SDK. */
   sandboxSdk?: {
-    get(params: { name: string; resume?: boolean }): Promise<Sandbox>;
+    get(params: { name: string; resume?: boolean; signal?: AbortSignal }): Promise<Sandbox>;
     create(params: Parameters<typeof Sandbox.create>[0]): Promise<Sandbox>;
   };
   snapshotSdk?: {
-    list(params: {
-      name: string;
-    }): Promise<AsyncIterable<{ id: string; status: 'created' | 'deleted' | 'failed' }>>;
-    get(params: { snapshotId: string }): Promise<{ delete(): Promise<void> }>;
+    list(params: { name: string }): Promise<AsyncIterable<BackendSnapshotSummary>>;
+    get(params: { snapshotId: string }): Promise<{
+      delete(): Promise<void>;
+      status?: SandboxSnapshot['status'];
+      sourceSessionId?: string;
+      expiresAt?: Date;
+    }>;
   };
 }
 
@@ -287,7 +403,7 @@ const defaultSandboxSdk: NonNullable<VercelSandboxBackendOptions['sandboxSdk']> 
 const defaultSnapshotSdk: NonNullable<VercelSandboxBackendOptions['snapshotSdk']> = {
   list: async (params) => {
     const paginator = await Snapshot.list({ name: params.name });
-    return paginator as AsyncIterable<{ id: string; status: 'created' | 'deleted' | 'failed' }>;
+    return paginator;
   },
   get: async (params) => Snapshot.get({ snapshotId: params.snapshotId }),
 };
@@ -296,6 +412,7 @@ export class VercelSandboxBackend implements RuntimeBackend {
   readonly clock: RuntimeClock | undefined;
   private readonly readinessProbe: AgentReadinessProbe;
   private readonly opencodeGoApiKey: string | undefined;
+  private readonly githubToken: string | undefined;
   private readonly sandboxSdk: NonNullable<VercelSandboxBackendOptions['sandboxSdk']>;
   private readonly snapshotSdk: NonNullable<VercelSandboxBackendOptions['snapshotSdk']>;
 
@@ -304,11 +421,33 @@ export class VercelSandboxBackend implements RuntimeBackend {
     this.readinessProbe = options.readinessProbe ?? httpAgentReadinessProbe;
     const key = options.opencodeGoApiKey?.trim();
     this.opencodeGoApiKey = key && key.length > 0 ? key : undefined;
+    const token = options.githubToken?.trim();
+    this.githubToken = token && token.length > 0 ? token : undefined;
     this.sandboxSdk = options.sandboxSdk ?? defaultSandboxSdk;
     this.snapshotSdk = options.snapshotSdk ?? defaultSnapshotSdk;
   }
 
-  async get(name: string): Promise<BackendSandboxHandle | null> {
+  async listManagedSandboxNames(input: { cursor: string | null; limit: number }) {
+    try {
+      const page = await Sandbox.list({
+        tags: { managedBy: 'cloud-opencode' },
+        limit: input.limit,
+        ...(input.cursor ? { cursor: input.cursor } : {}),
+      });
+      return {
+        names: page.sandboxes.map((sandbox) => sandbox.name),
+        nextCursor: page.pagination.next,
+      };
+    } catch (error) {
+      throw wrapProviderError(error, 'Failed to list managed Sandboxes');
+    }
+  }
+
+  async get(
+    name: string,
+    expectedSessionId?: string,
+    includeHistory = false,
+  ): Promise<BackendSandboxHandle | null> {
     let sandbox: Sandbox;
     try {
       sandbox = await this.sandboxSdk.get({ name, resume: false });
@@ -316,18 +455,95 @@ export class VercelSandboxBackend implements RuntimeBackend {
       if (isVercelNotFoundError(error)) return null;
       throw wrapProviderError(error, 'Failed to get Sandbox');
     }
-    return new VercelSandboxHandle({ sandbox, readinessProbe: this.readinessProbe });
+    const options = { sandbox, readinessProbe: this.readinessProbe };
+    const handle = new VercelSandboxHandle(options);
+    const fixedName = name.startsWith('co-sbx-scoped-');
+    if (!includeHistory && (handle.sessionId !== null || (!fixedName && !expectedSessionId)))
+      return handle;
+    if (!includeHistory && !['stopped', 'failed', 'aborted'].includes(handle.status)) return handle;
+    try {
+      if (fixedName) {
+        const { sessions } = await sandbox.listSessions({
+          sortOrder: 'desc',
+          limit: 2,
+          signal: AbortSignal.timeout(10_000),
+        });
+        const [latest, previous] = sessions;
+        // GET and list are separate observations. Never join different generations.
+        if (!latest || (handle.sessionId !== null && handle.sessionId !== latest.id)) return handle;
+        return new VercelSandboxHandle({
+          ...options,
+          historicalSession: latest,
+          ...(previous ? { previousSessionId: previous.id } : {}),
+        });
+      }
+      const sessions = await sandbox.listSessions();
+      for await (const session of sessions) {
+        if (session.id === expectedSessionId) {
+          return new VercelSandboxHandle({ ...options, historicalSession: session });
+        }
+      }
+      return handle;
+    } catch (error) {
+      throw wrapProviderError(error, 'Failed to observe Sandbox session history');
+    }
+  }
+
+  private networkPolicy(params: BackendCreateSandboxParams): NetworkPolicy | undefined {
+    if (!params.allowedDomains?.length) return undefined;
+    return buildVercelNetworkPolicy({
+      allowedDomains: params.allowedDomains,
+      opencodeGoApiKey: this.opencodeGoApiKey,
+      githubToken: this.githubToken,
+      ...(params.githubAllowedRepositories === undefined
+        ? {}
+        : { githubAllowedRepositories: params.githubAllowedRepositories }),
+    });
+  }
+
+  async resume(params: BackendCreateSandboxParams, handle: BackendSandboxHandle): Promise<void> {
+    if (!(handle instanceof VercelSandboxHandle)) throw new Error('Expected a Vercel Sandbox');
+    try {
+      await handle.prepareResume({
+        timeout: params.timeoutMs,
+        tags: params.tags,
+        networkPolicy: this.networkPolicy(params) ?? 'deny-all',
+      });
+    } catch (error) {
+      const status = readHttpStatus(error);
+      const failure = wrapProviderError(error, 'Failed to prepare scoped Sandbox resume', {
+        retryable: status === null || status === 429 || status >= 500,
+      });
+      throw new ProviderError('SANDBOX_RESUME_NOT_REQUESTED', failure.message, {
+        cause: error,
+        retryable: failure.retryable,
+      });
+    }
+    try {
+      await this.sandboxSdk.get({
+        name: params.name,
+        resume: true,
+        signal: AbortSignal.timeout(20_000),
+      });
+    } catch (error) {
+      if (readApiErrorCode(error) === 'snapshot_not_found') {
+        throw new ProviderError('SANDBOX_SNAPSHOT_MISSING', 'Scoped Sandbox snapshot is missing', {
+          cause: error,
+        });
+      }
+      if (isVercelNotFoundError(error)) {
+        throw new ProviderError('SANDBOX_RESUME_NOT_REQUESTED', 'Scoped Sandbox no longer exists', {
+          cause: error,
+          retryable: true,
+        });
+      }
+      throw wrapProviderError(error, 'Failed to resume scoped Sandbox', { retryable: true });
+    }
   }
 
   async create(params: BackendCreateSandboxParams): Promise<BackendSandboxHandle> {
     const image = requireImage(params.image);
-    const networkPolicy =
-      params.allowedDomains === undefined || params.allowedDomains.length === 0
-        ? undefined
-        : buildVercelNetworkPolicy({
-            allowedDomains: params.allowedDomains,
-            opencodeGoApiKey: this.opencodeGoApiKey,
-          });
+    const networkPolicy = this.networkPolicy(params);
     try {
       const sandbox = await this.sandboxSdk.create({
         name: params.name,
@@ -336,7 +552,14 @@ export class VercelSandboxBackend implements RuntimeBackend {
         tags: params.tags,
         timeout: params.timeoutMs,
         ports: params.ports,
-        persistent: false,
+        persistent: params.persistent ?? false,
+        ...(params.persistent
+          ? {
+              snapshotExpiration: 7 * 24 * 60 * 60 * 1000,
+              keepLastSnapshots: { count: 1, deleteEvicted: true },
+              signal: AbortSignal.timeout(20_000),
+            }
+          : {}),
         image,
         ...(networkPolicy === undefined ? {} : { networkPolicy }),
       });
@@ -349,12 +572,28 @@ export class VercelSandboxBackend implements RuntimeBackend {
     }
   }
 
+  async getSnapshot(id: string): Promise<SandboxSnapshot | null> {
+    try {
+      const snapshot = await this.snapshotSdk.get({ snapshotId: id });
+      if (!snapshot.status) return null;
+      return {
+        id,
+        status: snapshot.status,
+        sourceSessionId: snapshot.sourceSessionId ?? null,
+        expiresAt: snapshot.expiresAt?.getTime() ?? null,
+      };
+    } catch (error) {
+      if (isVercelNotFoundError(error)) return null;
+      throw wrapProviderError(error, 'Failed to get scoped Sandbox snapshot', { retryable: true });
+    }
+  }
+
   async listSnapshotsBySandboxName(name: string): Promise<readonly BackendSnapshotSummary[]> {
     try {
       const iterable = await this.snapshotSdk.list({ name });
       const result: BackendSnapshotSummary[] = [];
       for await (const snapshot of iterable) {
-        result.push({ id: snapshot.id, status: snapshot.status });
+        result.push(snapshot);
       }
       return result;
     } catch (error) {
@@ -386,6 +625,7 @@ export interface VercelRuntimeProviderOptions extends RuntimeProviderCoreOptions
   volumes: VolumeProvider;
   readinessProbe?: AgentReadinessProbe;
   opencodeGoApiKey?: string | null;
+  githubToken?: string | null;
   sandboxSdk?: VercelSandboxBackendOptions['sandboxSdk'];
   snapshotSdk?: VercelSandboxBackendOptions['snapshotSdk'];
 }
@@ -398,6 +638,7 @@ export class VercelRuntimeProvider extends RuntimeProviderCore implements Runtim
       ...(options.opencodeGoApiKey === undefined
         ? {}
         : { opencodeGoApiKey: options.opencodeGoApiKey }),
+      ...(options.githubToken === undefined ? {} : { githubToken: options.githubToken }),
       ...(options.sandboxSdk === undefined ? {} : { sandboxSdk: options.sandboxSdk }),
       ...(options.snapshotSdk === undefined ? {} : { snapshotSdk: options.snapshotSdk }),
     });

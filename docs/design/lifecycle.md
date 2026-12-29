@@ -218,6 +218,6 @@ Runtime 異常で Turn の終端が確認できない場合は `failed(runtime_c
 
 ### 17.3 Tool と data のリスク
 
-Runtime 隔離はホスト保護には有効だが、model 生成 command による外部送信や外部 service の変更を防ぐものではない。自動承認を採用するため、egress allowlist、credential brokering、OpenCode policy、GitHub read-only token、LLM 利用上限を一式として扱う。
+Runtime 隔離はホスト保護には有効だが、model 生成 command による外部送信や外部 service の変更を防ぐものではない。自動承認を採用するため、egress allowlist、credential brokering、OpenCode policy、必要な repository・操作に限定した GitHub token、LLM 利用上限を一式として扱う。
 
 履歴・event payload・入力には機密情報が含まれ得るため、ログには payload 全文を出さず、DB / Drive / Realtime / Log Drain の保持期間を別々に管理する。
