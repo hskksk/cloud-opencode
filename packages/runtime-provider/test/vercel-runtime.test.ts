@@ -310,7 +310,7 @@ describe('VercelSandboxBackend mapping', () => {
                 regex: '^/example/repo(?:\\.git)?/(?:info/refs|git-upload-pack|git-receive-pack)$',
               },
             },
-            transform: [{ headers: { authorization } }],
+            transform: [{ headers: { authorization, host: 'github.com' } }],
           },
         ],
       },
@@ -332,7 +332,11 @@ describe('VercelSandboxBackend mapping', () => {
     await f.backend.create({ ...params, githubAllowedRepositories: ['example/repo'] });
     expect(f.createParams[0]?.networkPolicy).toEqual({
       allow: {
-        'api.github.com': [{ transform: [{ headers: { authorization: 'Bearer gh-secret' } }] }],
+        'api.github.com': [
+          {
+            transform: [{ headers: { authorization: 'Bearer gh-secret', host: 'api.github.com' } }],
+          },
+        ],
       },
     });
     await f.backend.create(params);

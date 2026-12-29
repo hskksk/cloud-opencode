@@ -103,7 +103,13 @@ export function buildVercelNetworkPolicy(options: {
       // token's scope, not the per-owner Git clone allowlist.
       allow[domain] =
         githubToken && githubRepositories.length
-          ? [{ transform: [{ headers: { authorization: `Bearer ${githubToken}` } }] }]
+          ? [
+              {
+                transform: [
+                  { headers: { authorization: `Bearer ${githubToken}`, host: GITHUB_API_DOMAIN } },
+                ],
+              },
+            ]
           : [{ response: { statusCode: 403 } }];
       continue;
     }
@@ -114,7 +120,7 @@ export function buildVercelNetworkPolicy(options: {
         for (const repository of githubRepositories) {
           rules.push({
             match: { path: { regex: githubBrokeredRepositoryPathRegex(repository) } },
-            transform: [{ headers: { authorization } }],
+            transform: [{ headers: { authorization, host: GITHUB_DOMAIN } }],
           });
         }
       }
