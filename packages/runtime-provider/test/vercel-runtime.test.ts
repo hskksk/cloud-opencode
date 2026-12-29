@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { Sandbox } from '@vercel/sandbox';
 import { DRIVE_META_PATH, parseDriveMeta } from '../src/bootstrap.js';
-import { VercelSandboxBackend } from '../src/vercel-runtime-provider.js';
+import {
+  VercelSandboxBackend,
+  githubBrokeredRepositoryPathRegex,
+} from '../src/vercel-runtime-provider.js';
 import { ManualClock } from './helpers.js';
 
 const image = 'vcr.vercel.com/team/project/cloud-opencode-runtime:commit';
@@ -302,12 +305,56 @@ describe('VercelSandboxBackend mapping', () => {
         'control-plane.test': [],
         'github.com': [
           {
-            match: { path: { regex: '^/example/repo(?:\\.git)?/(?:info/refs|git-upload-pack)$' } },
-            transform: [{ headers: { authorization } }],
+            match: {
+              path: {
+                regex: '^/example/repo(?:\\.git)?/(?:info/refs|git-upload-pack|git-receive-pack)$',
+              },
+            },
+            transform: [{ headers: { authorization, host: 'github.com' } }],
           },
         ],
       },
     });
+  });
+
+  it('injects the GitHub token into API requests only when repositories are configured', async () => {
+    const f = makeBackend({ githubToken: 'gh-secret' });
+    const params = {
+      name: 'sandbox-1',
+      region: 'hnd1',
+      mounts: {},
+      tags: {},
+      timeoutMs: 60_000,
+      ports: [8080],
+      allowedDomains: ['api.github.com'],
+      image,
+    };
+    await f.backend.create({ ...params, githubAllowedRepositories: ['example/repo'] });
+    expect(f.createParams[0]?.networkPolicy).toEqual({
+      allow: {
+        'api.github.com': [
+          {
+            transform: [{ headers: { authorization: 'Bearer gh-secret', host: 'api.github.com' } }],
+          },
+        ],
+      },
+    });
+    await f.backend.create(params);
+    expect(f.createParams[1]?.networkPolicy).toEqual({
+      allow: { 'api.github.com': [{ response: { statusCode: 403 } }] },
+    });
+    const withoutToken = makeBackend();
+    await withoutToken.backend.create({ ...params, githubAllowedRepositories: ['example/repo'] });
+    expect(withoutToken.createParams[0]?.networkPolicy).toEqual({
+      allow: { 'api.github.com': [{ response: { statusCode: 403 } }] },
+    });
+  });
+
+  it('keeps Git push credential injection confined to the allowed repository', () => {
+    const path = new RegExp(githubBrokeredRepositoryPathRegex('example/repo.name'));
+    expect(path.test('/example/repo.name.git/git-receive-pack')).toBe(true);
+    expect(path.test('/example/repoXname.git/git-receive-pack')).toBe(false);
+    expect(path.test('/example/other.git/git-receive-pack')).toBe(false);
   });
 
   it('blocks uncredentialed opencode.ai paths when no brokered key is configured', async () => {

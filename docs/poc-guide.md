@@ -214,7 +214,7 @@ DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres' \
 - **ローカルで OpenCode Go を検証する手順（確定）**:
   1. `opencode auth login opencode-go` で認証する
   2. `--opencode real` で実行する（ローカル auth ストアを一時 DB へ自動 import します）
-- **Sandbox 側**: 実トークンは置かず、Control Plane が `OPENCODE_GO_API_KEY` を `OPENCODE_API_KEY` の placeholder (`brokered-by-egress`) として渡し、Vercel の egress firewall が `opencode.ai` の `/inference/openai/` と `/inference/go/` に対する `Authorization: Bearer` header に実キーを注入します。GitHub は `github.com` を常に許可し、`GITHUB_ALLOWED_REPOSITORIES` に含まれる repository の `info/refs` / `git-upload-pack` にだけ `GITHUB_TOKEN` を `Authorization: Basic` header で注入します。provider の有効化と実機での brokering 成立は PoC-1 で確認します（設計 §13.2）。
+- **Sandbox 側**: 実トークンは置かず、Control Plane が `OPENCODE_GO_API_KEY` を `OPENCODE_API_KEY` の placeholder (`brokered-by-egress`) として渡し、Vercel の egress firewall が `opencode.ai` の `/inference/openai/` と `/inference/go/` に対する `Authorization: Bearer` header に実キーを注入します。GitHub は `github.com` を常に許可し、`GITHUB_ALLOWED_REPOSITORIES` に含まれる repository の `info/refs` / `git-upload-pack` / `git-receive-pack` に `GITHUB_TOKEN` を `Authorization: Basic` header で注入します。許可 repository がある owner には `api.github.com` へも token を注入し、`gh` に placeholder を渡します。API の対象は owner 別許可リストではなく token の権限で決まります。provider の有効化と実機での brokering 成立は PoC-1 で確認します（設計 §13.2）。
 
 ```bash
 # 4. PoC-4 の集計（実測値を用意できた場合）
@@ -305,7 +305,7 @@ pnpm poc cleanup --session ses_... --purge-rows
 | `CURSOR_SIGNING_SECRET` | `API_KEY_PEPPER` と別のランダム値 | 一覧 cursor 署名 |
 | `SUPABASE_URL` / `SUPABASE_SECRET_KEY` | Supabase の URL / secret key | Realtime Broadcast（任意） |
 | `OPENCODE_GO_API_KEY` | OpenCode Go のキー | egress brokering 元（Sandbox へ渡さない） |
-| `GITHUB_TOKEN` | read-only fine-grained token | private clone の brokering 元 |
+| `GITHUB_TOKEN` | 必要な repository / 操作に限定した fine-grained token | Git と GitHub API の brokering 元 |
 | `GITHUB_ALLOWED_REPOSITORIES` | `*:owner/repo` または `ownerId:owner/repo` | clone 許可リスト |
 | `SANDBOX_IMAGE` | VCR のタグまたは digest 付き参照 | 新規 Sandbox の custom image |
 | `SANDBOX_REGION` | `hnd1` | Sandbox region |
