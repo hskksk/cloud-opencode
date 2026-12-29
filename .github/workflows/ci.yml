@@ -41,20 +41,58 @@ jobs:
     name: migrations / pgTAP / DB integration tests
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    services:
-      postgres:
-        image: public.ecr.aws/supabase/postgres:17.11.0.011
-        env:
-          POSTGRES_PASSWORD: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -h 127.0.0.1"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
+    env:
+      POSTGRES_IMAGE: public.ecr.aws/supabase/postgres:17.11.0.011
+      # Keep this reference in sync with the Supabase CLI version below.
+      PG_PROVE_IMAGE: public.ecr.aws/supabase/pg_prove:3.36
     steps:
       - uses: actions/checkout@v4
+      - name: Restore DB image cache
+        id: db-image-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ runner.temp }}/ci-db-images.tar.gz
+          key: db-images-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.POSTGRES_IMAGE }}-${{ env.PG_PROVE_IMAGE }}
+      - name: Prepare PostgreSQL and pgTAP images
+        env:
+          CACHE_HIT: ${{ steps.db-image-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/ci-db-images.tar.gz"
+          if [[ "$CACHE_HIT" == true ]]; then
+            docker load --input "$archive"
+          else
+            for image in "$POSTGRES_IMAGE" "$PG_PROVE_IMAGE"; do
+              for attempt in 1 2 3; do
+                if docker pull "$image"; then
+                  break
+                fi
+                if [[ "$attempt" == 3 ]]; then
+                  exit 1
+                fi
+                sleep "$((attempt * 5))"
+              done
+            done
+            docker save "$POSTGRES_IMAGE" "$PG_PROVE_IMAGE" | gzip -1 > "$archive"
+          fi
+      - name: Save DB image cache
+        if: steps.db-image-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ runner.temp }}/ci-db-images.tar.gz
+          key: ${{ steps.db-image-cache.outputs.cache-primary-key }}
+      - name: Start PostgreSQL
+        run: |
+          docker run --pull=never --detach --name ci-postgres \
+            --publish 127.0.0.1:5432:5432 --env POSTGRES_PASSWORD=postgres "$POSTGRES_IMAGE"
+          for attempt in {1..20}; do
+            if docker exec ci-postgres pg_isready -q -U postgres -h 127.0.0.1; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo 'PostgreSQL did not become ready' >&2
+          exit 1
       - uses: pnpm/action-setup@v4
         with:
           version: 11.25.0
@@ -91,3 +129,9 @@ jobs:
         env:
           TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
         run: pnpm --filter @cloud-opencode/control-plane test
+      - name: Show PostgreSQL logs on failure
+        if: failure()
+        run: |
+          if docker container inspect ci-postgres >/dev/null 2>&1; then
+            docker logs ci-postgres
+          fi
