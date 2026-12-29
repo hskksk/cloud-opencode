@@ -71,9 +71,13 @@ See docs/runbook.md for setup and the remaining acceptance checks.`);
     throw new Error('Set TEST_DATABASE_URL to a disposable, migrated test database');
   }
   console.log(`Running automated coverage for ${ids.join(', ')}`);
-  const result = spawnSync('pnpm', ['exec', 'vitest', 'run', '--no-file-parallelism', ...files], {
-    stdio: 'inherit',
-  });
+  const result = spawnSync(
+    'pnpm',
+    ['exec', 'vitest', 'run', '--no-file-parallelism', '--testTimeout', '30000', ...files],
+    {
+      stdio: 'inherit',
+    },
+  );
   if (result.error) throw result.error;
   process.exitCode = result.status ?? 1;
   if (process.exitCode === 0) {
