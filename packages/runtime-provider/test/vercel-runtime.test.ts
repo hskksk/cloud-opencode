@@ -1,11 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Sandbox } from '@vercel/sandbox';
 import { DRIVE_META_PATH, parseDriveMeta } from '../src/bootstrap.js';
-import {
-  VercelSandboxBackend,
-  githubBrokeredRepositoryPathRegex,
-} from '../src/vercel-runtime-provider.js';
-import { verifyGithubProxyScope } from '../src/github-graphql-proxy.js';
+import { VercelSandboxBackend } from '../src/vercel-runtime-provider.js';
 import { ManualClock } from './helpers.js';
 
 const image = 'vcr.vercel.com/team/project/cloud-opencode-runtime:commit';
@@ -124,9 +120,7 @@ class FakeSdkSandbox {
   };
 }
 
-function makeBackend(
-  options: { opencodeGoApiKey?: string; githubToken?: string; controlPlaneUrl?: string } = {},
-) {
+function makeBackend(options: { opencodeGoApiKey?: string; githubToken?: string } = {}) {
   const sandboxes = new Map<string, FakeSdkSandbox>();
   const createParams: Array<Record<string, unknown>> = [];
   const deletedSnapshotIds: string[] = [];
@@ -141,7 +135,6 @@ function makeBackend(
       ? {}
       : { opencodeGoApiKey: options.opencodeGoApiKey }),
     ...(options.githubToken === undefined ? {} : { githubToken: options.githubToken }),
-    ...(options.controlPlaneUrl === undefined ? {} : { controlPlaneUrl: options.controlPlaneUrl }),
     sandboxSdk: {
       async get(params) {
         if (params.name === 'missing') throw apiError(404);
@@ -315,82 +308,6 @@ describe('VercelSandboxBackend mapping', () => {
         ],
       },
     });
-  });
-
-  it('brokers read-only REST for allowed repos and rejects all other API paths', async () => {
-    const f = makeBackend({ githubToken: 'gh-secret' });
-    await f.backend.create({
-      name: 'sandbox-1',
-      region: 'hnd1',
-      mounts: {},
-      tags: {},
-      timeoutMs: 60_000,
-      ports: [8080],
-      allowedDomains: ['api.github.com'],
-      githubAllowedRepositories: ['example/repo', 'bad repo'],
-      image,
-    });
-    expect(f.createParams[0]?.networkPolicy).toEqual({
-      allow: {
-        'api.github.com': [
-          {
-            match: {
-              method: ['GET'],
-              path: { regex: '^/repos/example/repo(?:/[a-zA-Z0-9_-]+)*/?$' },
-            },
-            transform: [{ headers: { authorization: 'Bearer gh-secret' } }],
-          },
-          { response: { statusCode: 403 } },
-        ],
-      },
-    });
-    const policy = f.createParams[0]?.networkPolicy as {
-      allow: Record<string, Array<{ match?: { path?: { regex?: string } } }>>;
-    };
-    const path = new RegExp(policy.allow['api.github.com']?.[0]?.match?.path?.regex ?? '');
-    expect(path.test('/repos/example/repo/issues/1')).toBe(true);
-    for (const other of [
-      '/repos/example/repo-other/issues',
-      '/repos/example/repo/../private/issues',
-      '/repos/example/repo/%2e%2e/private/issues',
-      '/repos/example/repo%2f..%2fprivate/issues',
-      '/graphql',
-    ]) {
-      expect(path.test(other)).toBe(false);
-    }
-  });
-
-  it('sends GraphQL through a scope signed for the sandbox and allowed repositories', async () => {
-    const f = makeBackend({ githubToken: 'gh-secret', controlPlaneUrl: 'https://cp.example' });
-    await f.backend.create({
-      name: 'sandbox-one',
-      region: 'hnd1',
-      mounts: {},
-      tags: {},
-      timeoutMs: 60_000,
-      ports: [8080],
-      allowedDomains: ['api.github.com'],
-      githubAllowedRepositories: ['example/repo'],
-      image,
-    });
-    const policy = f.createParams[0]?.networkPolicy as {
-      allow: Record<string, Array<{ forwardURL?: string }>>;
-    };
-    const forwardUrl = policy.allow['api.github.com']?.[0]?.forwardURL;
-    expect(forwardUrl).toMatch(/^https:\/\/cp\.example\/internal\/v1\/github-graphql\//);
-    expect(forwardUrl).not.toContain('gh-secret');
-    expect(
-      verifyGithubProxyScope('gh-secret', forwardUrl!.split('/').at(-1)!, 'sandbox-one'),
-    ).toEqual({ repositories: ['example/repo'], allowPrCreate: false });
-    expect(verifyGithubProxyScope('gh-secret', forwardUrl!.split('/').at(-1)!, 'other')).toBeNull();
-  });
-
-  it('allows Git push only when explicitly enabled and only for the selected repository', () => {
-    const readOnly = new RegExp(githubBrokeredRepositoryPathRegex('example/repo'));
-    const writable = new RegExp(githubBrokeredRepositoryPathRegex('example/repo', true));
-    expect(readOnly.test('/example/repo.git/git-receive-pack')).toBe(false);
-    expect(writable.test('/example/repo.git/git-receive-pack')).toBe(true);
-    expect(writable.test('/example/other.git/git-receive-pack')).toBe(false);
   });
 
   it('blocks uncredentialed opencode.ai paths when no brokered key is configured', async () => {

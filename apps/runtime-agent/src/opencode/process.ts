@@ -65,9 +65,6 @@ export function buildOpenCodeChildEnv(
 ): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(opencodeEnv)) {
-    if (key === 'GH_TOKEN' && value !== 'brokered-by-egress') {
-      continue;
-    }
     if ((FORBIDDEN_CHILD_ENV_KEYS as readonly string[]).includes(key)) {
       continue;
     }

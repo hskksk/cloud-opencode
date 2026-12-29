@@ -177,10 +177,6 @@ GitHub token と OpenCode Go API キーは Vercel の secret 環境変数に置�
 
 実装は `packages/runtime-provider/src/vercel-runtime-provider.ts` の `buildVercelNetworkPolicy` と `VercelSandboxBackend.create` が `Sandbox.create({ networkPolicy })` に渡す。Control Plane は `OPENCODE_GO_API_KEY` がある場合、runtime-agent 向けに `OPENCODE_API_KEY=brokered-by-egress` を placeholder として渡し、runtime-agent はそれを `opencode serve` の子プロセスへ渡す。実キーは Control Plane の Vercel secret にだけ存在する。GitHub は `GITHUB_TOKEN` を network policy にだけ渡し、Session の `buildEnsureRuntimeInput` が owner と `*` の `GITHUB_ALLOWED_REPOSITORIES` から `githubAllowedRepositories` を組み立てる。credential brokering が成立しない場合は一時的な server 側注入へ fallback せず、設計をレビューしてから扱いを決める。
 
-GitHub REST API では `GH_TOKEN=brokered-by-egress` を非秘密の placeholder として OpenCode に渡し、許可リポジトリの `/repos/{owner}/{repo}` 配下への GET にだけ実トークンを注入する。パスは英数字・ハイフン・アンダースコアのセグメントに限定し、未一致の API パスは 403 とする。GraphQL は Control Plane の中継に転送し、Vercel の Sandbox OIDC と Sandbox 名に結び付けた署名付き許可リストを検証する。`gh` 2.45 / 2.46 の Issue 一覧、PR 一覧、番号指定 PR 詳細と PR 作成に用いる既知の問い合わせだけを許可し、その他は拒否する。CLI のバージョン・オプションによっては非対応の問い合わせになるため、利用するバージョンで実機検証する。
-
-Git push は既定で無効。`GITHUB_ALLOW_PUSH=true` で許可リポジトリの `git-receive-pack` にもトークンを注入する。PR 作成も既定で無効であり、`GITHUB_ALLOW_PR_CREATE=true` で有効になる。PR 作成時は repository node ID を GitHub で解決して許可リストと照合し、同一リポジトリ内の head のみを許可する。両方とも実際の書き込みにはトークン側の権限も必要。対応する作成操作は `gh pr create --head <branch> --base <base> --title <title> --body <body>` の基本形であり、ラベル・レビュアー等の追加 mutation や別フォークを head にする PR は未対応。中継には Control Plane の `VERCEL_PROJECT_ID` が必要。
-
 GitHub token は必要 repository への内容 read に限定し、許可リストと network path matcher の両方で対象を制限する。OpenCode Go は Workspace の API キー / service account を使い、選択した Go plan がその key 種別を cover すること、利用上限、privacy 設定を確認する。clone 完了後に GitHub transform を削除する live policy 更新は、更新が live / saved で非原子的な点を検証したうえで MVP の追加 hardening とする。初版は対象 repository 以外には token を注入しない rule を必須とし、clone 後の fetch / pull の認証は保証しない。
 
 Vercel / Supabase を東京に配置しても、LLM 側の処理 region・model 別の保持期間まで東京になるとは限らないため、OpenCode Go の model 別 privacy / retention を別のデータ所在条件として確認する。

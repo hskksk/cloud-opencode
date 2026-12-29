@@ -102,9 +102,6 @@ importers:
       '@vercel/queue':
         specifier: 0.12.1
         version: 0.12.1
-      '@vercel/sandbox':
-        specifier: 5.4.0
-        version: 5.4.0
       drizzle-orm:
         specifier: 0.45.4
         version: 0.45.4(postgres@4.3.0)

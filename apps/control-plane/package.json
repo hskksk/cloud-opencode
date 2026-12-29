@@ -26,7 +26,6 @@
     "@supabase/supabase-js": "2.120.1",
     "@vercel/functions": "4.0.4",
     "@vercel/queue": "0.12.1",
-    "@vercel/sandbox": "5.4.0",
     "drizzle-orm": "0.45.4",
     "hono": "5.0.3",
     "zod": "4.6.7"

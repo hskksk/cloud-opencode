@@ -38,7 +38,6 @@
 | `CURSOR_SIGNING_SECRET` | Vercel secret | 一覧 cursor 署名（未指定時は `API_KEY_PEPPER`） |
 | `SUPABASE_URL` / `SUPABASE_SECRET_KEY` | Vercel secret | Realtime Broadcast（任意） |
 | `OPENCODE_GO_API_KEY` / `GITHUB_TOKEN` | Vercel secret | egress brokering 元（Sandbox へ渡さない） |
-| `GITHUB_ALLOW_PUSH` / `GITHUB_ALLOW_PR_CREATE` | Vercel 環境変数 | `true` の場合にそれぞれ許可リポジトリへの push / PR 作成を有効化。既定は `false`。トークンにも対応する権限が必要 |
 | `SANDBOX_IMAGE` | Vercel | 本番では GitHub Actions が公開した VCR イメージの `:latest` 参照 |
 | `RATE_LIMIT_PER_MINUTE` / `RATE_LIMIT_WRITE_PER_MINUTE` | Vercel | owner 単位 rate limit（既定 600 / 120、0 で無効） |
 | `LOG_LEVEL` | Vercel | JSON logger の出力下限（既定 `info`） |
