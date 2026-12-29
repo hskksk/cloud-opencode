@@ -1,19 +1,19 @@
 # cloud-opencode
 
-OpenCode を使い捨ての実行エンジンとして扱うセッション管理 API の PoC / MVP 実装です。設計は
-[docs/design-doc.md](docs/design-doc.md)、公開契約は [docs/openapi.yaml](docs/openapi.yaml)、作業分割は
-[docs/development-plan.md](docs/development-plan.md) を参照してください。Vercel / Supabase の
+Cloud OpenCode は Vercel Sandbox と Drive 上で OpenCode の Turn を実行するセッション管理 API です。
+現在の仕様は [システム仕様](docs/design-doc.md)、公開契約は [OpenAPI](docs/openapi.yaml)、運用手順は
+[ランブック](docs/runbook.md) を参照してください。開発の経緯は
+[開発計画](docs/development-plan.md) に記録しています。Vercel / Supabase の
 インフラ管理は [docs/terraform-design.md](docs/terraform-design.md) と
 [docs/terraform-plan.md](docs/terraform-plan.md) を参照してください。
 
-このリポジトリの T00〜T02 は次の基盤を提供します。
-
-| ディレクトリ                 | パッケージ                  | 内容                                                                                              |
-| ---------------------------- | --------------------------- | ------------------------------------------------------------------------------------------------- |
-| `packages/contracts`         | `@cloud-opencode/contracts` | ID、公開 API DTO、OpenCode V2 envelope、SSE、内部 callback、Problem、cursor の型と Zod validation |
-| `packages/domain`            | `@cloud-opencode/domain`    | Volume / Runtime / Turn の状態機械、Session phase 導出、操作・callback・復旧の純粋な規則          |
-| `supabase/`                  | -                           | T03 以降で実装する Supabase schema / migration                                                    |
-| `packages/opencode-adapter/` | -                           | T05 以降で実装する OpenCode V2 Adapter                                                            |
+| ディレクトリ         | 内容                                                             |
+| -------------------- | ---------------------------------------------------------------- |
+| `apps/control-plane` | 公開 API、非同期 worker、SSE Relay、Reaper                       |
+| `apps/runtime-agent` | Turn の実行、OpenCode 管理、イベントと Drive の永続化            |
+| `apps/console`       | セッションと会話の Web クライアント                              |
+| `packages/`          | 共有契約、状態判定、DB アクセス、OpenCode と Vercel のアダプター |
+| `supabase/`          | DB migrations と権限・制約テスト                                 |
 
 ## 前提環境
 
@@ -76,37 +76,13 @@ PoC では共有 package の `exports` を TypeScript source (`./src/index.ts`) 
     filter / sort / sessionId を payload に含み、改変・別 scope を `INVALID_CURSOR` にする）
   - journal 用の `Last-Event-ID` 優先解決と、`after` / `earliestSeq` / `lastSeq` から
     `INVALID_CURSOR` / `JOURNAL_EXPIRED` を判定する純粋関数
-- `src/internal.ts`: Runtime generation、`agentSeq`、公開 `seq`、ready / heartbeat / prompt-accepted /
-  events batch / idle の内部 callback DTO、連続 `agentSeq` の検証、terminal event が batch 末尾である
-  ことの検査ヘルパー
+- `src/internal.ts`: Agent の内部 callback、イベントバッチと世代の検証。
 
 ## packages/domain
 
-DB や SDK に依存しない純粋関数です。状態遷移は `{ ok: true, state }` または
-`{ ok: false, code, state }` を返し、Turn は副作用の種類（`cancel_dispatch_operation`,
-`register_interrupt_operation`, `append_event` など）を `effects` として返します。
-
-- `volume.ts`: `provisioning / ready / error / deleting / deleted`。Drive の自動期限切れ状態は持たない
-- `runtime.ts`: `starting / ready / busy / error / stopping / stopped` と停止理由
-  （idle / manual / delete / cancel / recovery）ごとの遷移
-- `turn.ts`: 公開 status（`pending / running / aborting / completed / failed / aborted`）と内部
-  `dispatch_state`（`queued / dispatching / accepted / reconciling`）、終端不変条件。
-  - `queued` の abort だけが即 `aborted`
-  - `dispatching / reconciling` の abort は `aborting` にして reconcile 結果を待つ
-  - prompt-accepted は pending を `running`、aborting を維持して interrupt を要求、終端済みは
-    `turn.started` を追加せず `drain_only` を返す
-  - success / failure / interrupt の終端 CAS は最初の終端を維持し、以後の event で上書きしない
-  - `shutdown / superseded / inactivity` 等、自前 abort operation と一致しない interrupt は
-    `ABORT_OPERATION_MISMATCH` として終端しない
-- `session.ts`:
-  - `deriveSessionPhase` は §8.4 の優先順（deleting → provisioning → error → starting → busy →
-    stopping → idle → stopped）
-  - send / start / stop / update / delete / abort の可否と拒否 code
-  - deleting 中は現行 generation の callback を通しつつ `preserveDeleting = true`、generation は進めない
-  - 古い generation の callback を fencing し、idle 停止条件を判定する
-- `recovery.ts`: `opencode_session_state`（`uninitialized / creating / ready / recovery_required`）、
-  `turn_reconciliations`（`pending / draining / complete / error`）、quarantine drain の結果。
-  cursor 未確定時は Turn を failed / aborted にしても `recovery_required` を維持し新規 prompt を拒否する
+DB や SDK に依存しない状態判定と遷移規則を提供します。公開 Session phase と送信可否は
+`session.ts`、Turn の状態・実行結果は `turn.ts`、Drive と回収の状態は `volume.ts` と
+`recovery.ts` を参照してください。[データモデルと状態仕様](docs/design/data-model.md)
 
 ## セッションクライアント
 
@@ -125,5 +101,5 @@ DB や SDK に依存しない純粋関数です。状態遷移は `{ ok: true, s
 MVP hardening の運用手順は [docs/runbook.md](docs/runbook.md) にまとめています。API key の
 発行・rotation・失効は `scripts/manage-api-key.ts`、監視 alert は `scripts/ops-alerts.ts`
 を使います（`DIRECT_DATABASE_URL` が必要）。CI は `.github/workflows/ci.yml` で
-typecheck / lint / format / unit test と、Postgres service container での migration・
+typecheck / lint / format / unit test と、一時 PostgreSQL での migration・
 pgTAP・DB integration test を実行します。

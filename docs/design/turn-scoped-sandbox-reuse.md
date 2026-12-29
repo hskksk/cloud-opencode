@@ -1,5 +1,7 @@
 # Turn-scoped Sandbox の停止保持・再利用 設計メモ
 
+> **設計履歴**。この文書は検討・実装当時の記録です。現在の動作と設定は [システム仕様](../design-doc.md) を参照してください。
+
 Status: 実装済み（Vercel 実環境での受け入れ検証前）
 
 [Turn-scoped Sandbox 再設計](turn-scoped-sandbox.md) ｜
