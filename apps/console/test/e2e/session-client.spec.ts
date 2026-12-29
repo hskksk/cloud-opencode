@@ -110,11 +110,9 @@ test('authenticates, creates, retries, reconnects, reads, edits, aborts and dele
   await page.reload();
   await expect(page.getByText('日本語の応答です。', { exact: true })).toHaveCount(1);
   await details.click();
-  await page.getByRole('button', { name: '停止', exact: true }).click();
-  await expect(page.getByRole('button', { name: '起動して履歴を読む' })).toBeVisible();
   expect((await metrics()).history).toBe(0);
   await expect(page.getByText('vol_BROWSER')).toBeVisible();
-  await page.getByRole('button', { name: '起動して履歴を読む' }).click();
+  await page.getByRole('button', { name: '会話履歴を取得' }).click();
   await expect(page.getByText('保存済みの応答。', { exact: true })).toHaveCount(1);
   await expect(page.getByText('日本語の応答です。', { exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: '以前の会話を取得' }).click();
@@ -127,7 +125,6 @@ test('authenticates, creates, retries, reconnects, reads, edits, aborts and dele
   await expect(page.getByRole('heading', { name: '更新後の名前' })).toBeVisible();
   await prompt.fill('中断の競合');
   await page.getByRole('button', { name: '送信 ↑', exact: true }).click();
-  await expect(page.getByRole('button', { name: '停止', exact: true })).toBeDisabled();
   await expect(page.locator('#trn_BROWSER3').getByText('日本語の', { exact: true })).toBeVisible();
   await page.getByRole('link', { name: 'Cloud OpenCode', exact: true }).click();
   await expect(page).toHaveURL(/\/sessions$/);
@@ -145,13 +142,7 @@ test('authenticates, creates, retries, reconnects, reads, edits, aborts and dele
   await expect(
     page.locator('#trn_BROWSER3').getByRole('status').filter({ hasText: '完了' }),
   ).toBeVisible();
-  expect(await metrics()).toMatchObject({ aborts: 1, stops: 1 });
-
-  await page.getByRole('button', { name: '停止', exact: true }).click();
-  const start = page.getByRole('button', { name: '起動', exact: true });
-  await expect(start).toBeEnabled();
-  await start.click();
-  await expect(page.getByText('Runtime の起動を受け付けました。')).toBeVisible();
+  expect(await metrics()).toMatchObject({ aborts: 1 });
 
   await prompt.fill('復旧要求');
   await page.getByRole('button', { name: '送信 ↑', exact: true }).click();
@@ -187,4 +178,69 @@ test('authenticates, creates, retries, reconnects, reads, edits, aborts and dele
   await expect(page).toHaveURL(/\/login/);
   expect((await context.request.get('/api/control/sessions')).status()).toBe(401);
   expect(errors).toEqual([]);
+});
+
+test('scoped history failure leaves stopped Sessions ready for a new Turn', async ({
+  page,
+  context,
+}) => {
+  const name = 'authjs.session-token';
+  const value = await encode({
+    secret: fixtureSecret,
+    salt: name,
+    maxAge: 600,
+    token: { githubId: '42', csrf: 'fixture-csrf', authorizedUntil: Date.now() + 600_000 },
+  });
+  await context.addCookies([{ name, value, url: consoleUrl, httpOnly: true, sameSite: 'Lax' }]);
+  const id = 'ses_SCOPEDbrowser';
+  let phase = 'stopping';
+  const session = {
+    id,
+    ownerId: 'own_fixture',
+    title: 'Scoped browser Session',
+    opencodeSessionId: 'ses_opencode',
+    activeTurnId: null,
+    agent: null,
+    model: null,
+    source: null,
+    network: { domains: [] },
+    volume: { id: 'vol_fixture', provider: 'vercel_drive', expiresAt: null, lastPersistedAt: null },
+    metadata: {},
+    createdAt: '2026-12-27T00:00:00Z',
+    updatedAt: '2026-12-27T00:00:00Z',
+    lastActivityAt: null,
+  };
+  await page.route(new RegExp(`/api/control/sessions/${id}(?:/|[?]|$)`), async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/turns')) return route.fulfill({ json: { items: [], nextCursor: null } });
+    if (path.endsWith('/messages'))
+      return route.fulfill({
+        status: 503,
+        json: {
+          type: 'about:blank',
+          title: 'HISTORY_UNAVAILABLE',
+          status: 503,
+          code: 'HISTORY_UNAVAILABLE',
+          requestId: 'req_history',
+        },
+      });
+    return route.fulfill({ json: { ...session, phase } });
+  });
+  await page.goto(`/sessions/${id}`);
+  await expect(page.getByRole('heading', { name: session.title })).toBeVisible();
+  const prompt = page.getByRole('textbox', { name: 'OpenCode への指示' });
+  const send = page.getByRole('button', { name: '送信 ↑', exact: true });
+  await prompt.fill('次の Turn');
+  await expect(send).toBeDisabled();
+  phase = 'stopped';
+  await page.reload();
+  await expect(prompt).toBeVisible();
+  await prompt.fill('次の Turn');
+  await expect(send).toBeEnabled();
+  await expect(page.getByRole('button', { name: '起動して履歴を読む' })).toHaveCount(0);
+  await page.getByRole('button', { name: '会話履歴を取得' }).click();
+  await expect(
+    page.getByRole('alert').filter({ hasText: '会話履歴を取得できません' }),
+  ).toBeVisible();
+  await expect(send).toBeEnabled();
 });

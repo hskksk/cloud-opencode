@@ -2,7 +2,7 @@ begin;
 
 create extension if not exists pgtap with schema extensions;
 
-select extensions.plan(29);
+select extensions.plan(34);
 
 -- Setup as migration/admin role (postgres has BYPASSRLS locally).
 insert into control.owners (id, name) values
@@ -23,10 +23,11 @@ insert into control.runtimes (id, session_id, owner_id, generation, provider, st
   ('rtm_b1', 'ses_b', 'own_b', 1, 'vercel_sandbox', 'ready');
 
 insert into control.turns (
+  deadline_at,
   id, session_id, owner_id, status, dispatch_state, input_text, opencode_user_message_id
 ) values
-  ('trn_1', 'ses_a', 'own_a', 'pending', 'queued', 'one', 'msg_1'),
-  ('trn_b1', 'ses_b', 'own_b', 'pending', 'queued', 'b', 'msg_b1');
+  (now(), 'trn_1', 'ses_a', 'own_a', 'pending', 'queued', 'one', 'msg_1'),
+  (now(), 'trn_b1', 'ses_b', 'own_b', 'pending', 'queued', 'b', 'msg_b1');
 
 insert into control.idempotency_keys (owner_id, method, path, key, request_hash) values
   ('own_a', 'POST', '/v1/sessions', 'k1', 'hash1'),
@@ -42,8 +43,9 @@ insert into control.outbox_events (id, operation_id, topic, payload) values
 select extensions.throws_ok(
   $$
     insert into control.turns (
+      deadline_at,
       id, session_id, owner_id, status, dispatch_state, input_text, opencode_user_message_id
-    ) values ('trn_dup1', 'ses_a', 'own_a', 'pending', 'queued', 'two', 'msg_2')
+    ) values (now(), 'trn_dup1', 'ses_a', 'own_a', 'pending', 'queued', 'two', 'msg_2')
   $$,
   '23505',
   'duplicate key value violates unique constraint "turns_one_active_per_session_idx"',
@@ -64,8 +66,9 @@ select extensions.lives_ok(
 select extensions.lives_ok(
   $$
     insert into control.turns (
+      deadline_at,
       id, session_id, owner_id, status, dispatch_state, input_text, opencode_user_message_id
-    ) values ('trn_2', 'ses_a', 'own_a', 'pending', 'queued', 'two', 'msg_2')
+    ) values (now(), 'trn_2', 'ses_a', 'own_a', 'pending', 'queued', 'two', 'msg_2')
   $$,
   'new active Turn succeeds after previous Turn is terminal'
 );
@@ -140,9 +143,10 @@ select extensions.lives_ok(
 select extensions.throws_ok(
   $$
     insert into control.turns (
+      deadline_at,
       id, session_id, owner_id, runtime_id, runtime_generation,
       status, dispatch_state, input_text, opencode_user_message_id
-    ) values ('trn_cross', 'ses_a', 'own_a', 'rtm_b1', 1, 'pending', 'queued', 'x', 'msg_x')
+    ) values (now(), 'trn_cross', 'ses_a', 'own_a', 'rtm_b1', 1, 'pending', 'queued', 'x', 'msg_x')
   $$,
   '23503',
   'insert or update on table "turns" violates foreign key constraint "turns_runtime_session_fkey"',
@@ -349,6 +353,66 @@ select extensions.lives_ok(
     delete from control.turns where id = 'trn_2'
   $$,
   'Turn delete succeeds after clearing active_turn_id'
+);
+
+select extensions.throws_ok(
+  $$
+    update control.managed_sessions
+    set recover_turn_id = 'trn_b1', db_dirty = true
+    where id = 'ses_a'
+  $$,
+  '23503',
+  'insert or update on table "managed_sessions" violates foreign key constraint "managed_sessions_recovery_turn_fkey"',
+  'recovery cannot reference a Turn from another Session'
+);
+
+select extensions.lives_ok(
+  $$
+    insert into control.turns (
+      execution_mode,
+      id, session_id, owner_id, runtime_id, runtime_generation,
+      status, ended_at, input_text, opencode_user_message_id
+    ) values
+      ('legacy', 'trn_legacy_a', 'ses_a', 'own_a', 'rtm_a1', 1, 'completed', now(), 'a', 'legacy_a'),
+      ('legacy', 'trn_legacy_b', 'ses_a', 'own_a', 'rtm_a1', 1, 'completed', now(), 'b', 'legacy_b')
+  $$,
+  'archived legacy Turns may share a Runtime without a scoped deadline'
+);
+
+select extensions.lives_ok(
+  $$
+    insert into control.turns (
+      id, session_id, owner_id, runtime_id, runtime_generation, execution_mode,
+      deadline_at, status, ended_at, input_text, opencode_user_message_id
+    ) values (
+      'trn_scoped_a', 'ses_a', 'own_a', 'rtm_a2', 2, 'scoped',
+      now(), 'completed', now(), 'a', 'scoped_a'
+    )
+  $$,
+  'a scoped Turn can reserve a Runtime with a matching generation'
+);
+
+select extensions.throws_ok(
+  $$
+    insert into control.turns (
+      id, session_id, owner_id, runtime_id, runtime_generation, execution_mode,
+      deadline_at, input_text, opencode_user_message_id
+    ) values ('trn_scoped_b', 'ses_a', 'own_a', 'rtm_a2', 2, 'scoped', now(), 'b', 'scoped_b')
+  $$,
+  '23505',
+  'duplicate key value violates unique constraint "turns_scoped_runtime_idx"',
+  'another scoped Turn cannot reuse that Runtime'
+);
+
+select extensions.throws_ok(
+  $$
+    insert into control.turns (
+      id, session_id, owner_id, execution_mode, status, input_text, opencode_user_message_id
+    ) values ('trn_legacy_active', 'ses_a', 'own_a', 'legacy', 'pending', 'old path', 'legacy_c')
+  $$,
+  '23514',
+  'new row for relation "turns" violates check constraint "turns_execution_mode_check"',
+  'legacy execution cannot accept an active Turn'
 );
 
 select * from extensions.finish();

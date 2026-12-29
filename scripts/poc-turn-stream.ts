@@ -78,6 +78,7 @@ export async function followTurn(
   open: (lastSeq: number | null) => Promise<Response>,
   signal: AbortSignal,
   write: (text: string) => void,
+  onEvent?: (event: SseEvent) => void,
 ): Promise<TurnTerminalData & { text: string; providerFailure: ProviderFailure | null }> {
   let lastSeq: number | null = null;
   let providerFailure: ProviderFailure | null = null;
@@ -103,6 +104,7 @@ export async function followTurn(
         if (seq === null || seq <= (lastSeq ?? -1)) continue;
         if (seq !== (lastSeq ?? -1) + 1) throw new Error('SSE journal gap');
         lastSeq = seq;
+        if (event) onEvent?.(event);
 
         switch (event?.event) {
           case 'opencode.event':

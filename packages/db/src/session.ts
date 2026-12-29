@@ -1,17 +1,9 @@
 import { and, desc, eq, isNull, lt, or, sql } from 'drizzle-orm';
+import { generateSessionId, generateVolumeId, type TurnStatus } from '@cloud-opencode/contracts';
 import {
-  generateSessionId,
-  generateVolumeId,
-  type FailureReason,
-  type RuntimeId,
-  type RuntimeState,
-  type TurnId,
-  type TurnStatus,
-} from '@cloud-opencode/contracts';
-import {
-  deriveSessionPhase,
+  deriveScopedPhase,
+  type ScopedCleanupStep,
   type OpencodeSessionState,
-  type TurnDispatchState,
   type VolumeState,
 } from '@cloud-opencode/domain';
 import { withAppOwnerScope, type Db, type DbTransaction } from './client.js';
@@ -19,6 +11,7 @@ import { DbError } from './errors.js';
 import { beginIdempotency, completeIdempotency } from './idempotency.js';
 import { lockSessionForUpdate } from './locks.js';
 import { enqueueOperationInTransaction, type EnqueuedOperation } from './operations.js';
+import { getScopedReconciliation } from './turn.js';
 import {
   managedSessions,
   operations,
@@ -79,7 +72,7 @@ export interface SessionDetail {
   runtime: RuntimeRow | null;
   activeTurn: TurnRow | null;
   hasIncompleteReconciliation: boolean;
-  phase: ReturnType<typeof deriveSessionPhase>;
+  phase: ReturnType<typeof deriveScopedPhase>;
 }
 
 export interface UpdateSessionInput {
@@ -336,26 +329,14 @@ export async function getSessionDetail(
       .limit(1);
     const hasIncompleteReconciliation = reconciliationRows.length > 0;
 
-    const phase = deriveSessionPhase({
-      deletingAt: session.deletingAt ? session.deletingAt.toISOString() : null,
-      volumeState: volume ? (volume.state as VolumeState) : null,
+    const phase = deriveScopedPhase({
+      deletingAt: session.deletingAt?.toISOString() ?? null,
+      volumeState: (volume?.state as VolumeState | undefined) ?? null,
       opencodeSessionState: session.opencodeSessionState as OpencodeSessionState,
-      currentRuntime: runtime
-        ? {
-            id: runtime.id as RuntimeId,
-            generation: runtime.generation,
-            state: runtime.state as RuntimeState,
-          }
-        : null,
-      activeTurn: activeTurn
-        ? {
-            id: activeTurn.id as TurnId,
-            status: activeTurn.status as TurnStatus,
-            dispatchState: activeTurn.dispatchState as TurnDispatchState,
-            failureReason: activeTurn.failureReason as FailureReason | null,
-            endedAt: activeTurn.endedAt ? activeTurn.endedAt.toISOString() : null,
-          }
-        : null,
+      activeTurnStatus: (activeTurn?.status as TurnStatus | undefined) ?? null,
+      hasRuntimeReservation: session.currentRuntimeId !== null,
+      cleanupStep: session.cleanupStep as ScopedCleanupStep | null,
+      reconciliation: await getScopedReconciliation(tx, session),
     });
 
     return {

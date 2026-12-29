@@ -18,6 +18,7 @@ const events: VolumeEvent[] = [
 const allowed: Record<string, VolumeState> = {
   'provisioning:provisioned': 'ready',
   'provisioning:provision_failed': 'error',
+  'provisioning:start_delete': 'deleting',
   'error:retry_provision': 'provisioning',
   'error:start_delete': 'deleting',
   'ready:loss_detected': 'error',

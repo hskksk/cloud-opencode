@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import {
   checkTerminalEventPlacement,
@@ -9,18 +10,21 @@ import {
   type TurnStatus,
 } from '@cloud-opencode/contracts';
 import {
+  isTurnTerminal,
   transitionTurn,
+  type ScopedTerminal,
   type TurnDispatchState,
   type TurnMachineState,
 } from '@cloud-opencode/domain';
 import { withAppOwnerScope, type Db, type DbTransaction } from './client.js';
 import { DbError } from './errors.js';
 import { acquireJournalLocks, type JournalLocks } from './locks.js';
-import { enqueueOperationInTransaction, type EnqueueOperationInput } from './operations.js';
+import { enqueueOperationInTransaction } from './operations.js';
 import {
   managedSessions,
   runtimes,
   turnEvents,
+  turnReconciliations,
   turns,
   type ManagedSessionRow,
   type RuntimeRow,
@@ -87,7 +91,6 @@ export interface AgentBatchInput {
   } | null;
   failureReason?: FailureReason | null;
   failureDetail?: Record<string, unknown> | null;
-  followUpOperations?: FollowUpOperation[];
 }
 
 export interface TerminalJournalPayload {
@@ -101,7 +104,6 @@ export interface TerminalOutcome {
   turn: TurnRow;
   session: ManagedSessionRow;
   runtime: RuntimeRow | null;
-  operations: Awaited<ReturnType<typeof enqueueOperationInTransaction>>[];
 }
 
 export interface AgentBatchResult {
@@ -113,36 +115,9 @@ export interface AgentBatchResult {
   lastSeq: number;
   turn: TurnRow;
   insertedEvents: TurnEventRow[];
+  finish?: Awaited<ReturnType<typeof enqueueOperationInTransaction>>;
   terminal: TerminalOutcome | null;
 }
-
-export interface TerminalJournalInput {
-  ownerId: string;
-  turnId: string;
-  sessionId?: string | null;
-  runtimeId?: string | null;
-  status: TerminalEventStatus;
-  failureReason?: FailureReason | null;
-  failureDetail?: Record<string, unknown> | null;
-  endedAt?: Date;
-  eventId?: string;
-  opencodeEndCursor?: DurableCursor | null;
-  followUpOperations?: FollowUpOperation[];
-}
-
-export interface TerminalJournalResult {
-  applied: boolean;
-  duplicate: boolean;
-  ignored: boolean;
-  reason?: 'TURN_ALREADY_TERMINAL';
-  event: TurnEventRow | null;
-  turn: TurnRow;
-  session: ManagedSessionRow | null;
-  lastSeq: number;
-  terminal: TerminalOutcome | null;
-}
-
-export type FollowUpOperation = Omit<EnqueueOperationInput, 'ownerId'>;
 
 const DEFAULT_JOURNAL_TTL_HOURS = 24;
 
@@ -225,8 +200,8 @@ async function finalizeTerminalInTransaction(
     lastAgentSeq: number;
     eventId: string;
     opencodeEndCursor: DurableCursor | null;
-    followUpOperations: FollowUpOperation[];
     options: JournalWriterOptions;
+    scopedRelease: { dirty: boolean; recoverTurnId: string | null };
   },
 ): Promise<TerminalOutcome> {
   const { status, failureReason, failureDetail, endedAt, terminalSeq, lastAgentSeq } = input;
@@ -298,6 +273,13 @@ async function finalizeTerminalInTransaction(
     .update(managedSessions)
     .set({
       activeTurnId: null,
+      currentRuntimeId: null,
+      cleanupStep: null,
+      cleanupSince: null,
+      cleanupError: null,
+      nextProbeAt: null,
+      dbDirty: input.scopedRelease.dirty,
+      recoverTurnId: input.scopedRelease.recoverTurnId,
       version: sql`${managedSessions.version} + 1`,
       lastActivityAt: endedAt,
       updatedAt: endedAt,
@@ -335,28 +317,12 @@ async function finalizeTerminalInTransaction(
   if (locks.runtime) {
     const runtimeRows = await tx
       .update(runtimes)
-      .set({ state: 'ready', updatedAt: endedAt })
-      .where(
-        and(
-          eq(runtimes.id, locks.runtime.id),
-          eq(runtimes.ownerId, ownerId),
-          eq(runtimes.state, 'busy'),
-        ),
-      )
+      .set({ endedAt, updatedAt: endedAt })
+      .where(and(eq(runtimes.id, locks.runtime.id), eq(runtimes.ownerId, ownerId)))
       .returning();
     if (runtimeRows[0]) {
       updatedRuntime = runtimeRows[0];
     }
-  }
-
-  const operations: TerminalOutcome['operations'] = [];
-  for (const followUp of input.followUpOperations) {
-    const enqueued = await enqueueOperationInTransaction(tx, {
-      ...followUp,
-      ownerId,
-      sessionId: followUp.sessionId ?? sessionId,
-    });
-    operations.push(enqueued);
   }
 
   return {
@@ -364,8 +330,210 @@ async function finalizeTerminalInTransaction(
     turn: updatedTurn,
     session: updatedSession,
     runtime: updatedRuntime,
-    operations,
   };
+}
+
+type ScopedFinishCause =
+  'execution' | 'abort' | 'delete' | 'timeout' | 'lost' | 'startup' | 'journal';
+
+interface ScopedFinishInput {
+  ownerId: string;
+  turnId: string;
+  sessionId?: string;
+  runtimeId?: string;
+  runtimeGeneration?: number;
+  cause: ScopedFinishCause;
+  candidate?: ScopedTerminal;
+}
+
+function assertScopedActive(locks: JournalLocks): void {
+  const { turn, session, runtime } = locks;
+  if (
+    turn.executionMode !== 'scoped' ||
+    session.activeTurnId !== turn.id ||
+    session.currentRuntimeId !== turn.runtimeId ||
+    (runtime && runtime.generation !== turn.runtimeGeneration)
+  ) {
+    throw new DbError('RUNTIME_NOT_CURRENT', 'Scoped Turn reservation is no longer current');
+  }
+}
+
+async function requestFinishLocked(
+  tx: DbTransaction,
+  locks: JournalLocks,
+  input: ScopedFinishInput,
+  observation?: { lastSeq: number; lastAgentSeq: number; cursor: DurableCursor },
+) {
+  assertScopedActive(locks);
+  const { turn, session } = locks;
+  if (session.cleanupStep === 'blocked') {
+    throw new DbError('SESSION_RECOVERY_REQUIRED', 'Scoped cleanup is blocked');
+  }
+  const candidate = turn.resultStatus === null ? input.candidate : undefined;
+  const [updatedTurn] = await tx
+    .update(turns)
+    .set({
+      finishCause: candidate ? input.cause : (turn.finishCause ?? input.cause),
+      status:
+        turn.resultStatus === null &&
+        !observation &&
+        (input.cause === 'timeout' || input.cause === 'abort' || input.cause === 'delete')
+          ? 'aborting'
+          : undefined,
+      resultStatus: candidate?.status,
+      resultReason: candidate?.failureReason,
+      ...(observation && {
+        resultCursor: observation.cursor,
+        lastSeq: observation.lastSeq,
+        lastAgentSeq: observation.lastAgentSeq,
+      }),
+      updatedAt: sql`clock_timestamp()`,
+    })
+    .where(eq(turns.id, turn.id))
+    .returning();
+  if (!updatedTurn) throw new DbError('TURN_NOT_FOUND');
+
+  if (session.cleanupStep === null) {
+    await tx
+      .update(managedSessions)
+      .set({
+        cleanupStep: 'drain',
+        cleanupSince: sql`clock_timestamp()`,
+        nextProbeAt: sql`clock_timestamp()`,
+        version: session.version + 1,
+        updatedAt: sql`clock_timestamp()`,
+      })
+      .where(eq(managedSessions.id, session.id));
+  }
+  const finish = await enqueueOperationInTransaction(tx, {
+    ownerId: turn.ownerId,
+    type: 'turn.finish',
+    sessionId: session.id,
+    turnId: turn.id,
+    runtimeGeneration: turn.runtimeGeneration,
+    dedupeKey: `turn.finish:${turn.id}`,
+  });
+  return { turn: updatedTurn, finish };
+}
+
+export async function requestFinish(tx: DbTransaction, input: ScopedFinishInput) {
+  const locks = await acquireJournalLocks(tx, input);
+  if (locks.turn.executionMode !== 'scoped' || isTurnTerminal(locks.turn.status as TurnStatus))
+    return null;
+  if (
+    (input.runtimeId !== undefined && input.runtimeId !== locks.turn.runtimeId) ||
+    (input.runtimeGeneration !== undefined &&
+      input.runtimeGeneration !== locks.turn.runtimeGeneration)
+  ) {
+    throw new DbError('RUNTIME_NOT_CURRENT', 'Scoped finish target no longer matches');
+  }
+  return requestFinishLocked(tx, locks, input);
+}
+
+type ScopedReleaseEvidence =
+  | { kind: 'unused' }
+  | {
+      kind: 'verified';
+      runtimeId: string;
+      generation: number;
+      sandboxSessionId: string | null;
+      sandboxStopped: true;
+      driveReleased: true;
+      creationRuledOut?: true;
+    };
+
+export interface FinalizeScopedTurnInput {
+  ownerId: string;
+  sessionId: string;
+  turnId: string;
+  release: ScopedReleaseEvidence;
+  flushConfirmed: boolean;
+  runtimeLifetimeExceeded?: boolean;
+  runtimeCrashed?: boolean;
+  promptNotSent?: boolean;
+}
+
+export async function finalizeScopedTurn(
+  tx: DbTransaction,
+  input: FinalizeScopedTurnInput,
+  options: JournalWriterOptions = {},
+): Promise<TerminalOutcome | null> {
+  const locks = await acquireJournalLocks(tx, input);
+  const { turn, session, runtime } = locks;
+  if (turn.executionMode !== 'scoped') throw new DbError('ILLEGAL_TRANSITION');
+  if (isTurnTerminal(turn.status as TurnStatus)) return null;
+  assertScopedActive(locks);
+  const release = input.release;
+  const unused = release.kind === 'unused';
+  if (
+    session.cleanupStep !== 'verify' ||
+    (unused
+      ? turn.createRequestedAt !== null || runtime?.sandboxSessionId != null
+      : !runtime ||
+        release.runtimeId !== runtime.id ||
+        release.generation !== runtime.generation ||
+        release.sandboxSessionId !== runtime.sandboxSessionId ||
+        !release.sandboxStopped ||
+        !release.driveReleased)
+  ) {
+    throw new DbError('ILLEGAL_TRANSITION', 'Scoped Sandbox release has not been verified');
+  }
+  const promptNotSent = unused || input.promptNotSent === true;
+  const cursor = input.flushConfirmed ? turn.resultCursor : null;
+  const needsTurnRecovery = !promptNotSent && cursor === null;
+  const dbDirty = session.dbDirty || (!promptNotSent && (!input.flushConfirmed || cursor === null));
+  const needsAnotherRecovery =
+    needsTurnRecovery && session.recoverTurnId !== null && session.recoverTurnId !== turn.id;
+
+  let status = (turn.resultStatus ?? 'failed') as TerminalEventStatus;
+  let failureReason = (turn.resultReason ?? 'internal_error') as FailureReason | null;
+  if (input.runtimeLifetimeExceeded || input.runtimeCrashed) {
+    status = 'failed';
+    failureReason = input.runtimeLifetimeExceeded ? 'runtime_lifetime_exceeded' : 'runtime_crashed';
+  } else if (status === 'completed' && cursor === null) {
+    status = 'failed';
+    failureReason = 'journal_sync_failed';
+  }
+  if (status !== 'failed') failureReason = null;
+  if (needsTurnRecovery) {
+    await tx
+      .insert(turnReconciliations)
+      .values({
+        turnId: turn.id,
+        sessionId: session.id,
+        ownerId: input.ownerId,
+        reason: failureReason ?? 'scoped_cursor_unconfirmed',
+        state: 'pending',
+        startCursor: turn.opencodeStartCursor,
+      })
+      .onConflictDoNothing({ target: turnReconciliations.turnId });
+  }
+  if (needsAnotherRecovery) {
+    await tx
+      .update(managedSessions)
+      .set({ opencodeSessionState: 'recovery_required' })
+      .where(eq(managedSessions.id, session.id));
+  }
+  const [clock] = await tx
+    .select({ now: sql`clock_timestamp()`.mapWith(turns.updatedAt) })
+    .from(turns)
+    .where(eq(turns.id, turn.id));
+  if (!clock) throw new DbError('TURN_NOT_FOUND');
+  return finalizeTerminalInTransaction(tx, input.ownerId, locks, {
+    status,
+    failureReason,
+    failureDetail: failureReason ? { code: failureReason } : null,
+    endedAt: clock.now,
+    terminalSeq: turn.lastSeq + 1,
+    lastAgentSeq: turn.lastAgentSeq,
+    eventId: defaultTerminalEventId(turn.id, status),
+    opencodeEndCursor: cursor,
+    options,
+    scopedRelease: {
+      dirty: dbDirty,
+      recoverTurnId: session.recoverTurnId ?? (needsTurnRecovery ? turn.id : null),
+    },
+  });
 }
 
 export async function appendJournalEventInTransaction(
@@ -546,7 +714,11 @@ async function batchAlreadyStored(
   }
   return events.every((event) => {
     const stored = byAgentSeq.get(event.agentSeq);
-    return stored !== undefined && stored.eventId === event.eventId;
+    return (
+      stored !== undefined &&
+      stored.eventId === event.eventId &&
+      isDeepStrictEqual(stored.payload, event.rawEvent)
+    );
   });
 }
 
@@ -557,7 +729,6 @@ function mapExecutionFailureReason(failureReason: FailureReason | null | undefin
 export async function appendAgentBatchInTransaction(
   tx: DbTransaction,
   input: AgentBatchInput,
-  options: JournalWriterOptions = {},
 ): Promise<AgentBatchResult> {
   validateAgentBatchShape(input);
   const locks = await acquireJournalLocks(tx, {
@@ -567,7 +738,18 @@ export async function appendAgentBatchInTransaction(
     runtimeId: input.runtimeId,
   });
   const { runtime, turn } = locks;
+  if (turn.executionMode !== 'scoped') throw new DbError('ILLEGAL_TRANSITION');
+  if (turn.runtimeId !== input.runtimeId || turn.runtimeGeneration !== input.runtimeGeneration) {
+    throw new DbError('RUNTIME_NOT_CURRENT', 'Batch does not match the scoped Turn reservation');
+  }
 
+  if (
+    classifyOpencodeExecutionTerminal(input.events.at(-1)!.rawEvent) &&
+    input.firstAgentSeq <= turn.lastAgentSeq &&
+    !isDeepStrictEqual(input.terminalCursor?.opencodeEndCursor, turn.resultCursor)
+  ) {
+    throw new DbError('EVENT_ID_CONFLICT', 'Scoped result cursor differs from stored cursor');
+  }
   if (turn.status !== 'pending' && turn.status !== 'running' && turn.status !== 'aborting') {
     const alreadyStored = await batchAlreadyStored(tx, input.ownerId, turn.id, input.events);
     if (alreadyStored) {
@@ -582,25 +764,7 @@ export async function appendAgentBatchInTransaction(
         terminal: null,
       };
     }
-    await auditRejectedEvent(options, {
-      kind: 'ignored_delayed_event',
-      ownerId: input.ownerId,
-      turnId: turn.id,
-      type: 'agent.batch',
-      turnStatus: turn.status,
-      message: 'Agent batch ignored because Turn is already terminal',
-    });
-    return {
-      applied: false,
-      duplicate: false,
-      ignored: true,
-      reason: 'TURN_ALREADY_TERMINAL',
-      ackAgentSeq: turn.lastAgentSeq,
-      lastSeq: turn.lastSeq,
-      turn,
-      insertedEvents: [],
-      terminal: null,
-    };
+    throw new DbError('AGENT_EVENT_AFTER_TERMINAL', 'Scoped Turn is already terminal');
   }
 
   if (runtime === null) {
@@ -628,6 +792,19 @@ export async function appendAgentBatchInTransaction(
     });
   }
 
+  assertScopedActive(locks);
+  if (turn.resultCursor !== null && input.firstAgentSeq > turn.lastAgentSeq) {
+    throw new DbError('AGENT_EVENT_AFTER_TERMINAL', 'Scoped execution terminal is already stored');
+  }
+  const cursor = input.terminalCursor?.opencodeEndCursor;
+  const previous = locks.session.opencodeDurableCursor;
+  if (
+    cursor &&
+    (cursor.aggregateID !== locks.session.opencodeSessionId ||
+      (previous && (cursor.aggregateID !== previous.aggregateID || cursor.seq < previous.seq)))
+  ) {
+    throw new DbError('OPENCODE_SESSION_MISMATCH', 'Scoped result cursor does not match');
+  }
   if (input.firstAgentSeq <= turn.lastAgentSeq) {
     const alreadyStored = await batchAlreadyStored(tx, input.ownerId, turn.id, input.events);
     if (alreadyStored && input.lastAgentSeq <= turn.lastAgentSeq) {
@@ -761,140 +938,44 @@ export async function appendAgentBatchInTransaction(
     });
   }
   const terminalStatus = transition.state.status as TerminalEventStatus;
-  const terminalSeq = lastBatchSeq + 1;
-  const terminalEventId = defaultTerminalEventId(turn.id, terminalStatus);
-  const terminalOutcome = await finalizeTerminalInTransaction(tx, input.ownerId, locks, {
-    status: terminalStatus,
-    failureReason: transition.state.failureReason,
-    failureDetail:
-      terminalStatus === 'failed'
-        ? (input.failureDetail ?? {
-            code: transition.state.failureReason,
-            opencodeEventId: lastEvent.rawEvent.id,
-          })
-        : null,
-    endedAt: now,
-    terminalSeq,
-    lastAgentSeq: input.lastAgentSeq,
-    eventId: terminalEventId,
-    opencodeEndCursor: input.terminalCursor?.opencodeEndCursor ?? null,
-    followUpOperations: input.followUpOperations ?? [],
-    options,
-  });
-
+  if (!cursor)
+    throw new DbError('ILLEGAL_TRANSITION', 'Scoped execution terminal requires a cursor');
+  const deadline = turn.deadlineAt;
+  const [clock] = await tx
+    .select({ now: sql`clock_timestamp()`.mapWith(turns.updatedAt) })
+    .from(turns)
+    .where(eq(turns.id, turn.id));
+  if (!clock) throw new DbError('TURN_NOT_FOUND');
+  const expired = deadline !== null && clock.now >= deadline && turn.resultStatus === null;
+  const candidate: ScopedTerminal = expired
+    ? { status: 'failed', failureReason: 'turn_timeout' }
+    : terminalStatus === 'failed'
+      ? { status: 'failed', failureReason: transition.state.failureReason ?? 'internal_error' }
+      : { status: terminalStatus, failureReason: null };
+  const result = await requestFinishLocked(
+    tx,
+    locks,
+    {
+      ownerId: input.ownerId,
+      turnId: turn.id,
+      cause: expired ? 'timeout' : 'execution',
+      candidate,
+    },
+    { lastSeq: lastBatchSeq, lastAgentSeq: input.lastAgentSeq, cursor },
+  );
   return {
     applied: true,
     duplicate: false,
     ignored: false,
     ackAgentSeq: input.lastAgentSeq,
-    lastSeq: terminalOutcome.turn.lastSeq,
-    turn: terminalOutcome.turn,
+    lastSeq: lastBatchSeq,
+    turn: result.turn,
     insertedEvents: inserted,
-    terminal: terminalOutcome,
+    terminal: null,
+    finish: result.finish,
   };
 }
 
-export async function appendTerminalInTransaction(
-  tx: DbTransaction,
-  input: TerminalJournalInput,
-  options: JournalWriterOptions = {},
-): Promise<TerminalJournalResult> {
-  const locks = await acquireJournalLocks(tx, {
-    ownerId: input.ownerId,
-    turnId: input.turnId,
-    sessionId: input.sessionId,
-    runtimeId: input.runtimeId,
-  });
-  const { turn } = locks;
-  const eventId = input.eventId ?? defaultTerminalEventId(turn.id, input.status);
-  const existing = await findEventByEventId(tx, input.ownerId, eventId);
-  if (existing) {
-    if (existing.turnId !== turn.id || existing.type !== terminalEventType(input.status)) {
-      throw new DbError('EVENT_ID_CONFLICT', `Event ID ${eventId} already exists`, {
-        eventId,
-        existingTurnId: existing.turnId,
-        existingType: existing.type,
-      });
-    }
-    return {
-      applied: false,
-      duplicate: true,
-      ignored: false,
-      event: existing,
-      turn,
-      session: locks.session,
-      lastSeq: turn.lastSeq,
-      terminal: null,
-    };
-  }
-
-  if (turn.status !== 'pending' && turn.status !== 'running' && turn.status !== 'aborting') {
-    await auditRejectedEvent(options, {
-      kind: 'ignored_terminal_conflict',
-      ownerId: input.ownerId,
-      turnId: turn.id,
-      eventId,
-      type: terminalEventType(input.status),
-      turnStatus: turn.status,
-      message: 'Terminal event ignored because another terminal status already won',
-    });
-    return {
-      applied: false,
-      duplicate: false,
-      ignored: true,
-      reason: 'TURN_ALREADY_TERMINAL',
-      event: null,
-      turn,
-      session: locks.session,
-      lastSeq: turn.lastSeq,
-      terminal: null,
-    };
-  }
-
-  if (turn.lastSeq < 0) {
-    throw new DbError('ILLEGAL_TRANSITION', 'turn.accepted must exist before terminal event');
-  }
-  const failureReason = input.status === 'failed' ? (input.failureReason ?? null) : null;
-  if (input.status === 'failed' && failureReason === null) {
-    throw new DbError('ILLEGAL_TRANSITION', 'failed Turn requires failureReason');
-  }
-  if (input.status !== 'failed' && input.failureReason) {
-    throw new DbError('ILLEGAL_TRANSITION', 'failureReason is only valid for failed Turns');
-  }
-
-  const endedAt = input.endedAt ?? new Date();
-  const terminalSeq = turn.lastSeq + 1;
-  const terminalOutcome = await finalizeTerminalInTransaction(tx, input.ownerId, locks, {
-    status: input.status,
-    failureReason,
-    failureDetail:
-      input.status === 'failed' ? (input.failureDetail ?? { code: failureReason }) : null,
-    endedAt,
-    terminalSeq,
-    lastAgentSeq: turn.lastAgentSeq,
-    eventId,
-    opencodeEndCursor: input.opencodeEndCursor ?? null,
-    followUpOperations: input.followUpOperations ?? [],
-    options,
-  });
-
-  return {
-    applied: true,
-    duplicate: false,
-    ignored: false,
-    event: terminalOutcome.event,
-    turn: terminalOutcome.turn,
-    session: terminalOutcome.session,
-    lastSeq: terminalOutcome.turn.lastSeq,
-    terminal: terminalOutcome,
-  };
-}
-
-/**
- * Shared JournalWriter used by acceptance, workers, Event Ingest and
- * quarantine reconciliation. Every method that opens its own transaction does
- * only DB work; external API calls must be made outside these calls.
- */
 export class JournalWriter {
   private readonly db: Db;
   private readonly options: JournalWriterOptions;
@@ -919,7 +1000,7 @@ export class JournalWriter {
 
   appendAgentBatch(input: AgentBatchInput): Promise<AgentBatchResult> {
     return withAppOwnerScope(this.db, input.ownerId, (tx) =>
-      appendAgentBatchInTransaction(tx, input, this.options),
+      appendAgentBatchInTransaction(tx, input),
     );
   }
 
@@ -927,19 +1008,6 @@ export class JournalWriter {
     tx: DbTransaction,
     input: AgentBatchInput,
   ): Promise<AgentBatchResult> {
-    return appendAgentBatchInTransaction(tx, input, this.options);
-  }
-
-  appendTerminal(input: TerminalJournalInput): Promise<TerminalJournalResult> {
-    return withAppOwnerScope(this.db, input.ownerId, (tx) =>
-      appendTerminalInTransaction(tx, input, this.options),
-    );
-  }
-
-  appendTerminalInTransaction(
-    tx: DbTransaction,
-    input: TerminalJournalInput,
-  ): Promise<TerminalJournalResult> {
-    return appendTerminalInTransaction(tx, input, this.options);
+    return appendAgentBatchInTransaction(tx, input);
   }
 }

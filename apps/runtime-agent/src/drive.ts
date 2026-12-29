@@ -22,6 +22,7 @@ export interface DriveStore {
   mkdir(path: string): Promise<void>;
   readdir(path: string): Promise<string[]>;
   exists(path: string): Promise<boolean>;
+  sync(path: string, allowMissing?: boolean): Promise<void>;
 }
 
 function isNotFound(error: unknown): boolean {
@@ -33,7 +34,7 @@ function isNotFound(error: unknown): boolean {
   );
 }
 
-async function syncDirectory(path: string): Promise<void> {
+export async function syncPath(path: string, allowMissing = false): Promise<void> {
   try {
     const handle = await open(path, 'r');
     try {
@@ -41,9 +42,15 @@ async function syncDirectory(path: string): Promise<void> {
     } finally {
       await handle.close();
     }
-  } catch {
-    // Directory fsync is best-effort on filesystems that reject it.
+  } catch (error) {
+    if (!allowMissing || !isNotFound(error)) throw error;
   }
+}
+
+async function syncDirectory(path: string): Promise<void> {
+  // Legacy writers keep their previous behavior. Scoped finalize retries these
+  // fsyncs and reports an unconfirmed flush if any of them fails.
+  await syncPath(path).catch(() => undefined);
 }
 
 /**
@@ -51,6 +58,10 @@ async function syncDirectory(path: string): Promise<void> {
  * Writes use temp file + rename, and appendLineDurable fsyncs the file before returning.
  */
 export class NodeDriveStore implements DriveStore {
+  sync(path: string, allowMissing = false): Promise<void> {
+    return syncPath(path, allowMissing);
+  }
+
   async readFile(path: string): Promise<string | null> {
     try {
       return await readFile(path, 'utf8');

@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent, ReactNode } from 'react';
 import { SendMessageRequestSchema } from '@cloud-opencode/contracts/public-api';
-import type { Session, Turn } from '@cloud-opencode/contracts/public-api';
+import { canSendSessionTurn } from '@cloud-opencode/contracts/public-api';
+import type { SessionResponse as Session, Turn } from '@cloud-opencode/contracts/public-api';
 import { ConsoleApiError, errorText, sessionPath, uncertain, writeApi } from '../api';
 
 const storagePrefix = 'cloud-opencode.draft.';
@@ -106,7 +107,12 @@ export function Composer({
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const snapshot = current.current;
-    if (blocked || sending.current || (active && !canReplay(snapshot))) return;
+    if (
+      blocked ||
+      sending.current ||
+      ((active || !canSendSessionTurn(session)) && !canReplay(snapshot))
+    )
+      return;
     const parsed = SendMessageRequestSchema.safeParse(payload(snapshot));
     if (!snapshot.text.trim() || !parsed.success) {
       setFailure(
@@ -167,7 +173,11 @@ export function Composer({
   }
 
   const replay = canReplay(draft);
-  const canSend = !blocked && !pending && Boolean(draft.text.trim()) && (!active || replay);
+  const canSend =
+    !blocked &&
+    !pending &&
+    Boolean(draft.text.trim()) &&
+    (replay || (!active && canSendSessionTurn(session)));
   const model = draft.model.trim();
   const agent = draft.agent.trim();
 

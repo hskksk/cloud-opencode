@@ -2,9 +2,6 @@ import type {
   AbortRequest,
   EventBatchRequest,
   EventBatchResponse,
-  HeartbeatRequest,
-  IdleRequest,
-  IdleResponse,
   PromptAcceptedRequest,
   PromptAcceptedResponse,
   RuntimeReadyRequest,
@@ -55,7 +52,6 @@ export interface TurnEventsRelayService {
 
 export interface InternalIngestService {
   ready(runtimeId: string, body: RuntimeReadyRequest, token: string): Promise<void>;
-  heartbeat(runtimeId: string, body: HeartbeatRequest, token: string): Promise<void>;
   promptAccepted(
     runtimeId: string,
     turnId: string,
@@ -67,7 +63,6 @@ export interface InternalIngestService {
     body: EventBatchRequest,
     token: string,
   ): Promise<EventBatchResponse>;
-  idle(runtimeId: string, body: IdleRequest, token: string): Promise<IdleResponse>;
 }
 
 export interface RuntimeLifecycleService {

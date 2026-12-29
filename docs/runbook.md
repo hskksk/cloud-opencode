@@ -48,12 +48,23 @@ Runtime に渡すのは非秘密の version / model / CP URL と、当該 genera
 OpenCode loopback password だけです。Supabase / Vercel / GitHub / OpenCode Go の実 secret を
 Sandbox へ出さないでください。
 
+`gh` の API 権限は `GITHUB_TOKEN` に依存します。`GITHUB_ALLOWED_REPOSITORIES` の owner 別
+制限は GraphQL に適用されず、許可 repository がある各 owner が同じ token の全権限を使えます。
+共有してよい repository と操作だけを token に許可し、owner ごとの隔離が必要な環境では使わないでください。
+設定や token の変更は、新しく作成または再開される Sandbox で確認してください。
+
 ### 1.2 Runtime イメージの公開と切り替え
 
 `Runtime image` workflow は対象の PR で Linux amd64 イメージをビルドします。
 `main` への push では同じイメージを Control Plane プロジェクトの Vercel Container Registry に
 コミット SHA と `latest` の両方のタグで公開します。
 初回や再実行時には `main` を指定して GitHub Actions の Run workflow から実行できます。
+
+Runtime は Ubuntu 24.04 ベースで、Node.js 24 / npm / pnpm、Python 3 / venv / uv、
+mise、Git / Git LFS、GitHub CLI、curl、jq、ripgrep、C/C++ ビルドツールを同梱します。
+OpenCode の非対話シェルでは mise のデータと shims を Drive 上の
+`/vol/home/.local/share/mise` に置きます。プロジェクトのランタイム導入やパッケージ取得は
+Sandbox の許可ドメインに依存します。`gh` のインストールは GitHub API 認証を意味しません。
 
 1. [VCR の GitHub OIDC 設定](https://vercel.com/docs/container-registry/github-actions) に従い、
    対象の Control Plane プロジェクトに `vercel-container-registry` の read-write ポリシーを作ります。
@@ -196,7 +207,7 @@ where id = 'own_xxx';
 
 MVP の alert 対象: Turn 終端不整合、停滞 deleting、古い outbox、連続する journal sync failure。
 加えて lease 切れ、`needs_attention` operation、`recovery_required` session、Runtime error /
-heartbeat 停止、孤立気味の Runtime を `scripts/ops-alerts.ts` で点検します。
+孤立気味の Runtime を `scripts/ops-alerts.ts` で点検します。
 
 ### 3.2 `scripts/ops-alerts.ts`
 
@@ -226,7 +237,6 @@ DIRECT_DATABASE_URL='postgresql://...' \
 | `SESSION_RECOVERY_REQUIRED` | critical | なし | `opencode_session_state = 'recovery_required'` |
 | `JOURNAL_SYNC_FAILED_RECENT` | critical | `ALERT_RECENT_WINDOW_MS` (24h) | 直近の `failed(journal_sync_failed)` Turn |
 | `RUNTIME_ERROR` | critical | なし | `runtimes.state = 'error'` |
-| `RUNTIME_HEARTBEAT_STALE` | warning | `REAPER_HEARTBEAT_TIMEOUT_MS` (300,000ms) | 非 stopped Runtime の heartbeat 停滞 |
 | `RUNTIME_STOPPING_STALLED` | warning | `REAPER_STALLED_RESOURCE_MS` | `stopping` のまま停滞した Runtime |
 | `RUNTIME_ORPHAN` | warning | なし | live Runtime が Session の `current_runtime_id` から参照されていない |
 | `SESSION_STALE_RUNTIME_POINTER` | warning | なし | Session の `current_runtime_id` が `stopped` Runtime を指す |
@@ -280,7 +290,7 @@ DIRECT_DATABASE_URL='postgresql://...' \
 - owner quota: `MAX_CONCURRENT_RUNTIMES_PER_OWNER`（既定 1）。超過は `409 SESSION_BUSY` /
   quota エラーとして扱われます。
 - コスト上限の目安:
-  - **Vercel**: Sandbox は idle 中も memory 課金対象。`IDLE_TIMEOUT_MS`（既定 10 分）と
+  - **Vercel**: Turn 実行中の Sandbox は memory 課金対象。
     `TURN_TIMEOUT_MS`（既定 60 分、24h 未満）を長く放置しない。Drive / Snapshot は Sandbox
     削除だけでは止まらないため削除確認（`confirmDeleted`）を維持する。Functions duration /
     Queue / Log Drain の使用量をダッシュボードで確認する。
@@ -447,16 +457,15 @@ SQL を打つ前に、quarantine drain / reconcile の結果と OpenCode 履歴�
 復旧不能な場合は Session を DELETE して新規 Session を作成するのが安全です
 （同じ Session ID での履歴継続を無理に再開しない）。
 
-### 5.7 Runtime error / heartbeat 停止 / 孤立 Runtime
+### 5.7 Runtime error / 孤立 Runtime
 
-検出: `RUNTIME_ERROR` / `RUNTIME_HEARTBEAT_STALE` / `RUNTIME_STOPPING_STALLED` /
 `RUNTIME_ORPHAN` / `SESSION_STALE_RUNTIME_POINTER`。
 
 確認 SQL:
 
 ```sql
 select r.id, r.session_id, r.owner_id, r.generation, r.state, r.provider,
-       r.sandbox_name, r.heartbeat_at, r.idle_deadline, r.lease_owner,
+       r.sandbox_name, r.sandbox_session_id, r.ended_at,
        r.lease_expires_at, r.updated_at, s.current_runtime_id
 from control.runtimes r
 join control.managed_sessions s
@@ -656,7 +665,7 @@ Terraform 管理下の Production では、以下の発行・切り替え・失�
 | `CURSOR_SIGNING_SECRET` | 一覧 cursor の署名鍵 | 既存 cursor は `400 INVALID_CURSOR` になるのでクライアントは先頭から再取得する。データ欠損はない。`API_KEY_PEPPER` と独立して設定する |
 | `SUPABASE_SECRET_KEY` | Realtime Broadcast / server-side subscription の認証 | Supabase で新 key を発行し Vercel secret を更新・再デプロイ。旧 key を失効。Realtime が失敗しても DB poll fallback（2 秒）で継続する。`SUPABASE_URL` 未設定時は Noop |
 | `OPENCODE_GO_API_KEY` | egress brokering 経由の LLM 呼び出し | OpenCode Go で新 key を発行し Vercel secret 更新・再デプロイ。移行確認後に旧 key を失効。provider error / 利用上限を監視 |
-| `GITHUB_TOKEN` | private repository の read-only clone | GitHub で新 token を発行し Vercel secret 更新・再デプロイ。旧 token を失効。`repository_clone_failed` と `GITHUB_ALLOWED_REPOSITORIES` を確認 |
+| `GITHUB_TOKEN` | private repository の Git / GitHub API | GitHub で新 token を発行し Vercel secret 更新・再デプロイ。旧 token を失効。`repository_clone_failed` と `GITHUB_ALLOWED_REPOSITORIES` を確認 |
 
 共通: 変更は Vercel の environment（production / preview / development）ごとに行い、
 変更後にヘルスチェック・認証スモーク・`ops-alerts.ts` を確認します。secret の値を
@@ -670,9 +679,11 @@ Terraform 管理下の Production では、以下の発行・切り替え・失�
   Node `24`（pnpm cache）。`pnpm install --frozen-lockfile` の後、DB 環境変数なしで
   `pnpm check`（typecheck / lint / format / unit・contract test。DB integration test は
   skip される）。
-- **db job**: service container `public.ecr.aws/supabase/postgres:17.11.0.011`
-  （`POSTGRES_PASSWORD=postgres`、healthcheck
-  `pg_isready -U postgres -h 127.0.0.1`、port 5432）。`postgresql-client` を入れ、
+- **db job**: PostgreSQL と Supabase CLI の `pg_prove` の Docker イメージを、タグ・OS・アーキテクチャごとに
+  GitHub Actions キャッシュへ保存します。ヒット時は `docker load` で復元し、ミス時は ECR から取得して
+  `docker save` で保存します。PostgreSQL は復元後に `docker run --pull=never` で起動し、
+  `pg_isready` で確認します（`POSTGRES_PASSWORD=postgres`、`127.0.0.1:5432`）。
+  Supabase CLI のバージョンを更新するときは `PG_PROVE_IMAGE` も確認します。`postgresql-client` を入れ、
   `supabase/migrations/*.sql` を名前順に `psql -v ON_ERROR_STOP=1` で適用。
   `supabase/setup-cli@v1`（version `2.122.0`）で
   `supabase test db --db-url "postgresql://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable"`。
@@ -733,3 +744,76 @@ Terraform 管理下の Production では、以下の発行・切り替え・失�
 
 Postmortem には secret、API key、DB URL、prompt 本文、event payload 全文を記載しません。
 必要な場合は `[REDACTED]` と ID / 時刻だけを残します。
+
+### scoped Reaper の毎分実行
+
+Control Plane に `REAPER_CRON_SECRET` を設定し、Supabase Vault に同じ値を `reaper_cron_secret` として登録します。Vault の `reaper_cron_url` には Control Plane の `/api/cron/reaper` の HTTPS URL を登録します。Supabase で `pg_cron` と `pg_net` を有効にし、毎分の POST を設定します。
+
+```sql
+select cron.schedule('cloud-opencode-scoped-reaper', '* * * * *', $$
+  select net.http_post(
+    url := (select decrypted_secret from vault.decrypted_secrets where name = 'reaper_cron_url'),
+    headers := jsonb_build_object('Authorization', 'Bearer ' ||
+      (select decrypted_secret from vault.decrypted_secrets where name = 'reaper_cron_secret')),
+    body := '{}'::jsonb
+  );
+$$);
+```
+
+202 は Queue への登録を示します。処理の完了は `control.reaper_scan.last_success_at` で確認します。停止時は `cron.unschedule('cloud-opencode-scoped-reaper')` を実行します。鍵更新時はスケジュールを停止し、Vault と Control Plane の値を揃え、認証済み POST が 202 を返してから再開します。
+
+### scoped 専用版のデプロイ
+
+Control Plane は常に scoped で起動します。デプロイ設定から `SANDBOX_MODE`、旧 5 分の
+`SANDBOX_TIMEOUT_MS`、旧 60 分の `TURN_TIMEOUT_MS`、旧 idle / heartbeat の設定を外してください。既定は Sandbox 30 分、
+Turn 25 分です。Reaper の毎分 POST を設定し、`control.reaper_scan.last_success_at` の更新を確認します。
+
+既存の scoped Session を提供中の環境では、受付と旧 worker を停止してから migration を適用し、
+新しい Control Plane・runtime image・Console をそろえて再開します。migration は旧 Runtime の
+heartbeat / idle / lease 列と旧 Reaper の RLS policy を削除します。既存の scoped Session、
+Turn、Drive はそのまま使えます。実施前に旧方式の実行中 Turn や未配送の旧操作がないことを確認します。
+
+### G1 と F01〜F11 の検証 CLI
+
+リポジトリのルートで `pnpm scoped:acceptance --list` を実行すると、F01〜F11 と
+割り当て済みの自動テストを確認できます。migration を適用済みの使い捨て PostgreSQL を
+用意し、その接続先を `TEST_DATABASE_URL` に設定してください。
+
+```sh
+pnpm scoped:acceptance F03 F06
+pnpm scoped:acceptance faults
+```
+
+`faults` は F01〜F11 に関連する既存の Vitest スイートをまとめて実行します。
+指定したケースでスイートが重なる場合は一度だけ実行します。これは自動回帰確認です。
+各ケースの合否は [受け入れ試験の一覧](design/turn-scoped-sandbox-plan.md#受け入れ試験の一覧)
+の注入条件・期待結果と照合してください。F09 の Webhook 導入時の試験は別途実施します。
+旧 Control Plane と新 Console の併存を対象とした F12 は廃止しました。
+
+G1 の Drive 検査では、専用 Vercel 試験 Project の ID、Team ID、トークンをそれぞれ
+`G1_VERCEL_PROJECT_ID`、`G1_VERCEL_TEAM_ID`、`G1_VERCEL_TOKEN` に設定します。
+`G1_REGION` と、Node.js 24 を含む固定 runtime イメージ
+`G1_SANDBOX_IMAGE`（`@sha256:…` で固定）も設定します。
+
+```sh
+pnpm scoped:acceptance G1 --test-environment
+```
+
+実行ごとに専用 Drive と Sandbox を作成し、二重 read-write mount の拒否、SQLite の
+WAL と rollback journal の排他、プロセス強制終了時の commit/rollback、再 mount 後の
+整合性、stop から接続情報が消えるまでの時間を検査します。永続 Sandbox では停止した
+session から作成された snapshot と、同名での再開時に新しい session ID・timeout・Drive の
+接続先が反映されることも確認します。標準出力の JSON 行を試験記録に
+保存し、複数回の観測値を比較してください。作成したリソースは終了時に削除します。
+失敗時に出力された Drive 名で試験 Project 上の残存 Sandbox と Drive を確認できます。
+
+通常の実 OpenCode 2 Turn は、scoped モードの検証用 Control Plane と API キーを
+`CONTROL_PLANE_URL`、`POC_API_KEY` に設定し、次のコマンドで確認できます。
+
+```sh
+pnpm poc:verify --execute --stage poc1,poc2 --allow-remote --create-test-session --run-turn
+```
+
+G1 の合否には、設計書にある 25 分の interrupt、30 分の Sandbox 強制終了、
+Control Plane の解放前 create の抑止、Cron/Queue 障害注入の結果も必要です。
+上のコマンドの実行結果と合わせて試験記録に残してください。

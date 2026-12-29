@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { Sandbox } from '@vercel/sandbox';
 import { DRIVE_META_PATH, parseDriveMeta } from '../src/bootstrap.js';
-import { VercelSandboxBackend } from '../src/vercel-runtime-provider.js';
+import {
+  VercelSandboxBackend,
+  githubBrokeredRepositoryPathRegex,
+} from '../src/vercel-runtime-provider.js';
 import { ManualClock } from './helpers.js';
 
 const image = 'vcr.vercel.com/team/project/cloud-opencode-runtime:commit';
@@ -26,6 +29,8 @@ class FakeSdkSandbox {
   readonly createdAt = new Date('2026-12-19T00:00:00.000Z');
   extending: number[] = [];
   stopCalls = 0;
+  sessionUnavailable = false;
+  previousSessions: Array<{ id: string; stopReason?: string }> = [];
   deleteCalls: Array<{ deleteOrphanSnapshots?: boolean }> = [];
   commands: Array<Record<string, unknown>> = [];
   persistent = false;
@@ -42,6 +47,7 @@ class FakeSdkSandbox {
   }
 
   currentSession() {
+    if (this.sessionUnavailable) throw new Error('No current VM');
     const name = this.name;
     const sessionId = this.sessionId;
     return {
@@ -56,6 +62,10 @@ class FakeSdkSandbox {
         this.extending.push(ms);
       },
     };
+  }
+
+  async *listSessions() {
+    yield* this.previousSessions;
   }
 
   async stop() {
@@ -113,7 +123,7 @@ class FakeSdkSandbox {
   };
 }
 
-function makeBackend(options: { opencodeGoApiKey?: string } = {}) {
+function makeBackend(options: { opencodeGoApiKey?: string; githubToken?: string } = {}) {
   const sandboxes = new Map<string, FakeSdkSandbox>();
   const createParams: Array<Record<string, unknown>> = [];
   const deletedSnapshotIds: string[] = [];
@@ -127,6 +137,7 @@ function makeBackend(options: { opencodeGoApiKey?: string } = {}) {
     ...(options.opencodeGoApiKey === undefined
       ? {}
       : { opencodeGoApiKey: options.opencodeGoApiKey }),
+    ...(options.githubToken === undefined ? {} : { githubToken: options.githubToken }),
     sandboxSdk: {
       async get(params) {
         if (params.name === 'missing') throw apiError(404);
@@ -190,6 +201,29 @@ function makeBackend(options: { opencodeGoApiKey?: string } = {}) {
 }
 
 describe('VercelSandboxBackend mapping', () => {
+  it('reads the exact saved session stop reason when there is no current VM', async () => {
+    const { backend, sandboxes } = makeBackend();
+    const sandbox = new FakeSdkSandbox('observed', 'hnd1');
+    sandbox.status = 'stopped';
+    sandbox.sessionUnavailable = true;
+    sandbox.previousSessions = [
+      { id: 'other', stopReason: 'exited' },
+      { id: 'saved', stopReason: 'timeout' },
+    ];
+    sandboxes.set(sandbox.name, sandbox);
+
+    expect(await backend.get(sandbox.name, 'saved')).toMatchObject({
+      sessionId: 'saved',
+      stopReason: 'timeout',
+      status: 'stopped',
+    });
+    expect(await backend.get(sandbox.name, 'missing')).toMatchObject({
+      sessionId: null,
+      stopReason: null,
+    });
+    expect(sandbox.commands).toHaveLength(0);
+  });
+
   it('creates a non-persistent Sandbox from the custom image with /vol mount and tags', async () => {
     const f = makeBackend();
     const handle = await f.backend.create({
@@ -249,6 +283,78 @@ describe('VercelSandboxBackend mapping', () => {
         'github.com': [],
       },
     });
+  });
+
+  it('brokers GitHub tokens only for allowlisted repository Git endpoints', async () => {
+    const token = 'gh-secret';
+    const f = makeBackend({ githubToken: token });
+    await f.backend.create({
+      name: 'sandbox-1',
+      region: 'hnd1',
+      mounts: { '/vol': { drive: 'drive-1', mode: 'read-write' } },
+      tags: {},
+      timeoutMs: 60_000,
+      ports: [8080],
+      allowedDomains: ['control-plane.test', 'github.com'],
+      githubAllowedRepositories: ['example/repo', 'invalid entry'],
+      image,
+    });
+    const authorization = `Basic ${Buffer.from(`x-access-token:${token}`).toString('base64')}`;
+    expect(f.createParams[0]?.networkPolicy).toEqual({
+      allow: {
+        'control-plane.test': [],
+        'github.com': [
+          {
+            match: {
+              path: {
+                regex: '^/example/repo(?:\\.git)?/(?:info/refs|git-upload-pack|git-receive-pack)$',
+              },
+            },
+            transform: [{ headers: { authorization, host: 'github.com' } }],
+          },
+        ],
+      },
+    });
+  });
+
+  it('injects the GitHub token into API requests only when repositories are configured', async () => {
+    const f = makeBackend({ githubToken: 'gh-secret' });
+    const params = {
+      name: 'sandbox-1',
+      region: 'hnd1',
+      mounts: {},
+      tags: {},
+      timeoutMs: 60_000,
+      ports: [8080],
+      allowedDomains: ['api.github.com'],
+      image,
+    };
+    await f.backend.create({ ...params, githubAllowedRepositories: ['example/repo'] });
+    expect(f.createParams[0]?.networkPolicy).toEqual({
+      allow: {
+        'api.github.com': [
+          {
+            transform: [{ headers: { authorization: 'Bearer gh-secret', host: 'api.github.com' } }],
+          },
+        ],
+      },
+    });
+    await f.backend.create(params);
+    expect(f.createParams[1]?.networkPolicy).toEqual({
+      allow: { 'api.github.com': [{ response: { statusCode: 403 } }] },
+    });
+    const withoutToken = makeBackend();
+    await withoutToken.backend.create({ ...params, githubAllowedRepositories: ['example/repo'] });
+    expect(withoutToken.createParams[0]?.networkPolicy).toEqual({
+      allow: { 'api.github.com': [{ response: { statusCode: 403 } }] },
+    });
+  });
+
+  it('keeps Git push credential injection confined to the allowed repository', () => {
+    const path = new RegExp(githubBrokeredRepositoryPathRegex('example/repo.name'));
+    expect(path.test('/example/repo.name.git/git-receive-pack')).toBe(true);
+    expect(path.test('/example/repoXname.git/git-receive-pack')).toBe(false);
+    expect(path.test('/example/other.git/git-receive-pack')).toBe(false);
   });
 
   it('blocks uncredentialed opencode.ai paths when no brokered key is configured', async () => {
@@ -400,5 +506,69 @@ describe('VercelSandboxBackend mapping', () => {
     const sandbox = f.sandboxes.get('sandbox-1');
     expect(sandbox?.extending).toEqual([5_000]);
     expect(sandbox?.deleteCalls).toEqual([{ deleteOrphanSnapshots: true }]);
+  });
+});
+
+it('configures a stopped persistent Sandbox before resume and stops it without deleting', async () => {
+  const sandbox = new FakeSdkSandbox('co-sbx-scoped-session', 'hnd1');
+  sandbox.persistent = true;
+  const snapshot = {
+    id: 'snap_scoped',
+    status: 'created' as const,
+    sourceSessionId: sandbox.sessionId,
+  };
+  const events: unknown[] = [];
+  let failResume = false;
+  const backend = new VercelSandboxBackend({
+    sandboxSdk: {
+      async create(params) {
+        events.push([
+          'create',
+          params?.persistent,
+          params?.snapshotExpiration,
+          params?.keepLastSnapshots,
+        ]);
+        return sandbox as unknown as Sandbox;
+      },
+      async get({ resume }) {
+        events.push(['get', resume]);
+        if (resume && failResume) throw apiError(410, 'snapshot_not_found');
+        return sandbox as unknown as Sandbox;
+      },
+    },
+  });
+  const sdk = Object.assign(sandbox, {
+    async update(config: unknown) {
+      events.push(['update', config]);
+    },
+    async stop() {
+      sandbox.status = 'stopped';
+      sandbox.stopCalls += 1;
+      return { snapshot };
+    },
+  });
+  const params = {
+    name: sdk.name,
+    region: sdk.region,
+    mounts: {},
+    ports: [8080],
+    image,
+    tags: { generation: '2' },
+    timeoutMs: 25_000,
+    persistent: true,
+  };
+  const handle = await backend.create(params);
+  expect(await handle.stopPreservingSnapshot()).toEqual(snapshot);
+  expect(sandbox.stopCalls).toBe(1);
+  expect(sandbox.deleteCalls).toEqual([]);
+  await backend.resume(params, handle);
+  expect(events).toEqual([
+    ['create', true, 7 * 24 * 60 * 60 * 1000, { count: 1, deleteEvicted: true }],
+    ['update', { timeout: 25_000, tags: { generation: '2' }, networkPolicy: 'deny-all' }],
+    ['get', true],
+  ]);
+  failResume = true;
+  await expect(backend.resume(params, handle)).rejects.toMatchObject({
+    code: 'SANDBOX_SNAPSHOT_MISSING',
   });
 });

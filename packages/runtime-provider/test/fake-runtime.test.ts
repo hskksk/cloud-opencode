@@ -3,6 +3,54 @@ import { DRIVE_META_PATH, DRIVE_WORKSPACE_PATH, parseDriveMeta } from '../src/bo
 import { getMeta, makeFixtures, setMeta } from './helpers.js';
 
 describe('FakeRuntimeProvider lifecycle', () => {
+  it('checks scoped identity and both Drive attachment fields immediately before mutation', async () => {
+    const f = makeFixtures();
+    await f.withVolume();
+    const ref = f.runtimeRef(1);
+    const handle = await f.runtimes.ensureRunning(f.ensureInput(ref));
+    const target = {
+      ...ref,
+      ownership: { sandboxSessionId: handle.sandboxSessionId, driveName: f.volumeName },
+    };
+    const record = f.state.getSandbox(f.sandboxName);
+    const drive = f.state.getDrive(f.volumeName);
+    if (!record || !drive) throw new Error('missing fake resources');
+
+    await expect(f.runtimes.stop(f.runtimeRef(2))).rejects.toMatchObject({
+      code: 'RUNTIME_GENERATION_CONFLICT',
+    });
+    await expect(f.runtimes.delete(f.runtimeRef(2))).rejects.toMatchObject({
+      code: 'RUNTIME_GENERATION_CONFLICT',
+    });
+    await expect(
+      f.runtimes.stop({
+        ...target,
+        ownership: { ...target.ownership, sandboxSessionId: 'wrong-session' },
+      }),
+    ).rejects.toMatchObject({ code: 'SANDBOX_OWNERSHIP_MISMATCH' });
+    delete record.tags.managedBy;
+    await expect(f.runtimes.delete(target)).rejects.toMatchObject({
+      code: 'SANDBOX_OWNERSHIP_MISMATCH',
+    });
+    record.tags.managedBy = 'cloud-opencode';
+    drive.currentSandboxName = null;
+    await expect(f.runtimes.stop(target)).rejects.toMatchObject({ code: 'VOLUME_IN_USE' });
+    expect(record.stopCount).toBe(0);
+    expect(record.deleteCount).toBe(0);
+
+    drive.currentSandboxName = f.sandboxName;
+    await f.runtimes.stop(target);
+    record.stopReason = 'timeout';
+    await expect(f.runtimes.describe(target)).resolves.toMatchObject({
+      sessionId: ref.sessionId,
+      managedBy: 'cloud-opencode',
+      stopReason: 'timeout',
+    });
+    await f.runtimes.delete(target);
+    expect(record.stopCount).toBe(1);
+    expect(record.deleteCount).toBe(1);
+  });
+
   it('creates with Drive /vol mount, bootstrap, and passes secrets only to agent env', async () => {
     const f = makeFixtures();
     await f.withVolume();

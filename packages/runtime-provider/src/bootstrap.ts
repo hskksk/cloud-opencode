@@ -357,6 +357,17 @@ export function buildRuntimeAgentEnv(options: {
     CONTROL_PLANE_URL: bootstrap.controlPlaneUrl,
     OPENCODE_PASSWORD: options.opencodePassword,
   };
+  if (bootstrap.scopedTurn) {
+    const { turnId, deadlineAt, dbDirty, expectedCursor, recoveryTarget } = bootstrap.scopedTurn;
+    env.RUNTIME_TURN_ID = turnId;
+    env.TURN_DEADLINE_AT = deadlineAt;
+    if (bootstrap.scopedTurn.opencodeSessionId) {
+      env.RUNTIME_OPENCODE_SESSION_ID = bootstrap.scopedTurn.opencodeSessionId;
+    }
+    env.DB_DIRTY = dbDirty ? '1' : '0';
+    if (expectedCursor !== undefined) env.EXPECTED_CURSOR_JSON = JSON.stringify(expectedCursor);
+    if (recoveryTarget !== undefined) env.RECOVERY_TARGET_JSON = JSON.stringify(recoveryTarget);
+  }
   if (bootstrap.model !== undefined) {
     env.OPENCODE_DEFAULT_MODEL = bootstrap.model;
   }
@@ -406,6 +417,8 @@ export async function runRuntimeBootstrap(
       cause: error,
     });
   }
+
+  if (options.bootstrap.scopedTurn) return outcome;
 
   try {
     await io.waitForReady({

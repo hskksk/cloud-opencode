@@ -3,10 +3,9 @@ import {
   CreateSessionRequestSchema,
   HealthSchema,
   MessageListSchema,
-  RuntimeSchema,
   SendMessageRequestSchema,
-  SessionListSchema,
-  SessionSchema,
+  SessionListResponseSchema,
+  SessionResponseSchema,
   TurnListSchema,
   TurnSchema,
   UpdateSessionRequestSchema,
@@ -15,15 +14,23 @@ import { SessionIdSchema, TurnIdSchema } from '@cloud-opencode/contracts/id-sche
 
 const routes = {
   'GET health': { response: HealthSchema, status: 200 },
-  'GET sessions': { response: SessionListSchema, status: 200, query: ['limit', 'cursor', 'phase'] },
-  'POST sessions': { body: CreateSessionRequestSchema, response: SessionSchema, status: 201 },
-  'GET sessions/:session': { response: SessionSchema, status: 200 },
+  'GET sessions': {
+    response: SessionListResponseSchema,
+    status: 200,
+    query: ['limit', 'cursor', 'phase'],
+  },
+  'POST sessions': {
+    body: CreateSessionRequestSchema,
+    response: SessionResponseSchema,
+    status: 201,
+  },
+  'GET sessions/:session': { response: SessionResponseSchema, status: 200 },
   'PATCH sessions/:session': {
     body: UpdateSessionRequestSchema,
-    response: SessionSchema,
+    response: SessionResponseSchema,
     status: 200,
   },
-  'DELETE sessions/:session': { response: SessionSchema, status: 202 },
+  'DELETE sessions/:session': { response: SessionResponseSchema, status: 202 },
   'GET sessions/:session/messages': {
     response: MessageListSchema,
     status: 200,
@@ -42,9 +49,6 @@ const routes = {
   'GET sessions/:session/turns/:turn': { response: TurnSchema, status: 200 },
   'GET sessions/:session/turns/:turn/events': { status: 200, query: ['after'], stream: true },
   'POST sessions/:session/abort': { body: AbortRequestSchema, response: TurnSchema, status: 202 },
-  'GET sessions/:session/runtime': { response: RuntimeSchema, status: 200 },
-  'POST sessions/:session/runtime/start': { response: RuntimeSchema, status: 202 },
-  'POST sessions/:session/runtime/stop': { response: RuntimeSchema, status: 202 },
 };
 
 type Validator = {

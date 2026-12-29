@@ -1,13 +1,8 @@
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { spawn } from 'node:child_process';
-import {
-  serializeSseEvent,
-  SessionSchema,
-  RuntimeSchema,
-  TurnSchema,
-} from '@cloud-opencode/contracts';
-import type { Runtime, Session, SseEvent, Turn } from '@cloud-opencode/contracts';
+import { serializeSseEvent, SessionSchema, TurnSchema } from '@cloud-opencode/contracts';
+import type { Session, SseEvent, Turn } from '@cloud-opencode/contracts';
 
 export const consoleUrl = 'http://127.0.0.1:3100';
 export const fixtureUrl = 'http://127.0.0.1:3101';
@@ -34,24 +29,6 @@ async function body(request: IncomingMessage): Promise<Record<string, unknown>> 
 
 const at = '2026-01-01T12:00:00.000Z';
 const atMs = Date.parse(at);
-const stopped: Runtime = RuntimeSchema.parse({
-  state: 'stopped',
-  generation: null,
-  sandboxSessionId: null,
-  startedAt: null,
-  lastActivityAt: null,
-  idleDeadline: null,
-  opencodeVersion: null,
-});
-const ready: Runtime = {
-  state: 'ready',
-  generation: 1,
-  sandboxSessionId: 'sandbox-test',
-  startedAt: at,
-  lastActivityAt: at,
-  idleDeadline: at,
-  opencodeVersion: '2.6.7',
-};
 const sessions = new Map<string, Session>();
 const turns = new Map<string, Turn>();
 const sends = new Map<string, string>();
@@ -61,7 +38,6 @@ const metrics = {
   turnCount: 0,
   aborts: 0,
   activeDisconnects: 0,
-  stops: 0,
   cursors: [] as Array<string | null>,
 };
 let sequence = 0;
@@ -175,7 +151,7 @@ function finish(sessionId: string, turnId: string) {
     endedAt: at,
     opencodeAssistantMessageIds: [`msg_${turnId}_a`, `msg_${turnId}_b`],
   });
-  sessions.set(sessionId, { ...session, activeTurnId: null, phase: 'idle', runtime: ready });
+  sessions.set(sessionId, { ...session, activeTurnId: null, phase: 'stopped' });
 }
 
 function serveEvents(request: IncomingMessage, response: ServerResponse, turn: Turn) {
@@ -258,7 +234,6 @@ async function handle(request: IncomingMessage, response: ServerResponse) {
       createdAt: at,
       updatedAt: at,
       lastActivityAt: null,
-      runtime: stopped,
     });
     sessions.set(sessionId, session);
     return json(response, session, 201);
@@ -325,7 +300,6 @@ async function handle(request: IncomingMessage, response: ServerResponse) {
       phase: 'busy',
       activeTurnId: turn.id,
       opencodeSessionId: 'opencode-browser',
-      runtime: { ...ready, state: 'busy' },
     });
     if (metrics.turnCount === 1) return problem(response, 500, 'INTERNAL_ERROR');
     return json(response, turn, 202);
@@ -341,24 +315,10 @@ async function handle(request: IncomingMessage, response: ServerResponse) {
       time: { created: atMs },
       content: [{ type: 'text', text: '保存済みの応答。' }],
     };
-    if (session.runtime.state === 'stopped')
-      sessions.set(session.id, { ...session, runtime: ready, phase: 'idle' });
     return json(response, {
       items: assistant ? [item] : [],
       nextCursor: assistant && !url.searchParams.has('cursor') ? 'next' : null,
     });
-  }
-  if (operation === 'runtime') {
-    if (!subId) return json(response, session.runtime);
-    if (session.activeTurnId) return problem(response, 409, 'SESSION_BUSY');
-    if (subId === 'stop') metrics.stops++;
-    const runtime = subId === 'start' ? ready : stopped;
-    sessions.set(session.id, {
-      ...session,
-      runtime,
-      phase: subId === 'start' ? 'idle' : 'stopped',
-    });
-    return json(response, runtime, 202);
   }
   if (operation === 'abort') {
     const input = await body(request);

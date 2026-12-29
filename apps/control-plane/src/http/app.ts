@@ -13,7 +13,6 @@ import { ApiProblemError } from '../errors.js';
 import { problemResponse, toApiProblemError } from './problem.js';
 import { jsonResponse, parseIdempotencyKey, parseLimitQuery, readJsonObject } from './request.js';
 import { parseSessionPhaseFilter } from '../services/session-service.js';
-import { toRuntimeDto } from '../services/session-dto.js';
 import type { AuthenticatedApiKey } from '../services/api-keys.js';
 import type { HistoryOrder } from '../services/history-service.js';
 import { rateLimitHeaders } from '../services/rate-limit.js';
@@ -246,24 +245,13 @@ export function createApp(
     return jsonResponse(result.session, { status: 202 });
   });
 
-  app.get('/v1/sessions/:sessionId/runtime', async (c) => {
-    const auth = c.get('auth');
-    const runtime = await container.runtime.getRuntime(auth.ownerId, c.req.param('sessionId'));
-    return jsonResponse(runtime, { status: 200 });
-  });
-
-  app.post('/v1/sessions/:sessionId/runtime/start', async (c) => {
-    const auth = c.get('auth');
-    await readJsonObject(c, { required: false });
-    const idempotencyKey = parseIdempotencyKey(c);
-    const result = await container.runtime.startRuntime({
-      ownerId: auth.ownerId,
-      sessionId: c.req.param('sessionId'),
-      ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
-    });
-    await publishOutboxAfterCommit(container, result.outbox);
-    return jsonResponse(result.runtime, { status: 202 });
-  });
+  const retiredRuntimeRoute = () => {
+    throw new ApiProblemError('RUNTIME_API_GONE');
+  };
+  app.get('/v1/sessions/:sessionId/runtime', retiredRuntimeRoute);
+  app.post('/v1/sessions/:sessionId/runtime/start', retiredRuntimeRoute);
+  app.post('/v1/sessions/:sessionId/runtime/stop', retiredRuntimeRoute);
+  app.post('/v1/sessions/:sessionId/runtime/ensure-state', retiredRuntimeRoute);
 
   app.get('/v1/sessions/:sessionId/messages', async (c) => {
     const auth = c.get('auth');
@@ -323,4 +311,3 @@ export function createApp(
 }
 
 export type { Context };
-export { toRuntimeDto };

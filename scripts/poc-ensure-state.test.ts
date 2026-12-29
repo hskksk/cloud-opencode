@@ -2,27 +2,30 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { runPocCli } from './poc-cli.js';
 
 const sessionId = 'ses_PocEnsureState';
-const path = `/v1/sessions/${sessionId}/runtime/ensure-state`;
+const path = `/v1/sessions/${sessionId}`;
 
 afterEach(() => vi.unstubAllGlobals());
 
 it.each([
-  { outcome: 'reconciled', reason: null, exitCode: 0 },
-  { outcome: 'blocked', reason: 'sandbox_mismatch', exitCode: 1 },
-])('reports an $outcome check through the public API', async ({ outcome, reason, exitCode }) => {
+  { phase: 'stopped', exitCode: 0 },
+  { phase: 'error', exitCode: 1 },
+])('reports $phase without mutating the Runtime', async ({ phase, exitCode }) => {
   const body = {
-    outcome,
-    reason,
-    runtime: {
-      state: 'stopped',
-      generation: null,
-      sandboxSessionId: null,
-      startedAt: null,
-      lastActivityAt: null,
-      idleDeadline: null,
-      opencodeVersion: null,
-    },
-    sandbox: { state: 'stopped', sessionId: 'sbx_test' },
+    id: sessionId,
+    phase,
+    title: null,
+    ownerId: 'own_a',
+    opencodeSessionId: null,
+    activeTurnId: null,
+    agent: null,
+    model: null,
+    source: null,
+    network: { domains: [] },
+    metadata: {},
+    volume: { id: 'vol_fixture', provider: 'vercel_drive', expiresAt: null, lastPersistedAt: null },
+    createdAt: '2026-12-27T00:00:00Z',
+    updatedAt: '2026-12-27T00:00:00Z',
+    lastActivityAt: null,
   };
   const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(body));
   vi.stubGlobal('fetch', fetchMock);
@@ -37,7 +40,11 @@ it.each([
   ).toBe(exitCode);
   expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
     `http://localhost:3000${path}`,
-    expect.objectContaining({ method: 'POST' }),
+    expect.objectContaining({ method: 'GET' }),
   );
-  expect(JSON.parse(stdout.mock.calls[0]?.[0] ?? '')).toEqual({ sessionId, ...body });
+  expect(JSON.parse(stdout.mock.calls[0]?.[0] ?? '')).toEqual({
+    sessionId,
+    phase,
+    activeTurnId: null,
+  });
 });

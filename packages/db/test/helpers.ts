@@ -23,6 +23,7 @@ export function createTestDb(): { handle: DbHandle; db: Db; adminSql: Sql } {
 export async function resetControlTables(adminSql: Sql): Promise<void> {
   await adminSql`
     truncate table
+      control.message_cache,
       control.outbox_events,
       control.operations,
       control.turn_reconciliations,

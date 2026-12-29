@@ -10,6 +10,10 @@ import {
   type PromptAcceptedAction,
   type PromptAcceptedRequest,
   type RuntimeReadyRequest,
+  ScopedRecoveryRequestSchema,
+  type ScopedRecoveryRequest,
+  TurnTimeoutRequestSchema,
+  type TurnTimeoutRequest,
 } from '@cloud-opencode/contracts';
 
 export interface FakeControlPlaneCall {
@@ -45,6 +49,8 @@ export class FakeControlPlaneServer {
   readonly eventBatchRequests: EventBatchRequest[] = [];
   readonly acceptedEventBatches: EventBatchRequest[] = [];
   readonly idleRequests: IdleRequest[] = [];
+  readonly recoveryRequests: ScopedRecoveryRequest[] = [];
+  readonly timeoutRequests: Array<{ turnId: string; body: TurnTimeoutRequest }> = [];
 
   promptAcceptedActions: PromptAcceptedAction[] = [];
   promptAcceptedHandler:
@@ -161,6 +167,33 @@ export class FakeControlPlaneServer {
         return;
       }
       const rest = url.pathname.slice(prefix.length);
+
+      const timeout = /^\/turns\/([^/]+)\/timeout$/.exec(rest);
+      if (timeout?.[1]) {
+        const requestBody = TurnTimeoutRequestSchema.parse(body);
+        this.timeoutRequests.push({ turnId: decodeURIComponent(timeout[1]), body: requestBody });
+        this.record('timeout', url.pathname, requestBody);
+        this.writeJson(response, 200, { ok: true });
+        return;
+      }
+
+      if (rest === '/recovery-complete') {
+        const recovery = ScopedRecoveryRequestSchema.parse(body);
+        this.recoveryRequests.push(recovery);
+        this.record('recovery-complete', url.pathname, recovery);
+        this.writeJson(
+          response,
+          200,
+          'errorCode' in recovery
+            ? { ok: true, action: 'drain_only', confirmedCursor: null }
+            : {
+                ok: true,
+                action: 'continue',
+                confirmedCursor: recovery.endCursor ?? recovery.expectedCursor,
+              },
+        );
+        return;
+      }
 
       if (rest === '/ready') {
         const ready = body as RuntimeReadyRequest;
