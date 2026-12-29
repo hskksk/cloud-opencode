@@ -1,20 +1,48 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, afterEach, expect, it, vi } from 'vitest';
 import { TurnIdSchema } from '../packages/contracts/src/id-schemas.js';
 import { serializeSseEvent } from '../packages/contracts/src/sse.js';
 import { runPocCli } from './poc-cli.js';
+
+const stateDir = mkdtempSync(join(tmpdir(), 'poc-send-state-'));
+afterAll(() => rmSync(stateDir, { recursive: true, force: true }));
 
 const sessionId = 'ses_PocSendModel';
 const turnId = TurnIdSchema.parse('trn_PocSendModel');
 const eventsUrl = `/v1/sessions/${sessionId}/turns/${turnId}/events`;
 const createdAt = '2026-12-26T07:20:24.736Z';
 const text = '短く自己紹介してください';
+const env = {
+  CONTROL_PLANE_URL: 'http://localhost:3000',
+  POC_API_KEY: 'test-key',
+  POC_CLI_STATE_DIR: stateDir,
+};
+
+function turnPayload(status = 'pending') {
+  return {
+    id: turnId,
+    sessionId,
+    status,
+    inputText: text,
+    failureReason: null,
+    lastSeq: 0,
+    opencodeUserMessageId: 'msg_user',
+    opencodeAssistantMessageIds: [],
+    eventsUrl,
+    createdAt,
+    startedAt: null,
+    endedAt: null,
+  };
+}
 
 async function send(...options: string[]) {
   const stdout = vi.fn<(text: string) => void>();
   const stderr = vi.fn<(text: string) => void>();
   const exitCode = await runPocCli({
     argv: ['send', '--session', sessionId, '--text', text, ...options],
-    env: { CONTROL_PLANE_URL: 'http://localhost:3000', POC_API_KEY: 'test-key' },
+    env,
     stdout,
     stderr,
   });
@@ -191,6 +219,86 @@ it('streams reasoning with tags and accepts waits longer than ten minutes', asyn
   expect(result.stdout).toContain('<thinking>\n考え中\n</thinking>\n');
   expect(result.stdout).toContain('こんにちは');
   expect(result.stderr).toContain('Turn ' + turnId + ': completed');
+});
+
+it('reuses the pending idempotency key after an uncertain POST failure', async () => {
+  const failedFetch = vi
+    .fn<typeof fetch>()
+    .mockRejectedValueOnce(new TypeError('connection reset'));
+  vi.stubGlobal('fetch', failedFetch);
+  const first = await send();
+  expect(first.exitCode).toBe(1);
+  const firstKey = new Headers(
+    failedFetch.mock.calls[0]?.[1]?.headers as ConstructorParameters<typeof Headers>[0],
+  ).get('idempotency-key');
+  expect(firstKey).toBeTruthy();
+
+  const frames = [
+    serializeSseEvent({
+      event: 'turn.accepted',
+      seq: 0,
+      data: { turnId, eventsUrl, acceptedAt: createdAt },
+    }),
+    serializeSseEvent({
+      event: 'turn.completed',
+      seq: 1,
+      data: { status: 'completed', reason: null, lastSeq: 1 },
+    }),
+  ];
+  const fetchMock = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json(turnPayload(), { status: 202 }))
+    .mockResolvedValueOnce(
+      new Response(frames.join(''), { headers: { 'content-type': 'text/event-stream' } }),
+    );
+  vi.stubGlobal('fetch', fetchMock);
+  const second = await send();
+  expect(second.exitCode).toBe(0);
+  const secondKey = new Headers(
+    fetchMock.mock.calls[0]?.[1]?.headers as ConstructorParameters<typeof Headers>[0],
+  ).get('idempotency-key');
+  expect(secondKey).toBe(firstKey);
+});
+
+it('requests Turn abort when interrupted during send', async () => {
+  const interrupt = new AbortController();
+  let abortBody: unknown;
+  const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+    const url = String(input);
+    if (url.endsWith('/messages')) return Response.json(turnPayload(), { status: 202 });
+    if (url.endsWith('/abort')) {
+      abortBody = JSON.parse(String(init?.body ?? '{}')) as unknown;
+      return Response.json(turnPayload('aborting'), { status: 202 });
+    }
+    if (url.endsWith('/events')) {
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(stream) {
+            queueMicrotask(() => {
+              interrupt.abort();
+              stream.error(new DOMException('Aborted', 'AbortError'));
+            });
+          },
+        }),
+        { headers: { 'content-type': 'text/event-stream' } },
+      );
+    }
+    throw new Error(`unexpected fetch ${url}`);
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  const stdout = vi.fn<(text: string) => void>();
+  const stderr = vi.fn<(text: string) => void>();
+  const exitCode = await runPocCli({
+    argv: ['send', '--session', sessionId, '--text', text],
+    env,
+    stdout,
+    stderr,
+    signal: interrupt.signal,
+  });
+  expect(exitCode).toBe(130);
+  expect(abortBody).toEqual({ turnId });
+  const stderrText = stderr.mock.calls.flat().join('');
+  expect(stderrText).toContain('abort requested');
 });
 
 it('rejects an invalid model locally before submitting a Turn', async () => {

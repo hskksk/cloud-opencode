@@ -1,7 +1,9 @@
 import { spawn } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { resolve } from 'node:path';
-import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { stripVTControlCharacters } from 'node:util';
 import { isOpencodeExecutionTerminalType } from '../packages/contracts/src/opencode.js';
@@ -97,9 +99,10 @@ Environment (values are never printed):
   CONTROL_PLANE_URL, POC_API_KEY, DIRECT_DATABASE_URL / DATABASE_URL, API_KEY_PEPPER,
   RUNTIME_TOKEN_SECRET, CURSOR_SIGNING_SECRET, OPENCODE_GO_API_KEY, GITHUB_TOKEN,
   GITHUB_ALLOWED_REPOSITORIES, SUPABASE_URL, SUPABASE_SECRET_KEY,
-  SANDBOX_REGION, OPENCODE_VERSION, OPENCODE_DEFAULT_MODEL, OPENCODE_ALLOWED_MODELS
+  SANDBOX_REGION, OPENCODE_VERSION, OPENCODE_DEFAULT_MODEL, OPENCODE_ALLOWED_MODELS,
+  POC_CLI_STATE_DIR (optional; pending send attempt state)
 
-Exit codes: 0 ok, 1 check/operation failed, 2 usage error.`;
+Exit codes: 0 ok, 1 check/operation failed, 2 usage error, 130 interrupted.`;
 
 interface ParsedArgs {
   readonly positionals: string[];
@@ -733,13 +736,13 @@ function readOperationWaitMs(args: ParsedArgs, defaultWaitMs = DEFAULT_START_WAI
   return waitMs;
 }
 
-function jsonPost(payload: object): RequestInit {
+function jsonPost(payload: object, idempotencyKey: string = randomUUID()): RequestInit {
   return {
     method: 'POST',
     headers: {
       accept: 'application/json',
       'content-type': 'application/json',
-      'idempotency-key': randomUUID(),
+      'idempotency-key': idempotencyKey,
     },
     body: JSON.stringify(payload),
   };
@@ -951,11 +954,92 @@ async function runStart(
   }
 }
 
+const SEND_ATTEMPT_TTL_MS = 48 * 60 * 60 * 1000;
+
+interface SendAttemptRecord {
+  readonly key: string;
+  readonly requestHash: string;
+  readonly createdAt: number;
+}
+
+function sendAttemptFilePath(env: NodeJS.ProcessEnv, sessionId: string): string {
+  const override = env.POC_CLI_STATE_DIR?.trim();
+  const stateHome = env.XDG_STATE_HOME?.trim() || join(homedir(), '.local', 'state');
+  const base =
+    override !== undefined && override.length > 0
+      ? override
+      : join(stateHome, 'cloud-opencode', 'poc-cli');
+  return join(base, 'send-attempts', `${sessionId}.json`);
+}
+
+function sendRequestHash(body: object): string {
+  return createHash('sha256').update(JSON.stringify(body)).digest('hex');
+}
+
+async function loadSendAttemptKey(path: string, requestHash: string): Promise<string | null> {
+  try {
+    const parsed = JSON.parse(await readFile(path, 'utf8')) as Partial<SendAttemptRecord>;
+    if (
+      typeof parsed.key !== 'string' ||
+      parsed.key.length < 8 ||
+      parsed.key.length > 128 ||
+      parsed.requestHash !== requestHash ||
+      typeof parsed.createdAt !== 'number' ||
+      Date.now() - parsed.createdAt > SEND_ATTEMPT_TTL_MS
+    ) {
+      return null;
+    }
+    return parsed.key;
+  } catch {
+    return null;
+  }
+}
+
+async function saveSendAttempt(path: string, record: SendAttemptRecord): Promise<void> {
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, `${JSON.stringify(record)}\n`, { mode: 0o600 });
+}
+
+async function clearSendAttempt(path: string): Promise<void> {
+  try {
+    await unlink(path);
+  } catch {
+    // Best-effort cleanup; a stale record can still be reused idempotently.
+  }
+}
+
+async function requestTurnAbort(
+  api: ReturnType<typeof controlPlaneFetch>,
+  sessionPath: string,
+  turnId: string | null,
+  stderr: (text: string) => void,
+): Promise<boolean> {
+  try {
+    const response = await api(`${sessionPath}/abort`, {
+      ...jsonPost(turnId === null ? {} : { turnId }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const payload = await readApiJson(response, 'Abort Turn');
+    const turn = TurnSchema.safeParse(payload);
+    if (turn.success) {
+      stderr(`Turn ${turn.data.id}: abort requested (${turn.data.status})\n`);
+    } else {
+      stderr(`Turn ${turnId ?? 'active'}: abort requested\n`);
+    }
+    return true;
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : 'unknown error';
+    stderr(`Abort request failed: ${reason}\n`);
+    return false;
+  }
+}
+
 async function runSend(
   args: ParsedArgs,
   env: NodeJS.ProcessEnv,
   stdout: (text: string) => void,
   stderr: (text: string) => void,
+  interrupt?: AbortSignal,
 ): Promise<number> {
   const sessionId = requiredSessionId(args);
   const text = args.values['--text'];
@@ -968,8 +1052,22 @@ async function runSend(
   if (!message.success) throw new CliError('--text must be at most 32000 characters');
   const api = controlPlaneFetch(args, env);
   const waitMs = readOperationWaitMs(args, DEFAULT_SEND_WAIT_MS);
-  const signal = AbortSignal.timeout(waitMs);
+  const timeoutSignal = AbortSignal.timeout(waitMs);
+  const signal = interrupt ? AbortSignal.any([timeoutSignal, interrupt]) : timeoutSignal;
   const sessionPath = `/v1/sessions/${sessionId}`;
+  const attemptPath = sendAttemptFilePath(env, sessionId);
+  const requestHash = sendRequestHash(message.data);
+  const savedKey = await loadSendAttemptKey(attemptPath, requestHash);
+  const idempotencyKey = savedKey ?? randomUUID();
+  try {
+    await saveSendAttempt(attemptPath, {
+      key: idempotencyKey,
+      requestHash,
+      createdAt: Date.now(),
+    });
+  } catch {
+    stderr('warning: could not save send attempt state; retries may create a duplicate Turn\n');
+  }
   let turnId: string | null = null;
   let wroteText = false;
   let announcedFinalizing = false;
@@ -998,7 +1096,7 @@ async function runSend(
 
   try {
     const response = await api(`${sessionPath}/messages`, {
-      ...jsonPost(message.data),
+      ...jsonPost(message.data, idempotencyKey),
       signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
     });
     const turn = TurnSchema.safeParse(await readApiJson(response, 'Send message'));
@@ -1006,6 +1104,7 @@ async function runSend(
       throw new Error('Control Plane returned an invalid Turn');
     }
     turnId = turn.data.id;
+    await clearSendAttempt(attemptPath);
     stderr(`Turn accepted: ${turnId}\n`);
     const eventsPath = `${sessionPath}/turns/${turnId}/events`;
     const { providerFailure, ...terminal } = await followTurn(
@@ -1095,7 +1194,18 @@ async function runSend(
   } catch (error) {
     closeReasoning();
     if (wroteText) stdout('\n');
-    const failure = signal.aborted
+    if (turnId === null && error instanceof ApiRequestError && error.status < 500) {
+      await clearSendAttempt(attemptPath);
+    }
+    if (interrupt?.aborted) {
+      stderr(
+        `Interrupted; requesting abort for ${turnId ? `Turn ${turnId}` : `Session ${sessionId}`}\n`,
+      );
+      const aborted = await requestTurnAbort(api, sessionPath, turnId, stderr);
+      if (turnId === null && aborted) await clearSendAttempt(attemptPath);
+      return 130;
+    }
+    const failure = timeoutSignal.aborted
       ? `Timed out after ${waitMs} ms while waiting for the Turn`
       : error instanceof Error
         ? error.message
@@ -1399,6 +1509,8 @@ export interface PocCliOptions {
   readonly env?: NodeJS.ProcessEnv;
   readonly stdout?: (text: string) => void;
   readonly stderr?: (text: string) => void;
+  /** Interrupt signal (SIGINT); send requests Turn abort when aborted. */
+  readonly signal?: AbortSignal;
 }
 
 export async function runPocCli(options: PocCliOptions): Promise<number> {
@@ -1436,7 +1548,7 @@ export async function runPocCli(options: PocCliOptions): Promise<number> {
       case 'ensure-state':
         return await runEnsureState(args, env, stdout, stderr);
       case 'send':
-        return await runSend(args, env, stdout, stderr);
+        return await runSend(args, env, stdout, stderr, options.signal);
       case 'delete':
         return await runDelete(args, env, stdout, stderr);
       case 'db':
@@ -1460,13 +1572,25 @@ export async function runPocCli(options: PocCliOptions): Promise<number> {
 
 const entry = process.argv[1];
 if (entry !== undefined && import.meta.url === pathToFileURL(resolve(entry)).href) {
-  runPocCli({ argv: process.argv.slice(2) }).then(
-    (code) => {
-      process.exitCode = code;
-    },
+  const interrupt = new AbortController();
+  let interrupted = false;
+  const onSigint = () => {
+    if (process.argv[2] !== 'send' || interrupted) {
+      process.exit(130);
+    }
+    interrupted = true;
+    interrupt.abort();
+  };
+  process.on('SIGINT', onSigint);
+  const finish = (code: number) => {
+    process.off('SIGINT', onSigint);
+    process.exitCode = code;
+  };
+  runPocCli({ argv: process.argv.slice(2), signal: interrupt.signal }).then(
+    (code) => finish(code),
     () => {
       process.stderr.write('operation failed\n');
-      process.exitCode = 1;
+      finish(1);
     },
   );
 }

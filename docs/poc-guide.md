@@ -413,6 +413,13 @@ OpenCode の reasoning イベント（`session.reasoning.delta` など）も受�
 スクリプトから使う場合は
 `pnpm --silent poc send ... --json` で、Turn の終端で状態と応答テキストを JSON に出力できます。
 Turn が失敗・中断した場合は終了コード 1 になります。
+`send` 中に Ctrl-C（SIGINT）すると、実行中の Turn に対して `POST /v1/sessions/{id}/abort` を送って
+終了コード 130 で終了します。2 回目の Ctrl-C は即時終了します。
+POST `/messages` の応答前に切断された場合に備え、未確定の `Idempotency-Key` を
+`$POC_CLI_STATE_DIR`（既定は `$XDG_STATE_HOME` または `~/.local/state` 配下の
+`cloud-opencode/poc-cli/send-attempts/<sessionId>.json`）に保存し、同じ入力の再実行では
+同じキーを再利用して Turn の二重作成を防ぎます。Turn が受理されたか、サーバーから明確な
+エラー応答があった場合は削除されます。
 `--model provider/model` でその Turn のモデルを指定できます。プロバイダーからエラーの HTTP
 ステータスや再試行までの時間が返された場合は、標準エラーに表示します。
 `Model unavailable (provider.no-route)` は OpenCode がそのモデルの推論先を解決できなかった状態です。
