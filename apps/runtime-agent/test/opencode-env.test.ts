@@ -16,6 +16,15 @@ function makeConfig() {
 }
 
 describe('buildOpencodeServeEnv', () => {
+  it('passes only the non-secret GitHub placeholder to OpenCode', () => {
+    const paths = createDrivePaths('/vol');
+    expect(
+      buildOpencodeServeEnv(makeConfig(), paths, { GH_TOKEN: 'brokered-by-egress' }).GH_TOKEN,
+    ).toBe('brokered-by-egress');
+    expect(
+      buildOpencodeServeEnv(makeConfig(), paths, { GH_TOKEN: 'real-secret' }).GH_TOKEN,
+    ).toBeUndefined();
+  });
   it('uses persistent mise shims for non-interactive agent commands', () => {
     const env = buildOpencodeServeEnv(makeConfig(), createDrivePaths('/vol'), {
       PATH: '/usr/bin:/bin',

@@ -25,7 +25,7 @@ OpenCode を使い捨ての実行エンジンとして必要なときだけ起�
 本書は v0.1 の概念設計を、Vercel Drive / Sandbox、Vercel Functions / Queues / Schedules、Supabase Postgres / Realtime、OpenCode V2 の現在の API に合わせて具体化したものである。数値と API は 2026-12-18 時点の公式資料を基準とし、実装時に固定した SDK バージョンの契約試験でも確認する。
 
 - **スコープ内**: 公開 API、API キー認証、セッション単位の Drive、Runtime の起動・停止・削除、GitHub repository の初回 clone、OpenCode セッションとの対応付け、Turn 実行、SSE 中継・再接続、abort、Reaper、障害復旧、監視
-- **スコープ外（初版）**: 独自のエージェントロジック、会話履歴の永続的な複製、マルチテナント向け Supabase Auth、Volume 内ファイルの直接操作、Git clone 後の fetch / pull / push の認証保証、OpenCode の form / question への回答、クラッシュした Turn の自動再開
+- **スコープ外（初版）**: 独自のエージェントロジック、会話履歴の永続的な複製、マルチテナント向け Supabase Auth、Volume 内ファイルの直接操作、OpenCode の form / question への回答、クラッシュした Turn の自動再開
 - **開発方針**: PoC で永続化・実行・再接続・故障復旧を検証してから MVP を完成させる
 
 設計原則は次のとおりである。

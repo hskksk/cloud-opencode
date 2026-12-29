@@ -47,6 +47,11 @@ Runtime に渡すのは非秘密の version / model / CP URL と、当該 genera
 OpenCode loopback password だけです。Supabase / Vercel / GitHub / OpenCode Go の実 secret を
 Sandbox へ出さないでください。
 
+`gh` の API 権限は `GITHUB_TOKEN` に依存します。`GITHUB_ALLOWED_REPOSITORIES` の owner 別
+制限は GraphQL に適用されず、許可 repository がある各 owner が同じ token の全権限を使えます。
+共有してよい repository と操作だけを token に許可し、owner ごとの隔離が必要な環境では使わないでください。
+設定や token の変更は、新しく作成または再開される Sandbox で確認してください。
+
 ### 1.2 Runtime イメージの公開と切り替え
 
 `Runtime image` workflow は対象の PR で Linux amd64 イメージをビルドします。
@@ -656,7 +661,7 @@ docker rm -f cloud-opencode-restore-pg
 | `CURSOR_SIGNING_SECRET` | 一覧 cursor の署名鍵 | 既存 cursor は `400 INVALID_CURSOR` になるのでクライアントは先頭から再取得する。データ欠損はない。`API_KEY_PEPPER` と独立して設定する |
 | `SUPABASE_SECRET_KEY` | Realtime Broadcast / server-side subscription の認証 | Supabase で新 key を発行し Vercel secret を更新・再デプロイ。旧 key を失効。Realtime が失敗しても DB poll fallback（2 秒）で継続する。`SUPABASE_URL` 未設定時は Noop |
 | `OPENCODE_GO_API_KEY` | egress brokering 経由の LLM 呼び出し | OpenCode Go で新 key を発行し Vercel secret 更新・再デプロイ。移行確認後に旧 key を失効。provider error / 利用上限を監視 |
-| `GITHUB_TOKEN` | private repository の read-only clone | GitHub で新 token を発行し Vercel secret 更新・再デプロイ。旧 token を失効。`repository_clone_failed` と `GITHUB_ALLOWED_REPOSITORIES` を確認 |
+| `GITHUB_TOKEN` | private repository の Git / GitHub API | GitHub で新 token を発行し Vercel secret 更新・再デプロイ。旧 token を失効。`repository_clone_failed` と `GITHUB_ALLOWED_REPOSITORIES` を確認 |
 
 共通: 変更は Vercel の environment（production / preview / development）ごとに行い、
 変更後にヘルスチェック・認証スモーク・`ops-alerts.ts` を確認します。secret の値を

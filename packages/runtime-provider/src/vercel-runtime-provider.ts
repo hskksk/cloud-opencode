@@ -64,6 +64,7 @@ function isFsNotFoundError(error: unknown): boolean {
 export const OPENCODE_AI_DOMAIN = 'opencode.ai';
 export const OPENCODE_BROKERED_INFERENCE_PATHS = ['/inference/openai/', '/inference/go/'] as const;
 export const GITHUB_DOMAIN = 'github.com';
+export const GITHUB_API_DOMAIN = 'api.github.com';
 
 function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -71,7 +72,7 @@ function escapeRegex(value: string): string {
 
 export function githubBrokeredRepositoryPathRegex(repository: string): string {
   const escaped = escapeRegex(repository.trim().toLowerCase());
-  return `^/${escaped}(?:\\.git)?/(?:info/refs|git-upload-pack)$`;
+  return `^/${escaped}(?:\\.git)?/(?:info/refs|git-upload-pack|git-receive-pack)$`;
 }
 
 export function buildVercelNetworkPolicy(options: {
@@ -97,6 +98,15 @@ export function buildVercelNetworkPolicy(options: {
     ),
   ];
   for (const domain of domains) {
+    if (domain === GITHUB_API_DOMAIN) {
+      // GitHub GraphQL uses a shared endpoint, so its repository scope is the
+      // token's scope, not the per-owner Git clone allowlist.
+      allow[domain] =
+        githubToken && githubRepositories.length
+          ? [{ transform: [{ headers: { authorization: `Bearer ${githubToken}` } }] }]
+          : [{ response: { statusCode: 403 } }];
+      continue;
+    }
     if (domain === GITHUB_DOMAIN) {
       const rules: NetworkPolicyRule[] = [];
       if (githubToken && githubToken.length > 0) {
@@ -109,7 +119,7 @@ export function buildVercelNetworkPolicy(options: {
         }
       }
       // github.com stays reachable without credentials; only allowlisted Git
-      // smart-HTTP endpoints receive the brokered read-only token.
+      // smart-HTTP endpoints receive the brokered token; GitHub enforces its permissions.
       allow[domain] = rules;
       continue;
     }

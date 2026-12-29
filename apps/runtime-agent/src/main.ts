@@ -31,6 +31,7 @@ export function buildOpencodeServeEnv(
     ...(baseEnv.OPENCODE_API_KEY === undefined || baseEnv.OPENCODE_API_KEY.length === 0
       ? {}
       : { OPENCODE_API_KEY: baseEnv.OPENCODE_API_KEY }),
+    ...(baseEnv.GH_TOKEN === 'brokered-by-egress' ? { GH_TOKEN: 'brokered-by-egress' } : {}),
     // Model selection/default env belongs to runtime-agent config, not to the
     // OpenCode serve process (OpenCode does not read these names).
     OPENCODE_VERSION: config.opencodeVersion,

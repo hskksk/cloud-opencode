@@ -18,6 +18,7 @@ import { deriveRuntimeToken, type ControlPlaneConfig } from '../config.js';
 import { driveNameForSession, sandboxNameForSession } from './runtime-service.js';
 
 export const OPENCODE_API_KEY_PLACEHOLDER = 'brokered-by-egress';
+export const GH_TOKEN_PLACEHOLDER = 'brokered-by-egress';
 
 export function volumeNameForVolume(sessionId: string, volume: VolumeRow): string {
   return volume.providerRef ?? driveNameForSession(sessionId);
@@ -57,14 +58,21 @@ export function buildBootstrapConfig(
     session.modelProvider !== null && session.modelId !== null
       ? `${session.modelProvider}/${session.modelId}`
       : (config.defaultModel ?? undefined);
+  const githubApiEnabled =
+    !!config.githubToken && buildGithubAllowedRepositories(session, config).length > 0;
   return {
     opencodeVersion: config.opencodeVersion,
     runtimeToken: deriveRuntimeToken(config.runtimeTokenSecret, sessionId, generation),
     controlPlaneUrl: config.controlPlaneUrl,
     ...(model ? { model } : {}),
     allowedModels: [...config.allowedModels],
-    ...(config.opencodeGoApiKey
-      ? { extraEnv: { OPENCODE_API_KEY: OPENCODE_API_KEY_PLACEHOLDER } }
+    ...(config.opencodeGoApiKey || githubApiEnabled
+      ? {
+          extraEnv: {
+            ...(config.opencodeGoApiKey ? { OPENCODE_API_KEY: OPENCODE_API_KEY_PLACEHOLDER } : {}),
+            ...(githubApiEnabled ? { GH_TOKEN: GH_TOKEN_PLACEHOLDER } : {}),
+          },
+        }
       : {}),
     readinessTimeoutMs: 60_000,
     readinessPollIntervalMs: 200,
@@ -101,14 +109,15 @@ export function buildEnsureRuntimeInput(input: {
 }): EnsureRuntimeInput {
   const { config, session, runtime, volume } = input;
   const source = buildGitSource(session);
+  const githubAllowedRepositories = buildGithubAllowedRepositories(session, config);
   const allowedDomains = [
     ...new Set([
       new URL(config.controlPlaneUrl).hostname.toLowerCase(),
       'opencode.ai',
       'github.com',
+      ...(config.githubToken && githubAllowedRepositories.length ? ['api.github.com'] : []),
     ]),
   ];
-  const githubAllowedRepositories = buildGithubAllowedRepositories(session, config);
   return {
     ref: buildRuntimeRef(session.id, runtime, volume, config),
     volume: buildVolumeRef(session.id, volume),
