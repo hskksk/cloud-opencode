@@ -322,7 +322,7 @@ describeIntegration('T10 lifecycle / abort / stop / delete / Reaper / fault inje
     } finally {
       await harness.close();
     }
-  }, 15_000);
+  });
 
   it('deduplicates send/send with the same Idempotency-Key into one Turn', async () => {
     await withT10({}, async (ctx) => {
@@ -348,7 +348,7 @@ describeIntegration('T10 lifecycle / abort / stop / delete / Reaper / fault inje
       `;
       expect(counts[0]).toEqual({ turns: 1, ops: 1, events: 1 });
     });
-  }, 15_000);
+  });
 
   it('aborts a queued Turn without creating a Sandbox', async () => {
     await withT10({}, async (ctx) => {

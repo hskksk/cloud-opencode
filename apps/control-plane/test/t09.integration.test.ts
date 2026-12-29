@@ -425,7 +425,7 @@ describeIntegration('T09 Turn execution / Event Ingest / SSE Relay', () => {
         });
       },
     );
-  }, 15_000);
+  });
 
   it('accepts a scoped message only after Drive provisioning and omits legacy runtime state', async () => {
     await withT09(
@@ -715,7 +715,7 @@ describeIntegration('T09 Turn execution / Event Ingest / SSE Relay', () => {
     } finally {
       await harness.close();
     }
-  }, 15_000);
+  });
 
   it('enforces a single reservation when two scoped Sessions compete for owner quota', async () => {
     const harness = await createHarness();
