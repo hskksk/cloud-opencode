@@ -3,7 +3,6 @@ export * from './clock.js';
 export * from './core.js';
 export * from './errors.js';
 export * from './fake.js';
-export * from './github-graphql-proxy.js';
 export * from './lifecycle.js';
 export * from './readiness.js';
 export * from './types.js';

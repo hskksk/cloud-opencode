@@ -205,7 +205,6 @@ describe('OpenCode serve process manager', () => {
         HOME: '/vol/home',
         RUNTIME_TOKEN: 'x',
         GITHUB_TOKEN: 'y',
-        GH_TOKEN: 'not-a-placeholder',
         OPENCODE_GO_API_KEY: 'llm-secret',
         OPENCODE_API_KEY: 'brokered-by-egress',
         OPENCODE_PASSWORD: 'should-be-replaced',
@@ -217,9 +216,6 @@ describe('OpenCode serve process manager', () => {
       OPENCODE_API_KEY: 'brokered-by-egress',
       OPENCODE_PASSWORD: 'fresh-password',
     });
-    expect(
-      buildOpenCodeChildEnv({ GH_TOKEN: 'brokered-by-egress' }, 'fresh-password').GH_TOKEN,
-    ).toBe('brokered-by-egress');
   });
 });
 
