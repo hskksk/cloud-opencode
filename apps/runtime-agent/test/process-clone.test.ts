@@ -1,3 +1,4 @@
+import { GH_TOKEN_PLACEHOLDER } from '@cloud-opencode/contracts';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -218,8 +219,8 @@ describe('OpenCode serve process manager', () => {
       OPENCODE_PASSWORD: 'fresh-password',
     });
     expect(
-      buildOpenCodeChildEnv({ GH_TOKEN: 'brokered-by-egress' }, 'fresh-password').GH_TOKEN,
-    ).toBe('brokered-by-egress');
+      buildOpenCodeChildEnv({ GH_TOKEN: GH_TOKEN_PLACEHOLDER }, 'fresh-password').GH_TOKEN,
+    ).toBe(GH_TOKEN_PLACEHOLDER);
   });
 });
 

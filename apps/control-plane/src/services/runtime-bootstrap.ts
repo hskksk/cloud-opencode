@@ -1,4 +1,5 @@
 import {
+  GH_TOKEN_PLACEHOLDER,
   ScopedTurnBootstrapSchema,
   type RuntimeGeneration,
   type RuntimeId,
@@ -18,7 +19,6 @@ import { deriveRuntimeToken, type ControlPlaneConfig } from '../config.js';
 import { driveNameForSession, sandboxNameForSession } from './runtime-service.js';
 
 export const OPENCODE_API_KEY_PLACEHOLDER = 'brokered-by-egress';
-export const GH_TOKEN_PLACEHOLDER = 'brokered-by-egress';
 
 export function volumeNameForVolume(sessionId: string, volume: VolumeRow): string {
   return volume.providerRef ?? driveNameForSession(sessionId);

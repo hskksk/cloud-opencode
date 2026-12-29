@@ -1,3 +1,4 @@
+import { GH_TOKEN_PLACEHOLDER } from '@cloud-opencode/contracts';
 import { describe, expect, it } from 'vitest';
 import { loadRuntimeAgentConfigFromEnv } from '../src/config.js';
 import { buildOpencodeServeEnv } from '../src/main.js';
@@ -19,8 +20,8 @@ describe('buildOpencodeServeEnv', () => {
   it('passes only the non-secret GitHub placeholder to OpenCode', () => {
     const paths = createDrivePaths('/vol');
     expect(
-      buildOpencodeServeEnv(makeConfig(), paths, { GH_TOKEN: 'brokered-by-egress' }).GH_TOKEN,
-    ).toBe('brokered-by-egress');
+      buildOpencodeServeEnv(makeConfig(), paths, { GH_TOKEN: GH_TOKEN_PLACEHOLDER }).GH_TOKEN,
+    ).toBe(GH_TOKEN_PLACEHOLDER);
     expect(
       buildOpencodeServeEnv(makeConfig(), paths, { GH_TOKEN: 'real-secret' }).GH_TOKEN,
     ).toBeUndefined();
