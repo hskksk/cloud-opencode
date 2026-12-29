@@ -6,3 +6,4 @@ export * from './internal.js';
 export * from './opencode.js';
 export * from './public-api.js';
 export * from './sse.js';
+export * from './github.js';

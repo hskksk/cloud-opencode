@@ -4,6 +4,7 @@ import {
   ModelRefSchema,
   OperationIdSchema,
   PromptAcceptedActionSchema,
+  Rfc3339Schema,
   RuntimeGenerationSchema,
   SessionIdSchema,
   TurnIdSchema,
@@ -31,6 +32,7 @@ export const TurnCommandRequestSchema = z.strictObject({
   agent: z.string().min(1).optional(),
   model: TurnModelSchema.optional(),
   startCursor: DurableCursorSchema.nullable().optional(),
+  deadlineAt: Rfc3339Schema.optional(),
 });
 export type TurnCommandRequest = z.infer<typeof TurnCommandRequestSchema>;
 
@@ -66,6 +68,8 @@ export const InterruptResponseSchema = z.strictObject({
   interrupted: z.boolean(),
   alreadyTerminal: z.boolean().optional(),
   confirmedAborted: z.boolean().optional(),
+  runtimeGeneration: RuntimeGenerationSchema.optional(),
+  promptSent: z.literal(false).optional(),
   syntheticTerminal: z.boolean().optional(),
   unconfirmed: z.boolean().optional(),
 });

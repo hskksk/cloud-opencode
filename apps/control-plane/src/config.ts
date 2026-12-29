@@ -1,5 +1,12 @@
 import { createHmac } from 'node:crypto';
 
+interface TurnLimits {
+  readonly turnTimeoutMs: number;
+  readonly sandboxTimeoutMs: number;
+}
+
+const scopedTurnLimits: TurnLimits = { turnTimeoutMs: 1_500_000, sandboxTimeoutMs: 1_800_000 };
+
 export interface ControlPlaneConfig {
   readonly apiKeyPepper: string;
   readonly cursorSecret: string;
@@ -15,14 +22,16 @@ export interface ControlPlaneConfig {
   readonly defaultModel: string | null;
   readonly allowedModels: readonly string[];
   readonly githubAllowedRepositories: Readonly<Record<string, readonly string[]>>;
+  readonly githubToken?: string | null;
   readonly maxConcurrentRuntimesPerOwner: number;
   readonly journalTtlHours: number;
   readonly idempotencyTtlHours: number;
-  readonly idleTimeoutMs: number;
   readonly workerLeaseSeconds: number;
   readonly workerRetryDelayMs: number;
+  readonly scopedSandboxIdleDeleteMs?: number;
   readonly workerMaxAttempts: number;
   readonly workerId: string | null;
+  readonly reaperCronSecret?: string | null;
   // T09 turn execution / relay settings. Optional so T08-shaped configs stay valid.
   readonly supabaseUrl?: string | null;
   readonly supabaseSecretKey?: string | null;
@@ -38,7 +47,6 @@ export interface ControlPlaneConfig {
   // T10 Reaper / lifecycle thresholds.
   readonly reaperStaleQueueMs?: number;
   readonly reaperJitterMs?: number;
-  readonly reaperHeartbeatTimeoutMs?: number;
   readonly reaperStalledResourceMs?: number;
   readonly reaperTombstoneRetentionMs?: number;
   // T12 hardening: optional so pre-T12 configs stay valid. Undefined in
@@ -84,6 +92,52 @@ function intFromEnv(
     throw new Error(`${name} must be <= ${options.max}`);
   }
   return parsed;
+}
+
+export function validateScopedTurnLimits(limits: {
+  readonly turnTimeoutMs?: number;
+  readonly sandboxTimeoutMs: number;
+}): void {
+  const { turnTimeoutMs = scopedTurnLimits.turnTimeoutMs, sandboxTimeoutMs } = limits;
+  if (!Number.isSafeInteger(turnTimeoutMs) || turnTimeoutMs <= 0) {
+    throw new Error('TURN_TIMEOUT_MS must be a positive safe integer');
+  }
+  if (!Number.isSafeInteger(sandboxTimeoutMs) || sandboxTimeoutMs <= 0) {
+    throw new Error('SANDBOX_TIMEOUT_MS must be a positive safe integer');
+  }
+  if (turnTimeoutMs >= sandboxTimeoutMs) {
+    throw new Error('TURN_TIMEOUT_MS must be less than SANDBOX_TIMEOUT_MS in scoped mode');
+  }
+}
+
+export function parseTurnLimits(env: NodeJS.ProcessEnv): TurnLimits {
+  const limits = {
+    turnTimeoutMs: intFromEnv(env, 'TURN_TIMEOUT_MS', scopedTurnLimits.turnTimeoutMs, { min: 1 }),
+    sandboxTimeoutMs: intFromEnv(env, 'SANDBOX_TIMEOUT_MS', scopedTurnLimits.sandboxTimeoutMs, {
+      min: 1,
+    }),
+  };
+  validateScopedTurnLimits(limits);
+  return limits;
+}
+
+export function computeDeadline(
+  limits: TurnLimits,
+  createdAt: Date,
+  expiresAt?: Date,
+  previousDeadlineAt?: Date,
+): { readonly deadlineAt: Date; readonly stopBy: Date } {
+  const reserve = limits.sandboxTimeoutMs - limits.turnTimeoutMs;
+  const expiry = expiresAt?.getTime() ?? Infinity;
+  const deadline = Math.min(
+    createdAt.getTime() + limits.turnTimeoutMs,
+    expiry - reserve,
+    previousDeadlineAt?.getTime() ?? Infinity,
+  );
+  return {
+    deadlineAt: new Date(deadline),
+    stopBy: new Date(Math.min(deadline + reserve, expiry)),
+  };
 }
 
 function listFromEnv(raw: string | undefined): string[] {
@@ -205,26 +259,32 @@ export function loadConfigFromEnv(
     queueTopic: optionalString(env, 'QUEUE_TOPIC') ?? 'control-operations',
     sandboxRegion: optionalString(env, 'SANDBOX_REGION') ?? 'hnd1',
     sandboxImage: optionalString(env, 'SANDBOX_IMAGE'),
-    sandboxTimeoutMs: intFromEnv(env, 'SANDBOX_TIMEOUT_MS', 300_000, { min: 1 }),
+    ...parseTurnLimits(env),
     agentPort: intFromEnv(env, 'RUNTIME_AGENT_PORT', 8080, { min: 1, max: 65_535 }),
     opencodeVersion: optionalString(env, 'OPENCODE_VERSION') ?? '2.6.7',
     opencodeGoApiKey: optionalString(env, 'OPENCODE_GO_API_KEY'),
     defaultModel: optionalString(env, 'OPENCODE_DEFAULT_MODEL'),
     allowedModels: listFromEnv(env.OPENCODE_ALLOWED_MODELS),
     githubAllowedRepositories: parseGithubAllowedRepositories(env.GITHUB_ALLOWED_REPOSITORIES),
+    githubToken: optionalString(env, 'GITHUB_TOKEN'),
     maxConcurrentRuntimesPerOwner: intFromEnv(env, 'MAX_CONCURRENT_RUNTIMES_PER_OWNER', 1, {
       min: 0,
     }),
     journalTtlHours: intFromEnv(env, 'JOURNAL_TTL_HOURS', 24, { min: 1 }),
     idempotencyTtlHours: intFromEnv(env, 'IDEMPOTENCY_TTL_HOURS', 48, { min: 1 }),
-    idleTimeoutMs: intFromEnv(env, 'IDLE_TIMEOUT_MS', 600_000, { min: 0 }),
     workerLeaseSeconds: intFromEnv(env, 'WORKER_LEASE_SECONDS', 60, { min: 1 }),
     workerRetryDelayMs: intFromEnv(env, 'WORKER_RETRY_DELAY_MS', 1_000, { min: 0 }),
+    scopedSandboxIdleDeleteMs: intFromEnv(
+      env,
+      'SCOPED_SANDBOX_IDLE_DELETE_MS',
+      8 * 24 * 60 * 60 * 1000,
+      { min: 1 },
+    ),
     workerMaxAttempts: intFromEnv(env, 'WORKER_MAX_ATTEMPTS', 5, { min: 1 }),
     workerId: optionalString(env, 'WORKER_ID'),
+    reaperCronSecret: optionalString(env, 'REAPER_CRON_SECRET'),
     supabaseUrl: optionalString(env, 'SUPABASE_URL'),
     supabaseSecretKey: optionalString(env, 'SUPABASE_SECRET_KEY'),
-    turnTimeoutMs: intFromEnv(env, 'TURN_TIMEOUT_MS', 3_600_000, { min: 1 }),
     promptReconcileTimeoutMs: intFromEnv(env, 'PROMPT_RECONCILE_TIMEOUT_MS', 300_000, { min: 1 }),
     relayCloseMarginMs: intFromEnv(env, 'RELAY_CLOSE_MARGIN_MS', 30_000, { min: 0 }),
     relayMaxDurationMs: intFromEnv(env, 'RELAY_MAX_DURATION_MS', 300_000, { min: 1 }),
@@ -235,9 +295,6 @@ export function loadConfigFromEnv(
     agentCallbackTimeoutMs: intFromEnv(env, 'AGENT_CALLBACK_TIMEOUT_MS', 15_000, { min: 1 }),
     reaperStaleQueueMs: intFromEnv(env, 'REAPER_STALE_QUEUE_MS', 5 * 60_000, { min: 0 }),
     reaperJitterMs: intFromEnv(env, 'REAPER_JITTER_MS', 60_000, { min: 0 }),
-    reaperHeartbeatTimeoutMs: intFromEnv(env, 'REAPER_HEARTBEAT_TIMEOUT_MS', 5 * 60_000, {
-      min: 1,
-    }),
     reaperStalledResourceMs: intFromEnv(env, 'REAPER_STALLED_RESOURCE_MS', 5 * 60_000, { min: 0 }),
     reaperTombstoneRetentionMs: intFromEnv(
       env,

@@ -24,6 +24,7 @@ export function makeTestConfig(overrides: Partial<ControlPlaneConfig> = {}): Con
     queueTopic: 'control-operations',
     sandboxRegion: 'hnd1',
     sandboxTimeoutMs: 60_000,
+    turnTimeoutMs: 50_000,
     agentPort: 8080,
     opencodeVersion: '2.6.7',
     opencodeGoApiKey: null,
@@ -33,7 +34,6 @@ export function makeTestConfig(overrides: Partial<ControlPlaneConfig> = {}): Con
     maxConcurrentRuntimesPerOwner: 1,
     journalTtlHours: 24,
     idempotencyTtlHours: 48,
-    idleTimeoutMs: 600_000,
     workerLeaseSeconds: 60,
     workerRetryDelayMs: 0,
     workerMaxAttempts: 3,
@@ -63,6 +63,7 @@ export function createTestDb(): TestTestDb {
 export async function resetControlTables(adminSql: TestAdminSql): Promise<void> {
   await adminSql`
     truncate table
+      control.message_cache,
       control.outbox_events,
       control.operations,
       control.turn_reconciliations,

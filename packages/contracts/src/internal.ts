@@ -1,6 +1,12 @@
 import { z } from 'zod';
 import { Rfc3339Schema } from './common.js';
-import { EventIdSchema, OperationIdSchema, SessionIdSchema, TurnIdSchema } from './ids.js';
+import {
+  EventIdSchema,
+  OpencodeSessionIdSchema,
+  OperationIdSchema,
+  SessionIdSchema,
+  TurnIdSchema,
+} from './ids.js';
 import {
   DurableCursorSchema,
   OpencodeEventEnvelopeSchema,
@@ -9,6 +15,92 @@ import {
 
 export const RuntimeGenerationSchema = z.number().int().min(1);
 export type RuntimeGeneration = z.infer<typeof RuntimeGenerationSchema>;
+
+export const ScopedRecoveryTargetSchema = z.strictObject({
+  turnId: TurnIdSchema,
+  runtimeGeneration: RuntimeGenerationSchema,
+  opencodeUserMessageId: z.string().min(1),
+  startCursor: DurableCursorSchema.nullable(),
+  lastAcknowledgedAgentSeq: z.number().int().min(-1),
+});
+
+export const ScopedTurnBootstrapSchema = z
+  .strictObject({
+    turnId: TurnIdSchema,
+    deadlineAt: Rfc3339Schema,
+    dbDirty: z.boolean(),
+    opencodeSessionId: OpencodeSessionIdSchema.optional(),
+    expectedCursor: DurableCursorSchema.nullable().optional(),
+    recoveryTarget: ScopedRecoveryTargetSchema.optional(),
+  })
+  .refine(
+    (value) =>
+      value.dbDirty
+        ? value.expectedCursor !== undefined
+        : value.expectedCursor === undefined && value.recoveryTarget === undefined,
+    {
+      message:
+        'Dirty scoped bootstraps require an expected cursor and clean bootstraps cannot recover',
+    },
+  );
+
+export type ScopedTurnBootstrap = z.infer<typeof ScopedTurnBootstrapSchema>;
+
+export const TurnTimeoutRequestSchema = z.strictObject({
+  sessionId: SessionIdSchema,
+  runtimeGeneration: RuntimeGenerationSchema,
+});
+
+export type TurnTimeoutRequest = z.infer<typeof TurnTimeoutRequestSchema>;
+
+const recoveryIdentity = {
+  sessionId: SessionIdSchema,
+  runtimeGeneration: RuntimeGenerationSchema,
+  turnId: TurnIdSchema,
+  recoverTurnId: TurnIdSchema.nullable(),
+};
+
+export const ScopedRecoverySuccessSchema = z.strictObject({
+  ...recoveryIdentity,
+  expectedCursor: DurableCursorSchema.nullable(),
+  observedCursor: DurableCursorSchema,
+  oldGeneration: RuntimeGenerationSchema.nullable(),
+  reconciledAgentSeq: z.number().int().min(-1).nullable(),
+  endCursor: DurableCursorSchema.nullable(),
+});
+
+export const ScopedRecoveryErrorSchema = z.strictObject({
+  ...recoveryIdentity,
+  errorCode: z.enum(['db_corrupt', 'session_mismatch', 'cursor_unconfirmed']),
+});
+
+export const ScopedRecoveryRequestSchema = z.union([
+  ScopedRecoverySuccessSchema,
+  ScopedRecoveryErrorSchema,
+]);
+
+export const ScopedRecoveryResponseSchema = z.strictObject({
+  ok: z.literal(true),
+  action: z.enum(['continue', 'drain_only']),
+  confirmedCursor: DurableCursorSchema.nullable(),
+});
+
+export type ScopedRecoverySuccess = z.infer<typeof ScopedRecoverySuccessSchema>;
+export type ScopedRecoveryRequest = z.infer<typeof ScopedRecoveryRequestSchema>;
+export type ScopedRecoveryResponse = z.infer<typeof ScopedRecoveryResponseSchema>;
+
+export const ScopedFinalizeResponseSchema = z.strictObject({
+  ok: z.boolean(),
+  turnId: TurnIdSchema,
+  runtimeGeneration: RuntimeGenerationSchema,
+  processExited: z.boolean(),
+  forced: z.boolean(),
+  dbChecked: z.boolean(),
+  spoolSynced: z.boolean(),
+  lastAgentSeq: z.number().int().min(-1),
+});
+
+export type ScopedFinalizeResponse = z.infer<typeof ScopedFinalizeResponseSchema>;
 
 export const AgentSeqSchema = z.number().int().min(0);
 export type AgentSeq = z.infer<typeof AgentSeqSchema>;

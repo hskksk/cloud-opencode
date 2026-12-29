@@ -136,7 +136,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SessionList'
+                $ref: '#/components/schemas/SessionListResponse'
         '400':
           $ref: '#/components/responses/InvalidRequest'
         '401':
@@ -173,7 +173,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Session'
+                $ref: '#/components/schemas/SessionResponse'
         '400':
           $ref: '#/components/responses/InvalidRequest'
         '401':
@@ -200,7 +200,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Session'
+                $ref: '#/components/schemas/SessionResponse'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -229,7 +229,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Session'
+                $ref: '#/components/schemas/SessionResponse'
         '400':
           $ref: '#/components/responses/InvalidRequest'
         '401':
@@ -256,7 +256,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Session'
+                $ref: '#/components/schemas/SessionResponse'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -332,11 +332,11 @@ paths:
       operationId: listMessages
       summary: 会話履歴の取得
       description: |
-        履歴は OpenCode V2 のセッションから取得する（本 API は履歴を複製しない）。
+        履歴は OpenCode V2 のセッションから取得する。scoped モードの停止中は最長 24 時間の読み取り用コピーを返す。
         user / assistant メッセージを安定した最小 canonical 形に変換して返す。
         初回の指示より前（`opencodeSessionId` が `null`）は Runtime を起こさず空で返す。
-        それ以外で Runtime が停止中の場合は、同期読み取りのために起動する。
-        この起動に失敗した場合は Turn 受理フローではないため `503 RUNTIME_START_FAILED` を返すことがある。
+        scoped モードは履歴 GET から Runtime を起動せず、完全な履歴が取得できない場合は `503 HISTORY_UNAVAILABLE` を返す。
+        移行中の legacy モードでは停止中の同期読み取りで Runtime を起動し、失敗時は `503 RUNTIME_START_FAILED` を返す。
       parameters:
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Cursor'
@@ -530,125 +530,6 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
-  /v1/sessions/{sessionId}/runtime:
-    parameters:
-      - $ref: '#/components/parameters/SessionId'
-    get:
-      tags: [Runtime]
-      operationId: getRuntime
-      summary: Runtime の状態
-      description: '停止中も `404` や `null` ではなく、`state: stopped` と `generation: null` を含む `200` を返す。'
-      responses:
-        '200':
-          description: Runtime。停止中は `sandboxSessionId` と各時刻も `null`
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Runtime'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '404':
-          $ref: '#/components/responses/SessionNotFound'
-        '429':
-          $ref: '#/components/responses/RateLimited'
-        '500':
-          $ref: '#/components/responses/InternalError'
-
-  /v1/sessions/{sessionId}/runtime/ensure-state:
-    parameters:
-      - $ref: '#/components/parameters/SessionId'
-    post:
-      tags: [Runtime]
-      operationId: ensureRuntimeState
-      summary: Sandbox と Runtime の状態を照合する
-      description: |
-        Sandbox の停止が確認できた場合、その generation の Runtime を停止済みとして記録する。
-        遷移中、実行中の Turn がある場合、または異なる Sandbox が見つかった場合は状態と理由を返す。
-      responses:
-        '200':
-          description: Vercel と Control Plane の状態、および照合結果
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RuntimeStateCheck'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '404':
-          $ref: '#/components/responses/SessionNotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '429':
-          $ref: '#/components/responses/RateLimited'
-        '500':
-          $ref: '#/components/responses/InternalError'
-
-  /v1/sessions/{sessionId}/runtime/start:
-    parameters:
-      - $ref: '#/components/parameters/SessionId'
-    post:
-      tags: [Runtime]
-      operationId: startRuntime
-      summary: Runtime を事前に起動する（pre-warm）
-      description: |
-        Sandbox Session の起動を受け付ける。起動済みなら新しい Sandbox Session を作らず現在の状態を返す。
-        起動ごとに generation を増やし、起動後はアイドル停止の対象になる。source 指定時の初回 clone もここで行う。
-        Runtime 停止処理中は `409 RUNTIME_STOPPING`、Session 削除中は `409 SESSION_DELETING`。
-      parameters:
-        - $ref: '#/components/parameters/IdempotencyKey'
-      responses:
-        '202':
-          description: 起動を受け付けた、または起動済み
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Runtime'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '404':
-          $ref: '#/components/responses/SessionNotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '410':
-          $ref: '#/components/responses/VolumeExpired'
-        '422':
-          $ref: '#/components/responses/IdempotencyConflict'
-        '429':
-          $ref: '#/components/responses/RateLimited'
-        '500':
-          $ref: '#/components/responses/InternalError'
-
-  /v1/sessions/{sessionId}/runtime/stop:
-    parameters:
-      - $ref: '#/components/parameters/SessionId'
-    post:
-      tags: [Runtime]
-      operationId: stopRuntime
-      summary: Runtime を手動で停止する
-      description: |
-        Vercel Drive の内容を保持したまま Sandbox Session を停止する。
-        pending / running / aborting の active Turn がある間は `409 SESSION_BUSY`（先に abort する）。
-        停止処理中の再送は現在の状態を返す。Session 削除中は `409 SESSION_DELETING`。
-      parameters:
-        - $ref: '#/components/parameters/IdempotencyKey'
-      responses:
-        '202':
-          description: 停止を受け付けた、または停止処理中
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Runtime'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '404':
-          $ref: '#/components/responses/SessionNotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '422':
-          $ref: '#/components/responses/IdempotencyConflict'
-        '429':
-          $ref: '#/components/responses/RateLimited'
-        '500':
-          $ref: '#/components/responses/InternalError'
 
 components:
   securitySchemes:
@@ -804,8 +685,21 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+    RuntimeApiGone:
+      description: scoped モードでは旧 Runtime API は利用できない（`RUNTIME_API_GONE`）
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: RUNTIME_API_GONE
+            status: 410
+            code: RUNTIME_API_GONE
+            requestId: req_example
+
     RuntimeStartFailed:
-      description: 同期処理のために Runtime を起動できない（`RUNTIME_START_FAILED`）
+      description: 同期処理のために Runtime を起動できない（`RUNTIME_START_FAILED`）、または完全な履歴を取得できない（`HISTORY_UNAVAILABLE`）
       content:
         application/problem+json:
           schema:
@@ -907,7 +801,6 @@ components:
         - source
         - network
         - volume
-        - runtime
         - metadata
         - createdAt
         - updatedAt
@@ -922,7 +815,8 @@ components:
         title:
           type: [string, 'null']
         phase:
-          $ref: '#/components/schemas/SessionPhase'
+          type: string
+          enum: [provisioning, stopped, starting, busy, stopping, deleting, error]
         opencodeSessionId:
           type: [string, 'null']
           description: 初回 Turn で紐付く OpenCode V2 セッション ID。一度紐付いたら変わらない
@@ -946,8 +840,6 @@ components:
           $ref: '#/components/schemas/NetworkPolicy'
         volume:
           $ref: '#/components/schemas/Volume'
-        runtime:
-          $ref: '#/components/schemas/Runtime'
         metadata:
           $ref: '#/components/schemas/Metadata'
         createdAt:
@@ -959,6 +851,21 @@ components:
         lastActivityAt:
           type: [string, 'null']
           format: date-time
+
+    SessionResponse:
+      $ref: '#/components/schemas/Session'
+
+    SessionListResponse:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SessionResponse'
+        nextCursor:
+          type: [string, 'null']
 
     Volume:
       type: object
@@ -1477,8 +1384,10 @@ components:
         - IDEMPOTENCY_CONFLICT
         - JOURNAL_EXPIRED
         - VOLUME_EXPIRED
+        - RUNTIME_API_GONE
         - RATE_LIMITED
         - RUNTIME_START_FAILED
+        - HISTORY_UNAVAILABLE
         - INTERNAL_ERROR
 
     Problem:

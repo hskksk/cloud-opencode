@@ -52,7 +52,7 @@ jq '.paths | keys[]' packages/protocol/openapi.json
    （`expectedServerVersion` / `OPENCODE_VERSION`）。異なる version での結果は
    互換性確認として扱い、PoC の正式記録にしない。
 6. 実サーバーのログを調べるときは `OPENCODE_PRINT_LOGS=1` と `OPENCODE_LOG_LEVEL` を使う
-   （`scripts/dev-turn-e2e.ts --opencode-print-logs`）。
+   。
 
 ## 4. 参考: ローカル調査
 

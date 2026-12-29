@@ -101,12 +101,6 @@ describe('Turn event ingestion and prompt-accepted gating', () => {
       expect(harness.controlPlane.promptAcceptedRequests).toHaveLength(0);
       expect(harness.controlPlane.eventBatchRequests).toHaveLength(0);
       expect(harness.controlPlane.acceptedEventBatches).toHaveLength(0);
-      await harness.service.tickHeartbeat();
-      expect(harness.controlPlane.heartbeats.at(-1)).toMatchObject({
-        activeTurnId: turnId,
-        idle: false,
-        spool: { lastAgentSeq: 5, pendingEvents: 6 },
-      });
     };
 
     const response = await harness.api(

@@ -121,11 +121,13 @@ export const RuntimeStateCheckSchema = z.strictObject({
 });
 export type RuntimeStateCheck = z.infer<typeof RuntimeStateCheckSchema>;
 
+export const ScopedSessionPhaseSchema = SessionPhaseSchema.exclude(['idle']);
+
 export const SessionSchema = z.strictObject({
   id: SessionIdSchema,
   ownerId: z.string(),
   title: z.string().nullable(),
-  phase: SessionPhaseSchema,
+  phase: ScopedSessionPhaseSchema,
   opencodeSessionId: z.string().nullable(),
   activeTurnId: TurnIdSchema.nullable(),
   agent: z.string().nullable(),
@@ -133,13 +135,20 @@ export const SessionSchema = z.strictObject({
   source: GitSourceSchema.nullable(),
   network: NetworkPolicySchema,
   volume: VolumeSchema,
-  runtime: RuntimeSchema,
   metadata: MetadataSchema,
   createdAt: Rfc3339Schema,
   updatedAt: Rfc3339Schema,
   lastActivityAt: Rfc3339Schema.nullable(),
 });
 export type Session = z.infer<typeof SessionSchema>;
+
+export const ScopedSessionSchema = SessionSchema;
+export const SessionResponseSchema = SessionSchema;
+export type SessionResponse = Session;
+
+export function canSendSessionTurn(session: SessionResponse): boolean {
+  return session.activeTurnId === null && session.phase === 'stopped';
+}
 
 export const CreateSessionRequestSchema = z.strictObject({
   title: z.string().max(200).optional(),
@@ -169,6 +178,11 @@ export const SessionListSchema = z.strictObject({
   nextCursor: z.string().nullable(),
 });
 export type SessionList = z.infer<typeof SessionListSchema>;
+
+export const SessionListResponseSchema = SessionListSchema.extend({
+  items: z.array(SessionResponseSchema),
+});
+export type SessionListResponse = z.infer<typeof SessionListResponseSchema>;
 
 export const SendMessageRequestSchema = z.strictObject({
   text: z.string().min(1).max(32000),

@@ -70,6 +70,7 @@ export function createDefaultControlPlane(
     new VercelRuntimeProvider({
       volumes,
       ...(config.opencodeGoApiKey ? { opencodeGoApiKey: config.opencodeGoApiKey } : {}),
+      ...(config.githubToken ? { githubToken: config.githubToken } : {}),
     });
   const queue =
     options.queue ??

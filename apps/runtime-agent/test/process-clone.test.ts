@@ -1,3 +1,4 @@
+import { GH_TOKEN_PLACEHOLDER } from '@cloud-opencode/contracts';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -160,9 +161,10 @@ describe('OpenCode serve process manager', () => {
       killTimeoutMs: 10,
     });
     manager.start();
-    await manager.stop();
-    expect(spawner.child.signals).toContain('SIGTERM');
-    expect(spawner.child.signals).toContain('SIGKILL');
+    const [first, second] = await Promise.all([manager.stop(), manager.stop()]);
+    expect(first).toEqual({ processExited: true, forced: true });
+    expect(second).toEqual(first);
+    expect(spawner.child.signals).toEqual(['SIGTERM', 'SIGKILL']);
     expect(manager.isRunning()).toBe(false);
   });
 
@@ -204,6 +206,7 @@ describe('OpenCode serve process manager', () => {
         HOME: '/vol/home',
         RUNTIME_TOKEN: 'x',
         GITHUB_TOKEN: 'y',
+        GH_TOKEN: 'must-not-leak',
         OPENCODE_GO_API_KEY: 'llm-secret',
         OPENCODE_API_KEY: 'brokered-by-egress',
         OPENCODE_PASSWORD: 'should-be-replaced',
@@ -215,6 +218,9 @@ describe('OpenCode serve process manager', () => {
       OPENCODE_API_KEY: 'brokered-by-egress',
       OPENCODE_PASSWORD: 'fresh-password',
     });
+    expect(
+      buildOpenCodeChildEnv({ GH_TOKEN: GH_TOKEN_PLACEHOLDER }, 'fresh-password').GH_TOKEN,
+    ).toBe(GH_TOKEN_PLACEHOLDER);
   });
 });
 

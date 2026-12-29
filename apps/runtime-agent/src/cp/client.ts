@@ -2,6 +2,9 @@ import {
   EventBatchResponseSchema,
   IdleResponseSchema,
   PromptAcceptedResponseSchema,
+  ScopedRecoveryResponseSchema,
+  type ScopedRecoveryRequest,
+  type ScopedRecoveryResponse,
   type EventBatchRequest,
   type EventBatchResponse,
   type HeartbeatRequest,
@@ -10,6 +13,7 @@ import {
   type PromptAcceptedRequest,
   type PromptAcceptedResponse,
   type RuntimeReadyRequest,
+  type TurnTimeoutRequest,
 } from '@cloud-opencode/contracts';
 import { isRecord } from '../util/async.js';
 
@@ -21,6 +25,17 @@ export interface ControlPlaneClient {
   ready(
     runtimeId: string,
     body: RuntimeReadyRequest,
+    options?: ControlPlaneRequestOptions,
+  ): Promise<void>;
+  recoveryComplete(
+    runtimeId: string,
+    body: ScopedRecoveryRequest,
+    options?: ControlPlaneRequestOptions,
+  ): Promise<ScopedRecoveryResponse>;
+  timeout(
+    runtimeId: string,
+    turnId: string,
+    body: TurnTimeoutRequest,
     options?: ControlPlaneRequestOptions,
   ): Promise<void>;
   heartbeat(
@@ -188,6 +203,34 @@ export class ControlPlaneHttpClient implements ControlPlaneClient {
     options?: ControlPlaneRequestOptions,
   ): Promise<void> {
     await this.request(this.runtimeUrl('/ready'), body, options);
+  }
+
+  async recoveryComplete(
+    _runtimeId: string,
+    body: ScopedRecoveryRequest,
+    options?: ControlPlaneRequestOptions,
+  ): Promise<ScopedRecoveryResponse> {
+    const parsed = await this.request(this.runtimeUrl('/recovery-complete'), body, options);
+    const result = ScopedRecoveryResponseSchema.safeParse(parsed);
+    if (!result.success) {
+      throw new ControlPlaneHttpError('INVALID_RESPONSE', 'Invalid recovery response', {
+        retryable: true,
+      });
+    }
+    return result.data;
+  }
+
+  async timeout(
+    _runtimeId: string,
+    turnId: string,
+    body: TurnTimeoutRequest,
+    options?: ControlPlaneRequestOptions,
+  ): Promise<void> {
+    await this.request(
+      this.runtimeUrl(`/turns/${encodeURIComponent(turnId)}/timeout`),
+      body,
+      options,
+    );
   }
 
   async heartbeat(

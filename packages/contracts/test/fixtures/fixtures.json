@@ -80,15 +80,6 @@
         "expiresAt": null,
         "lastPersistedAt": "2026-12-18T00:00:00Z"
       },
-      "runtime": {
-        "state": "stopped",
-        "generation": null,
-        "sandboxSessionId": null,
-        "startedAt": null,
-        "lastActivityAt": null,
-        "idleDeadline": null,
-        "opencodeVersion": null
-      },
       "metadata": {
         "env": "poc"
       },

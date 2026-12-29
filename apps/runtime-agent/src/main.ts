@@ -1,9 +1,11 @@
 import { pathToFileURL } from 'node:url';
 import { serve } from '@hono/node-server';
+import { GH_TOKEN_PLACEHOLDER } from '@cloud-opencode/contracts';
 import { OpenCodeV2Adapter } from '@cloud-opencode/opencode-adapter';
 import { loadRuntimeAgentConfigFromEnv, type RuntimeAgentConfig } from './config.js';
 import { ControlPlaneHttpClient } from './cp/client.js';
 import { NodeDriveStore } from './drive.js';
+import { opencodeDatabasePath } from './opencode/database.js';
 import { OpenCodeProcessManager } from './opencode/process.js';
 import { createDrivePaths, type DrivePaths } from './paths.js';
 import { createInternalApp } from './routes/internal.js';
@@ -15,13 +17,14 @@ export function buildOpencodeServeEnv(
   baseEnv: NodeJS.ProcessEnv,
 ): Record<string, string> {
   return {
-    PATH: baseEnv.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+    PATH: `${paths.driveRoot}/home/.local/share/mise/shims:${baseEnv.PATH ?? '/usr/local/bin:/usr/bin:/bin'}`,
     HOME: `${paths.driveRoot}/home`,
     XDG_DATA_HOME: `${paths.driveRoot}/home/.local/share`,
     XDG_CONFIG_HOME: `${paths.driveRoot}/home/.config`,
     XDG_STATE_HOME: `${paths.driveRoot}/home/.local/state`,
     XDG_CACHE_HOME: `${paths.driveRoot}/home/.cache`,
-    OPENCODE_DB: `${paths.driveRoot}/home/.local/share/opencode/opencode.db`,
+    MISE_DATA_DIR: `${paths.driveRoot}/home/.local/share/mise`,
+    OPENCODE_DB: opencodeDatabasePath(paths.driveRoot),
     ...(baseEnv.LANG === undefined ? {} : { LANG: baseEnv.LANG }),
     ...(baseEnv.TMPDIR === undefined ? {} : { TMPDIR: baseEnv.TMPDIR }),
     // Non-secret placeholder that enables paid providers; the Sandbox egress
@@ -29,6 +32,7 @@ export function buildOpencodeServeEnv(
     ...(baseEnv.OPENCODE_API_KEY === undefined || baseEnv.OPENCODE_API_KEY.length === 0
       ? {}
       : { OPENCODE_API_KEY: baseEnv.OPENCODE_API_KEY }),
+    ...(baseEnv.GH_TOKEN === GH_TOKEN_PLACEHOLDER ? { GH_TOKEN: GH_TOKEN_PLACEHOLDER } : {}),
     // Model selection/default env belongs to runtime-agent config, not to the
     // OpenCode serve process (OpenCode does not read these names).
     OPENCODE_VERSION: config.opencodeVersion,
@@ -37,6 +41,7 @@ export function buildOpencodeServeEnv(
 
 export async function runRuntimeAgentMain(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const config = loadRuntimeAgentConfigFromEnv(env);
+  if (!config.scopedTurn) throw new Error('Runtime requires a reserved Turn and deadline');
   const paths = createDrivePaths(config.driveRoot);
   const store = new NodeDriveStore();
   const adapter = new OpenCodeV2Adapter({
@@ -85,10 +90,9 @@ export async function runRuntimeAgentMain(env: NodeJS.ProcessEnv = process.env):
     if (closing) return;
     closing = true;
     closeAgentServer = null;
-    const timer = setTimeout(() => {
-      server.close(() => process.exit(0));
-    }, 50);
-    timer.unref?.();
+    // Stop accepting connections after the handler returns. Node drains the
+    // in-flight finalize response before invoking the close callback.
+    setImmediate(() => server.close(() => process.exit(0)));
   };
   closeAgentServer = shutdownProcess;
 
@@ -106,6 +110,7 @@ export async function runRuntimeAgentMain(env: NodeJS.ProcessEnv = process.env):
   try {
     await service.start();
   } catch (error) {
+    await processManager.stop().catch(() => undefined);
     server.close();
     const detail =
       typeof error === 'object' && error !== null && 'code' in error

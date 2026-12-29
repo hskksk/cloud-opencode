@@ -66,9 +66,19 @@ secret manager から注入します。既存の秘密値は `write-only:<team_i
 既存エントリの `import_id` は維持します。未設定の任意キーは map から省き、未作成のキーを意図的に
 新設するときだけ `import_id` を省きます。`CONTROL_PLANE_URL` と Vercel system 変数は個別に登録しません。
 
+既存の Production 環境変数を [scoped 専用版のデプロイ](../../docs/runbook.md#scoped-専用版のデプロイ) に沿って確認します。
+`TURN_TIMEOUT_MS` と `SANDBOX_TIMEOUT_MS` を省くとアプリ既定の 25 分と 30 分を使います。
+上書きする場合は Turn の期限を Sandbox の期限より短くします。`SCOPED_SANDBOX_IDLE_DELETE_MS` の既定は 8 日です。
+旧 `SANDBOX_MODE`、`IDLE_TIMEOUT_MS`、`REAPER_HEARTBEAT_TIMEOUT_MS` は取り込み前に Vercel 側で整理します。
+
+`REAPER_CRON_SECRET` は `control_plane_secrets` に登録します。値は同じ secret manager の値を Vercel 用の
+ephemeral map と Supabase Vault の `reaper_cron_secret` に供給します。毎分の POST と Vault の設定は
+[scoped Reaper の運用手順](../../docs/runbook.md#scoped-reaper-の毎分実行) に従います。
+
 差分に再作成、意図しないプロジェクト設定変更、Git の再リンク、別環境の target 削除があれば適用せず、
 取り込み対象と既存設定を照合します。適用後は Control Plane を再デプロイし、`/v1/health`、
-Queue consumer、reaper / outbox cron、Realtime の購読を確認します。
+Queue consumer、Vercel の outbox cron、Realtime の購読を確認します。Reaper は Supabase からの POST が
+202 を返し、Queue 処理後に `control.reaper_scan.last_success_at` が更新されることを確認します。
 
 Console も同じ手順で `console_project_id`、`console_config`、`console_secrets` と
 `TF_VAR_console_secret_values` を設定します。`AUTH_URL` と `CONSOLE_CONTROL_PLANE_URL` は

@@ -1,4 +1,10 @@
-import type { GitSource, RuntimeGeneration, RuntimeId, SessionId } from '@cloud-opencode/contracts';
+import type {
+  GitSource,
+  RuntimeGeneration,
+  RuntimeId,
+  ScopedTurnBootstrap,
+  SessionId,
+} from '@cloud-opencode/contracts';
 
 export const RUNTIME_DRIVE_MOUNT_PATH = '/vol';
 
@@ -48,11 +54,14 @@ export interface RuntimeRef {
   region: string;
   /** Public agent port exposed by the Sandbox and used to re-resolve `domain(port)`. */
   agentPort: number;
+  /** Confirmed Vercel session and Drive for a turn-scoped Sandbox. */
+  ownership?: { sandboxSessionId: string; driveName: string };
 }
 
 export interface RuntimeBootstrapConfig {
   opencodeVersion: string;
   runtimeToken: string;
+  scopedTurn?: ScopedTurnBootstrap;
   controlPlaneUrl: string;
   /** Default model in the public `provider/model` form, when configured. */
   model?: string;
@@ -75,6 +84,8 @@ export interface EnsureRuntimeInput {
   timeoutMs: number;
   /** Exact egress hosts allowed for the Sandbox, when configured. */
   allowedDomains?: readonly string[];
+  /** Repositories eligible for brokered read-only GitHub credentials at egress. */
+  githubAllowedRepositories?: readonly string[];
   bootstrap: RuntimeBootstrapConfig;
   /** Git source used only when initializing metadata on a fresh Drive. */
   source?: GitSource | null;
@@ -83,6 +94,15 @@ export interface EnsureRuntimeInput {
   /** Custom Vercel Sandbox image, required by the Vercel backend. */
   image?: string;
 }
+
+export type CreateSandboxInput = Pick<
+  EnsureRuntimeInput,
+  'ref' | 'volume' | 'timeoutMs' | 'allowedDomains' | 'githubAllowedRepositories' | 'image'
+>;
+
+export type ConfirmedRuntimeRef = RuntimeRef & Required<Pick<RuntimeRef, 'ownership'>>;
+
+export type BootstrapExistingInput = Omit<EnsureRuntimeInput, 'ref'> & { ref: ConfirmedRuntimeRef };
 
 export type RuntimeDisposition = 'created' | 'already_running' | 'recreated';
 
@@ -108,6 +128,13 @@ export interface SandboxMountInfo {
   snapshot?: string;
 }
 
+export interface SandboxSnapshot {
+  id: string;
+  sourceSessionId: string | null;
+  status: 'created' | 'deleted' | 'failed';
+  expiresAt?: number | null;
+}
+
 export interface RuntimeStatus {
   exists: boolean;
   sandboxName: string;
@@ -118,16 +145,44 @@ export interface RuntimeStatus {
   region: string | null;
   runtimeGeneration: RuntimeGeneration | null;
   runtimeId: RuntimeId | null;
+  managedBy: string | null;
+  sessionId: string | null;
+  stopReason: string | null;
   /** Configured mounts from the Sandbox resource metadata. */
   mounts: Readonly<Record<string, SandboxMountInfo>>;
   /** Read-write mounts currently attached to an active session. */
   activeReadWriteMounts: readonly string[];
   expiresAt: string | null;
+  startedAt?: string | null;
 }
 
+export type RuntimeObservationRef = Pick<RuntimeRef, 'sandboxName' | 'agentPort' | 'ownership'>;
+
 export interface RuntimeProvider {
+  listManagedSandboxNames(input: { cursor: string | null; limit: number }): Promise<{
+    names: readonly string[];
+    nextCursor: string | null;
+  }>;
   ensureRunning(input: EnsureRuntimeInput): Promise<RuntimeHandle>;
-  describe(ref: Pick<RuntimeRef, 'sandboxName' | 'agentPort'>): Promise<RuntimeStatus>;
+  createOnce(input: CreateSandboxInput): Promise<RuntimeStatus>;
+  resumeScoped(input: CreateSandboxInput, previousSessionId: string): Promise<void>;
+  observeScopedResume(
+    input: CreateSandboxInput,
+    previousSessionId: string,
+  ): Promise<RuntimeStatus | null>;
+  updateScopedTags(ref: ConfirmedRuntimeRef): Promise<void>;
+  scopedSnapshot(ref: ConfirmedRuntimeRef): Promise<SandboxSnapshot | null>;
+  stopScoped(ref: ConfirmedRuntimeRef): Promise<SandboxSnapshot | null>;
+  deleteScoped(
+    ref: ConfirmedRuntimeRef,
+    options?: {
+      allowMissingDrive?: boolean;
+      claim?: () => Promise<boolean>;
+    },
+  ): Promise<void>;
+  bootstrapExisting(input: BootstrapExistingInput): Promise<RuntimeHandle>;
+  probeExisting(ref: ConfirmedRuntimeRef, runtimeToken: string): Promise<boolean>;
+  describe(ref: RuntimeObservationRef): Promise<RuntimeStatus>;
   extendTimeout(ref: RuntimeRef, ms: number): Promise<void>;
   /** Idempotent stop. Rejects with RUNTIME_STOP_NOT_CONFIRMED if the stop cannot be confirmed. */
   stop(ref: RuntimeRef): Promise<void>;
