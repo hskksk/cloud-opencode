@@ -97,6 +97,25 @@ describe('runtime bootstrap egress settings', () => {
     expect(input.bootstrap.extraEnv).toBeUndefined();
   });
 
+  it('passes both non-secret placeholders when GitHub and OpenCode are configured', () => {
+    const config = configWith({
+      GITHUB_TOKEN: 'github-secret',
+      GITHUB_ALLOWED_REPOSITORIES: 'own_a:example/repo',
+      OPENCODE_GO_API_KEY: 'opencode-secret',
+    });
+    const bootstrap = buildBootstrapConfig(
+      { ...session, ownerId: 'own_a' } as never,
+      'ses_1',
+      1,
+      config,
+    );
+    expect(bootstrap.extraEnv).toEqual({
+      GH_TOKEN: 'brokered-by-egress',
+      OPENCODE_API_KEY: 'brokered-by-egress',
+    });
+    expect(JSON.stringify(bootstrap)).not.toMatch(/github-secret|opencode-secret/);
+  });
+
   it('requires stored scoped identity and preserves brokered credentials', () => {
     const config = configWith({ SANDBOX_MODE: 'scoped', OPENCODE_GO_API_KEY: 'go-secret' });
     const input = {
