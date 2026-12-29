@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { GH_TOKEN_PLACEHOLDER } from '@cloud-opencode/contracts';
 import {
   FIXED_OPENCODE_VERSION,
   OpenCodeAdapterError,
@@ -65,7 +66,7 @@ export function buildOpenCodeChildEnv(
 ): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(opencodeEnv)) {
-    if (key === 'GH_TOKEN' && value !== 'brokered-by-egress') continue;
+    if (key === 'GH_TOKEN' && value !== GH_TOKEN_PLACEHOLDER) continue;
     if ((FORBIDDEN_CHILD_ENV_KEYS as readonly string[]).includes(key)) {
       continue;
     }

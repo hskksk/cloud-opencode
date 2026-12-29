@@ -1,3 +1,4 @@
+import { GH_TOKEN_PLACEHOLDER } from '@cloud-opencode/contracts';
 import { describe, expect, it } from 'vitest';
 import { loadConfigFromEnv } from '../src/config.js';
 import {
@@ -75,7 +76,9 @@ describe('runtime bootstrap egress settings', () => {
       'api.github.com',
     ]);
     expect(input.githubAllowedRepositories).toEqual(['shared/library', 'example/repo']);
-    expect(input.bootstrap.extraEnv).toEqual({ GH_TOKEN: 'brokered-by-egress' });
+    expect(input.bootstrap.extraEnv).toEqual({ GH_TOKEN: GH_TOKEN_PLACEHOLDER });
+    expect(GH_TOKEN_PLACEHOLDER).toHaveLength(40);
+    expect(GH_TOKEN_PLACEHOLDER).toContain('DUMMY');
     expect(JSON.stringify(input)).not.toContain('gh-secret');
     expect(
       buildGithubAllowedRepositories({ ...session, ownerId: 'own_b' } as never, config),
@@ -110,7 +113,7 @@ describe('runtime bootstrap egress settings', () => {
       config,
     );
     expect(bootstrap.extraEnv).toEqual({
-      GH_TOKEN: 'brokered-by-egress',
+      GH_TOKEN: GH_TOKEN_PLACEHOLDER,
       OPENCODE_API_KEY: 'brokered-by-egress',
     });
     expect(JSON.stringify(bootstrap)).not.toMatch(/github-secret|opencode-secret/);

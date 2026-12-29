@@ -1,5 +1,6 @@
 import { pathToFileURL } from 'node:url';
 import { serve } from '@hono/node-server';
+import { GH_TOKEN_PLACEHOLDER } from '@cloud-opencode/contracts';
 import { OpenCodeV2Adapter } from '@cloud-opencode/opencode-adapter';
 import { loadRuntimeAgentConfigFromEnv, type RuntimeAgentConfig } from './config.js';
 import { ControlPlaneHttpClient } from './cp/client.js';
@@ -31,7 +32,7 @@ export function buildOpencodeServeEnv(
     ...(baseEnv.OPENCODE_API_KEY === undefined || baseEnv.OPENCODE_API_KEY.length === 0
       ? {}
       : { OPENCODE_API_KEY: baseEnv.OPENCODE_API_KEY }),
-    ...(baseEnv.GH_TOKEN === 'brokered-by-egress' ? { GH_TOKEN: 'brokered-by-egress' } : {}),
+    ...(baseEnv.GH_TOKEN === GH_TOKEN_PLACEHOLDER ? { GH_TOKEN: GH_TOKEN_PLACEHOLDER } : {}),
     // Model selection/default env belongs to runtime-agent config, not to the
     // OpenCode serve process (OpenCode does not read these names).
     OPENCODE_VERSION: config.opencodeVersion,
