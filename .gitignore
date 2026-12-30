@@ -39,12 +39,23 @@ playwright-report/
 auth-export*.json
 .vercel
 
-# Terraform local metadata, state and plans (commit .terraform.lock.hcl)
+# Terraform local files (commit .terraform.lock.hcl)
 .terraform/
+.terraform.d/
 *.tfstate
 *.tfstate.*
 *.tfplan
 crash.log
 crash.*.log
-/infra/terraform/**/*.local.tfvars
-/infra/terraform/**/*.local.tfvars.json
+*.tfvars
+*.tfvars.json
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
+*credentials*.json
+*service-account*.json
+*.pem
+*.key
