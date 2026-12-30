@@ -27,7 +27,7 @@
 | 現状の棚卸し | Production の環境変数一覧、Supabase API 設定、network / SSL / pooler / storage の現状値。値は秘密情報として扱い、PR やログに出さない |
 | 運用合意 | 初回は Production のみを対象とし、Preview 環境変数と Supabase API key は対象外とする |
 
-事前に Terraform Cloud の UI または API でプロジェクトと workspace を作成する。CLI-driven workflow、Execution Mode `Local`、Terraform 1.11.4、Auto-apply 無効に設定する。接続先は [スタック専用の `.env`](../infra/terraform/README.md#初期化と検証) から渡す。
+事前に Terraform Cloud の UI または API でプロジェクトと workspace を作成する。共通ポリシー §4.2 の例外として CLI-driven workflow、Execution Mode `Local`、Terraform 1.11.4、Auto-apply 無効に設定する。操作者は [スタック専用の `.env`](../infra/terraform/README.md#初期化と検証) から接続先を渡し、PR の plan とマージ後の apply を CLI で行う。
 
 ## 3. タスク
 
@@ -40,9 +40,9 @@
 
 ### TF-01: ルートモジュールの作成と静的検証
 
-- **内容**: `infra/terraform/prod/` に `versions.tf`、`providers.tf`、`variables.tf`、`outputs.tf` を作成する。`versions.tf` に空の `cloud {}` を置く。Terraform と provider のバージョンを固定し、Vercel / Supabase provider の設定を環境変数から行う。非秘密の識別子（team ID、プロジェクト ref など）は変数にする。スタック単位の CI で `terraform fmt -check -recursive` を実行する。HCP Terraform の接続先と `TF_API_TOKEN` が揃う場合に `terraform init` と `terraform validate` を実行する。
+- **内容**: `infra/terraform/prod/` に `versions.tf`、`providers.tf`、`variables.tf`、`outputs.tf` を作成する。`versions.tf` に空の `cloud {}` を置く。Terraform と provider のバージョンを固定し、Vercel / Supabase provider の設定を環境変数から行う。非秘密の識別子（team ID、プロジェクト ref など）は変数にする。スタック単位の CI で `terraform fmt -check -recursive`、`terraform init -backend=false`、`terraform validate` を実行する。
 - **成果物**: Terraform ルート、ロックファイル、CI の静的検証
-- **完了条件**: ローカルで fmt / validate が成功する。CI では fmt が成功し、HCP Terraform の認証情報がある場合は init / validate が成功する。`terraform plan` はリソース未定義のため空の差分になる。
+- **完了条件**: ローカルと CI で、認証情報なしの fmt / init / validate が成功する。認証済みの CLI から実行する `terraform plan` はリソース未定義のため空の差分になる。
 - **依存**: TF-00
 
 ### TF-02: Vercel Control Plane の import
@@ -97,7 +97,7 @@
 
 ### TF-07: 運用の堅牢化
 
-- **内容**: PR での plan 共有、定期 drift 検出、Terraform Cloud の通知、provider 更新手順、障害時の復旧手順を整備する。将来自動化するときは、共通ポリシーに従って承認ゲート、同時実行制御、認証情報の最小権限、復旧手順を整備する。README と関連ドキュメントから設計・計画・手順へリンクする。
+- **内容**: PR での plan 共有、定期 drift 検出、Terraform Cloud の通知、provider 更新手順、障害時の復旧手順を整備する。Remote 実行へ移行する場合は、共通ポリシーに従って HCP Terraform の VCS 接続、speculative plan、追跡ブランチと Apply Method を設定し、手順を更新する。README と関連ドキュメントから設計・計画・手順へリンクする。
 - **成果物**: 運用手順、CI / Terraform Cloud 設定、ドキュメント更新
 - **完了条件**: 変更 PR で plan の確認方法が明確になり、drift を検出して修正する手順が文書化されている。認証情報の権限は最小限になっている。
 - **依存**: TF-04、TF-05
@@ -137,8 +137,8 @@ TF-02 と TF-04 は独立して進められるが、Vercel の環境変数が Su
 
 ## 6. 未決事項
 
-- Terraform Cloud workspace のメンバーと権限、CI の接続先と認証トークンの登録
+- Terraform Cloud workspace のメンバーと権限
 - Console の Vercel プロジェクト ID / 名前、Vercel team の確定
 - Supabase 本番プロジェクト ref、organization slug、DB パスワードの取得・保管方法
-- 自動 plan / apply の運用へ移行する時期
+- provider の資格情報を HCP Terraform で扱えるようになった場合の VCS-driven／Remote 実行への移行
 - Preview 用の安定 URL / OAuth App と Supabase branch の扱い

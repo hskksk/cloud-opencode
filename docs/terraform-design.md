@@ -54,9 +54,7 @@ Preview 環境の環境変数は、安定した Preview URL と OAuth callback �
 | state のロック | Terraform Cloud の自動ロック |
 | state のバックアップ | Terraform Cloud の state 履歴 |
 
-共通ポリシー §4.2 の Local 実行の例外として、**CLI-driven workflow の local execution + remote state** を使う。Vercel / Supabase の API token は操作者の環境変数で渡す。Terraform Cloud では state、ロック、履歴を管理する。
-
-CI は静的検証を行う。将来 CI で plan / apply を実行する場合は、共通ポリシー §6 の承認ゲート、同時実行制御、認証情報の最小権限、復旧手順を先に整える。
+共通ポリシーの既定では VCS-driven workflow と Remote 実行を使い、PR の speculative plan と追跡ブランチのマージ後の run を HCP Terraform で実行する。このスタックは §4.2 の Local 実行の例外を使う。Vercel / Supabase の API token は操作者の環境変数で渡すため、操作者が CLI で PR の plan を作り、マージ後に確認した plan を手動で apply する。Terraform Cloud では state、ロック、履歴を管理する。
 
 ### 3.2 設定例
 
@@ -70,7 +68,7 @@ terraform {
 }
 ```
 
-操作者は `terraform login` または `TF_TOKEN_app_terraform_io` で認証する。CI では接続先を repository variables から、トークンを repository secret `TF_API_TOKEN` から渡す。認証情報と必須の接続先を利用できる場合に `init` と `validate` を実行する。操作手順は [Terraform 運用ガイド](../infra/terraform/README.md#初期化と検証) に記載する。
+操作者は `terraform login` または `TF_TOKEN_app_terraform_io` で認証する。CI では `terraform fmt -check -recursive`、`terraform init -backend=false`、`terraform validate` を認証なしで実行する。操作手順は [Terraform 運用ガイド](../infra/terraform/README.md#初期化と検証) に記載する。
 
 ### 3.3 環境とディレクトリ
 
@@ -171,16 +169,15 @@ infra/terraform/
 
 ## 6. 秘密情報と認証情報の扱い
 
-### 6.1 操作者・CI の認証情報
+### 6.1 操作者の認証情報
 
 | 認証情報 | 用途 | 置き場所 |
 | --- | --- | --- |
 | `TF_TOKEN_app_terraform_io` または `terraform login` の credentials | Terraform Cloud への CLI 接続 | 操作者のローカル環境 |
-| `TF_API_TOKEN` | CI から HCP Terraform の初期化 | GitHub の repository secret（CLI の `TF_TOKEN_app_terraform_io` として渡す） |
 | `VERCEL_API_TOKEN` | Vercel provider | 操作者の環境変数 |
 | `vercel_team_id`（Terraform 変数） | Vercel の team 指定 | 非秘密。tfvars または `TF_VAR_vercel_team_id` |
 | `SUPABASE_ACCESS_TOKEN` | Supabase provider | 操作者の環境変数 |
-| `TF_CLOUD_ORGANIZATION` / `TF_CLOUD_PROJECT` / `TF_WORKSPACE` | HCP Terraform の接続先 | Git の対象外のスタック専用 `.env` と GitHub の repository variables |
+| `TF_CLOUD_ORGANIZATION` / `TF_CLOUD_PROJECT` / `TF_WORKSPACE` | HCP Terraform への CLI 接続先 | Git の対象外のスタック専用 `.env` |
 
 資格情報は secret manager または上記の認証経路から渡す。Local 実行の非秘密入力には Git の対象外の tfvars または `TF_VAR_*` を使う。
 
@@ -228,7 +225,7 @@ infra/terraform/
 - Terraform Cloud workspace のアクセスメンバーと権限
 - Vercel の team ID、Console プロジェクトの ID / 名前
 - Supabase の organization slug、本番プロジェクト ref、既存 DB パスワードの取得手順
-- 自動 plan / apply の運用へ移行する時期
+- provider の資格情報を HCP Terraform で扱えるようになった場合の VCS-driven／Remote 実行への移行
 - Supabase API key と Preview 用環境変数を Terraform 管理へ広げるかどうか
 
 ## 9. 参考資料
