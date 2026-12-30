@@ -15,10 +15,14 @@
 
 Vercel の `cloud-opencode-control-plane` / `cloud-opencode-console` と、Supabase の
 `cloud-opencode`（`ap-northeast-1`）が取り込み候補です。初回作業時に対象 ID と設定を照合してください。
-このスタックは共通ポリシー §4.2 の Local 実行の例外を使います。Vercel と Supabase の provider トークンは
-操作者の環境変数で渡し、HCP Terraform の変数や variable set へ登録しません。非秘密のスタック入力は
-Git の対象外の `prod/production.local.tfvars` または `TF_VAR_*` で渡します。秘密値は secret manager から
-ephemeral `TF_VAR_*` へ注入します。組織、project、workspace の設定は HCP Terraform 側で管理します。
+共通ポリシーの既定は VCS-driven workflow と Remote 実行です。このスタックは §4.2 の例外を使います。
+Vercel と Supabase の provider トークンを操作者の環境変数で渡すため、workspace は CLI-driven、
+Execution Mode は Local に設定します。操作者が PR で CLI から plan を確認し、マージ後に手動で apply します。
+HCP Terraform は state、ロック、履歴を管理します。
+
+非秘密のスタック入力は Git の対象外の `prod/production.local.tfvars` または `TF_VAR_*` で渡します。
+秘密値は secret manager から ephemeral `TF_VAR_*` へ注入します。組織、project、workspace の設定は
+HCP Terraform 側で管理します。
 
 ## 初期化と検証
 
@@ -38,12 +42,9 @@ terraform workspace show
 state とロックは HCP Terraform で管理します。`.terraform.lock.hcl` は Git にコミットし、
 `.env`、入力用 tfvars、override、資格情報、state、保存 plan は `.gitignore` と `.terraformignore` で除外します。
 
-[Production Terraform CI](../../.github/workflows/terraform-prod.yml) は対象スタックの変更で
-`terraform fmt -check -recursive` を実行します。GitHub の repository variables に上記の接続先を、
-repository secret `TF_API_TOKEN` に HCP Terraform の認証トークンを設定します。トークンまたは必須の接続先が
-不足する場合は理由を表示して `init` / `validate` をスキップします。CI の実施範囲は静的検証です。
-
-認証なしのローカル静的検証は同じスタックのディレクトリから実行できます。
+[Production Terraform CI](../../.github/workflows/terraform-prod.yml) は対象スタックの変更で、次の静的検証を
+認証情報なしで実行します。`-backend=false` で backend を初期化せず、provider のインストールと構成の検証を行います。
+ローカルでも同じスタックのディレクトリから実行できます。
 
 ```sh
 terraform fmt -check -recursive
