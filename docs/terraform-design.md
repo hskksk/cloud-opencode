@@ -49,7 +49,7 @@ Preview 環境の環境変数は、安定した Preview URL と OAuth callback �
 | ワークスペース | `cloud-opencode-prod` |
 | 実行方式 | CLI-driven（実行はローカル、state はリモート保存） |
 | Execution Mode | Local |
-| Terraform バージョン | 1.11.4（CLI と CI も同じバージョン） |
+| Terraform バージョン | 1.17.3（CLI と CI も同じバージョン） |
 | Auto-apply | 無効 |
 | state のロック | Terraform Cloud の自動ロック |
 | state のバックアップ | Terraform Cloud の state 履歴 |
@@ -62,7 +62,7 @@ Preview 環境の環境変数は、安定した Preview URL と OAuth callback �
 
 ```hcl
 terraform {
-  required_version = "= 1.11.4"
+  required_version = "= 1.17.3"
 
   cloud {}
 }
@@ -216,7 +216,7 @@ infra/terraform/
 | sensitive な Vercel 環境変数の import 値が null | 初回 apply で値が上書きされる可能性がある | 現在の値を安全な経路で用意し、`write-only:` 付き import と `value_wo_version` を使う。照合できるまで適用しない |
 | `supabase_settings` のカテゴリ全体更新 | 管理外の項目が既定値へ戻る可能性がある | import で取得した現状値と意味のあるカテゴリだけを管理し、plan の差分を精査する |
 | Terraform Cloud の接続先の誤り | init できない、または誤った state に接続する | スタック専用の `.env` を読み込み、`terraform workspace show` と HCP Terraform の接続先を確認する |
-| Terraform バージョンの不一致 | init が失敗する | workspace・CI・操作者の CLI を 1.11.4 に揃える |
+| Terraform バージョンの不一致 | init が失敗する | workspace・CI・操作者の CLI を 1.17.3 に揃える |
 | Preview 環境の設定差分 | Preview で本番用 OAuth / API key を使ってしまう | 初回は Production のみ管理し、Preview は安定 URL と専用資格情報が決まってから別タスクで追加する |
 | provider の仕様変更や破壊的更新 | plan / apply が失敗する、または意図しない置換が起きる | `.terraform.lock.hcl` をコミットし、provider 更新は専用 PR で plan を確認する |
 

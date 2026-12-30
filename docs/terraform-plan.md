@@ -20,14 +20,14 @@
 
 | 準備項目 | 確認内容 |
 | --- | --- |
-| Terraform Cloud | 組織 `hskksk`、プロジェクト `cloud-opencode`、ワークスペース `cloud-opencode-prod`、操作者の権限、Terraform 1.11.4 |
-| ローカル CLI | Terraform 1.11.4、`terraform login` または `TF_TOKEN_app_terraform_io` |
+| Terraform Cloud | 組織 `hskksk`、プロジェクト `cloud-opencode`、ワークスペース `cloud-opencode-prod`、操作者の権限、Terraform 1.17.3 |
+| ローカル CLI | Terraform 1.17.3、`terraform login` または `TF_TOKEN_app_terraform_io` |
 | Vercel | team ID、Control Plane / Console のプロジェクト ID、`VERCEL_API_TOKEN` の必要権限 |
 | Supabase | organization slug、本番プロジェクト ref、既存 DB パスワードの安全な取得方法、`SUPABASE_ACCESS_TOKEN` |
 | 現状の棚卸し | Production の環境変数一覧、Supabase API 設定、network / SSL / pooler / storage の現状値。値は秘密情報として扱い、PR やログに出さない |
 | 運用合意 | 初回は Production のみを対象とし、Preview 環境変数と Supabase API key は対象外とする |
 
-事前に Terraform Cloud の UI または API でプロジェクトと workspace を作成する。共通ポリシー §4.2 の例外として CLI-driven workflow、Execution Mode `Local`、Terraform 1.11.4、Auto-apply 無効に設定する。操作者は [スタック専用の `.env`](../infra/terraform/README.md#初期化と検証) から接続先を渡し、PR の plan とマージ後の apply を CLI で行う。
+事前に Terraform Cloud の UI または API でプロジェクトと workspace を作成する。共通ポリシー §4.2 の例外として CLI-driven workflow、Execution Mode `Local`、Terraform 1.17.3、Auto-apply 無効に設定する。操作者は [スタック専用の `.env`](../infra/terraform/README.md#初期化と検証) から接続先を渡し、PR の plan とマージ後の apply を CLI で行う。
 
 ## 3. タスク
 
