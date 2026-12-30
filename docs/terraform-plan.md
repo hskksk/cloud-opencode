@@ -20,29 +20,29 @@
 
 | 準備項目 | 確認内容 |
 | --- | --- |
-| Terraform Cloud | 組織名、プロジェクト `cloud-opencode`、ワークスペース `cloud-opencode-prod`、操作者の権限、Terraform バージョン 1.11 以上 |
-| ローカル CLI | Terraform 1.11 以上、`terraform login` または `TF_TOKEN_app_terraform_io` |
+| Terraform Cloud | 組織 `hskksk`、プロジェクト `cloud-opencode`、ワークスペース `cloud-opencode-prod`、操作者の権限、Terraform 1.11.4 |
+| ローカル CLI | Terraform 1.11.4、`terraform login` または `TF_TOKEN_app_terraform_io` |
 | Vercel | team ID、Control Plane / Console のプロジェクト ID、`VERCEL_API_TOKEN` の必要権限 |
 | Supabase | organization slug、本番プロジェクト ref、既存 DB パスワードの安全な取得方法、`SUPABASE_ACCESS_TOKEN` |
 | 現状の棚卸し | Production の環境変数一覧、Supabase API 設定、network / SSL / pooler / storage の現状値。値は秘密情報として扱い、PR やログに出さない |
 | 運用合意 | 初回は Production のみを対象とし、Preview 環境変数と Supabase API key は対象外とする |
 
-事前に Terraform Cloud の画面または API でプロジェクトとワークスペースを作成しておく。ワークスペースの Execution Mode は `Local`、Terraform バージョンは 1.11 以上にする。組織名は CLI の `TF_CLOUD_ORGANIZATION` で渡す。
+事前に Terraform Cloud の UI または API でプロジェクトと workspace を作成する。CLI-driven workflow、Execution Mode `Local`、Terraform 1.11.4、Auto-apply 無効に設定する。接続先は [スタック専用の `.env`](../infra/terraform/README.md#初期化と検証) から渡す。
 
 ## 3. タスク
 
 ### TF-00: Terraform Cloud とリポジトリの足場
 
-- **内容**: ワークスペースの作成・権限確認、`infra/terraform/README.md` の作成、`.gitignore` への Terraform 一時ファイル追加（`.terraform/`、`*.tfstate`、`*.tfstate.*`、`crash.log`）。`.terraform.lock.hcl` はコミット対象にする。
-- **成果物**: ワークスペース、README、`.gitignore` 更新
+- **内容**: ワークスペースの作成・権限確認、`infra/terraform/README.md` の作成、`.gitignore` と `.terraformignore` への state、plan、ローカル入力、override、資格情報の除外設定。`.terraform.lock.hcl` はコミット対象にする。
+- **成果物**: Workspace、README、`.env.example`、`.gitignore`、`.terraformignore`
 - **完了条件**: `terraform login` 後に空のルートから Terraform Cloud の state へ接続できる。認証情報や state が Git の管理対象外になっている。
 - **依存**: なし
 
 ### TF-01: ルートモジュールの作成と静的検証
 
-- **内容**: `infra/terraform/prod/` に `versions.tf`、`providers.tf`、`cloud.tf`、`variables.tf`、`outputs.tf` を作成する。Terraform と provider のバージョンを固定し、Vercel / Supabase provider の設定を環境変数から行う。非秘密の識別子（team ID、プロジェクト ref など）は変数にする。CI に `terraform fmt -check -recursive` と `terraform init -backend=false` + `terraform validate` を追加する。CI で cloud 認証が不要であることを確認し、必要な場合は認証情報なしで validate できる構成にする。
+- **内容**: `infra/terraform/prod/` に `versions.tf`、`providers.tf`、`variables.tf`、`outputs.tf` を作成する。`versions.tf` に空の `cloud {}` を置く。Terraform と provider のバージョンを固定し、Vercel / Supabase provider の設定を環境変数から行う。非秘密の識別子（team ID、プロジェクト ref など）は変数にする。スタック単位の CI で `terraform fmt -check -recursive` を実行する。HCP Terraform の接続先と `TF_API_TOKEN` が揃う場合に `terraform init` と `terraform validate` を実行する。
 - **成果物**: Terraform ルート、ロックファイル、CI の静的検証
-- **完了条件**: ローカルと CI で fmt / validate が成功し、秘密値なしで実行できる。`terraform plan` はリソース未定義のため空の差分になる。
+- **完了条件**: ローカルで fmt / validate が成功する。CI では fmt が成功し、HCP Terraform の認証情報がある場合は init / validate が成功する。`terraform plan` はリソース未定義のため空の差分になる。
 - **依存**: TF-00
 
 ### TF-02: Vercel Control Plane の import
@@ -97,7 +97,7 @@
 
 ### TF-07: 運用の堅牢化
 
-- **内容**: PR での plan 共有、定期 drift 検出、Terraform Cloud の通知、provider 更新手順、障害時の復旧手順を整備する。PR から plan を自動実行する場合は、Terraform Cloud の remote run と VCS 連携、または短命な認証情報を使った CI を検討し、apply の手動承認を残す。README と関連ドキュメントから設計・計画・手順へリンクする。
+- **内容**: PR での plan 共有、定期 drift 検出、Terraform Cloud の通知、provider 更新手順、障害時の復旧手順を整備する。将来自動化するときは、共通ポリシーに従って承認ゲート、同時実行制御、認証情報の最小権限、復旧手順を整備する。README と関連ドキュメントから設計・計画・手順へリンクする。
 - **成果物**: 運用手順、CI / Terraform Cloud 設定、ドキュメント更新
 - **完了条件**: 変更 PR で plan の確認方法が明確になり、drift を検出して修正する手順が文書化されている。認証情報の権限は最小限になっている。
 - **依存**: TF-04、TF-05
@@ -137,8 +137,8 @@ TF-02 と TF-04 は独立して進められるが、Vercel の環境変数が Su
 
 ## 6. 未決事項
 
-- Terraform Cloud の組織名、ワークスペースのメンバーと権限
+- Terraform Cloud workspace のメンバーと権限、CI の接続先と認証トークンの登録
 - Console の Vercel プロジェクト ID / 名前、Vercel team の確定
 - Supabase 本番プロジェクト ref、organization slug、DB パスワードの取得・保管方法
-- Terraform Cloud で PR plan を実行するか、当面はローカル plan のみとするか
+- 自動 plan / apply の運用へ移行する時期
 - Preview 用の安定 URL / OAuth App と Supabase branch の扱い

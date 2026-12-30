@@ -5,6 +5,7 @@
 ## 1. 目的と範囲
 
 Vercel の 2 アプリ（Control Plane / Console）と Supabase プロジェクトの設定を Terraform で宣言的に管理し、Terraform Cloud（HCP Terraform）で state を一元管理する。手作業による設定変更や環境ごとの差分を減らし、変更内容をレビュー可能にする。
+共通の判断基準は [Terraform インフラ管理ポリシー](https://github.com/hskksk/hskksk-infrastructure/blob/main/docs/terraform-policy.md) に従う。
 
 ### 1.1 Terraform で管理するもの
 
@@ -31,7 +32,7 @@ Preview 環境の環境変数は、安定した Preview URL と OAuth callback �
 
 ## 2. 管理境界と原則
 
-1. **既存リソースは作成せず import する。** 本番の Vercel プロジェクトと Supabase プロジェクトはすでに存在する。Terraform は取り込み後に設定差分だけを管理し、`lifecycle { prevent_destroy = true }` を付ける。destroy や replace を含む plan は適用しない。
+1. **既存リソースは作成せず import する。** 本番の Vercel プロジェクトと Supabase プロジェクトはすでに存在する。Terraform は取り込み後に設定差分だけを管理し、`lifecycle { prevent_destroy = true }` を付ける。replace は適用しない。意図した削除は対象と復旧手順を PR でレビューする。
 2. **1 つの設定項目に 1 つの管理元を置く。** Vercel の環境変数は `vercel_project` のインライン `environment` ではなく、個別の `vercel_project_environment_variable` だけを使用する。Terraform が管理しない環境変数はダッシュボードに残し、Terraform から削除しない。
 3. **秘密情報をリポジトリと state に置かない。** 秘密になり得る値は Terraform の write-only 引数と ephemeral 変数で渡す。write-only に対応しない項目は Terraform で管理せず、外部の secret 管理下に置く。
 4. **データベースのスキーマとプラットフォーム設定を分離する。** Terraform は Supabase のプロジェクトとAPI 設定だけを扱い、`supabase/migrations/` の適用順序や履歴には干渉しない。
@@ -43,35 +44,33 @@ Preview 環境の環境変数は、安定した Preview URL と OAuth callback �
 
 | 項目 | 値 |
 | --- | --- |
+| Terraform Cloud 組織 | `hskksk` |
 | Terraform Cloud プロジェクト | `cloud-opencode`（新規に作成） |
 | ワークスペース | `cloud-opencode-prod` |
 | 実行方式 | CLI-driven（実行はローカル、state はリモート保存） |
 | Execution Mode | Local |
-| Terraform バージョン | 1.11 以上 |
+| Terraform バージョン | 1.11.4（CLI と CI も同じバージョン） |
+| Auto-apply | 無効 |
 | state のロック | Terraform Cloud の自動ロック |
 | state のバックアップ | Terraform Cloud の state 履歴 |
 
-初回は **CLI-driven workflow の local execution + remote state** を使う。認証情報（Vercel / Supabase の API token）を Terraform Cloud のワークスペース変数へ保存せず、操作者の環境から渡せるためである。Terraform Cloud には state、ロック、実行履歴だけを置く。
+共通ポリシー §4.2 の Local 実行の例外として、**CLI-driven workflow の local execution + remote state** を使う。Vercel / Supabase の API token は操作者の環境変数で渡す。Terraform Cloud では state、ロック、履歴を管理する。
 
-将来、PR ごとの plan を Terraform Cloud の remote run で実行する場合は、VCS 連携とワークスペース変数（または OIDC）を追加する。その場合も apply には手動承認を残し、秘密情報は sensitive 変数として扱う。
+CI は静的検証を行う。将来 CI で plan / apply を実行する場合は、共通ポリシー §6 の承認ゲート、同時実行制御、認証情報の最小権限、復旧手順を先に整える。
 
 ### 3.2 設定例
 
-`infra/terraform/prod/cloud.tf` に次の形でワークスペースを固定する。組織名はリポジトリへ書かず、`TF_CLOUD_ORGANIZATION` 環境変数から渡す。`TF_WORKSPACE` による誤選択を避けるため、ワークスペース名は `cloud` ブロックに明記する。
+`infra/terraform/prod/versions.tf` に空の `cloud {}` を置く。接続先は `TF_CLOUD_ORGANIZATION`、`TF_CLOUD_PROJECT`、`TF_WORKSPACE` で渡す。HCP Terraform の UI または API で既存 workspace を確認し、スタック専用の `.env` を読み込んでから `terraform init` する。
 
 ```hcl
 terraform {
-  required_version = ">= 1.11.0"
+  required_version = "= 1.11.4"
 
-  cloud {
-    workspaces {
-      name = "cloud-opencode-prod"
-    }
-  }
+  cloud {}
 }
 ```
 
-操作者は事前に `terraform login` を実行するか、`TF_TOKEN_app_terraform_io` を設定する。CI で認証する場合も、組織名とトークンは CI の secret / 環境変数に置く。
+操作者は `terraform login` または `TF_TOKEN_app_terraform_io` で認証する。CI では接続先を repository variables から、トークンを repository secret `TF_API_TOKEN` から渡す。認証情報と必須の接続先を利用できる場合に `init` と `validate` を実行する。操作手順は [Terraform 運用ガイド](../infra/terraform/README.md#初期化と検証) に記載する。
 
 ### 3.3 環境とディレクトリ
 
@@ -81,10 +80,11 @@ terraform {
 infra/terraform/
   README.md                 # 認証、Terraform Cloud 接続、plan / apply 手順
   prod/
-    versions.tf             # required_version、required_providers
+    versions.tf             # required_version、cloud、required_providers
     providers.tf            # vercel / supabase provider、team 設定
-    cloud.tf                # Terraform Cloud workspace
-    variables.tf            # 非秘密の入力値
+    .env.example            # HCP Terraform の接続先キー
+    .terraformignore        # Remote 実行のアップロード除外
+    variables.tf            # 入力値と ephemeral 変数
     vercel_control_plane.tf
     vercel_console.tf
     supabase.tf
@@ -92,7 +92,7 @@ infra/terraform/
     imports.tf              # import ブロック（または CLI import の記録）
 ```
 
-- `.terraform.lock.hcl` はコミットする。`.terraform/`、`*.tfstate`、`*.tfstate.*`、`crash.log` は `.gitignore` に追加する。
+- `.terraform.lock.hcl` は Linux と macOS のハッシュを含めてコミットする。state、plan、tfvars、override、資格情報は `.gitignore` と `.terraformignore` で除外する。
 - provider のバージョンは `required_providers` で固定し、採用時に検証したバージョンを使う。Vercel provider は write-only 環境変数と `sensitive` の明示に対応するバージョン、Supabase provider は `database_password_wo` と `supabase_settings` に対応するバージョンを前提とする。
 - state をローカルへコピーしない。調査で `terraform state pull` を使う場合も、秘密値が含まれ得る出力をログやチャットへ出さない。
 
@@ -114,7 +114,7 @@ infra/terraform/
 環境変数は `vercel_project_environment_variable` を 1 変数ずつ定義する。`target` はまず `["production"]` とし、Preview 用は後から別リソースで追加する。同じキーで `target` が重複するリソースを作ると設定が競合するため、Production と Preview で値が違う場合は target を分けて定義する。
 
 - **秘密値**: `sensitive = true` とし、`value` ではなく `value_wo` + `value_wo_version` を使う。値は `ephemeral = true` の Terraform 変数に環境変数から渡す（例: `TF_VAR_control_plane_database_url`）。`value_wo_version` は state に残るため、ローテーション時にインクリメントして適用する。
-- **非秘密の設定値**: `value` と `sensitive = false` を使う。値はコードまたは環境別の tfvars で管理する。
+- **非秘密の設定値**: `value` と `sensitive = false` を使う。値は Git の対象外のスタック専用 tfvars または環境変数で渡す。
 - **import**: 既存の sensitive な環境変数は import 後に値が `null` になる。`write-only:` プレフィックス付きの ID で import し、初回 apply 前に現在の値を正しい ephemeral 変数へ設定する。初回 apply では値が一致していても更新が発生し得るため、値を取り違えないよう事前に照合する。
 
 #### Control Plane の環境変数
@@ -175,13 +175,14 @@ infra/terraform/
 
 | 認証情報 | 用途 | 置き場所 |
 | --- | --- | --- |
-| `TF_TOKEN_app_terraform_io` または `terraform login` の credentials | Terraform Cloud の state 読み書き | 操作者のローカル環境または CI の secret |
-| `VERCEL_API_TOKEN` | Vercel provider | 操作者のローカル環境または CI の secret |
+| `TF_TOKEN_app_terraform_io` または `terraform login` の credentials | Terraform Cloud への CLI 接続 | 操作者のローカル環境 |
+| `TF_API_TOKEN` | CI から HCP Terraform の初期化 | GitHub の repository secret（CLI の `TF_TOKEN_app_terraform_io` として渡す） |
+| `VERCEL_API_TOKEN` | Vercel provider | 操作者の環境変数 |
 | `vercel_team_id`（Terraform 変数） | Vercel の team 指定 | 非秘密。tfvars または `TF_VAR_vercel_team_id` |
-| `SUPABASE_ACCESS_TOKEN` | Supabase provider | 操作者のローカル環境または CI の secret |
-| `TF_CLOUD_ORGANIZATION` | Terraform Cloud の組織指定 | 非秘密。環境変数 |
+| `SUPABASE_ACCESS_TOKEN` | Supabase provider | 操作者の環境変数 |
+| `TF_CLOUD_ORGANIZATION` / `TF_CLOUD_PROJECT` / `TF_WORKSPACE` | HCP Terraform の接続先 | Git の対象外のスタック専用 `.env` と GitHub の repository variables |
 
-これらをリポジトリ、Terraform 変数ファイル、Terraform state に保存しない。Terraform Cloud のワークスペース変数にも、local execution の間は provider の認証情報を置かない。
+資格情報は secret manager または上記の認証経路から渡す。Local 実行の非秘密入力には Git の対象外の tfvars または `TF_VAR_*` を使う。
 
 ### 6.2 Terraform が扱う秘密値
 
@@ -194,7 +195,7 @@ infra/terraform/
 ## 7. 変更・適用フロー
 
 1. ブランチで `infra/terraform/` を変更し、`terraform fmt -check -recursive` と `terraform validate` を通す。
-2. Terraform Cloud のリモート state に対して `terraform plan` を実行する。plan に destroy / replace がないこと、意図した変更だけであることを確認する。
+2. Terraform Cloud のリモート state に対して `terraform plan` を実行する。plan がレビューした操作だけを含むことを確認する。replace がある場合は適用を止める。
 3. PR に plan の要約（秘密値を除く）と検証結果を記載し、レビューを受ける。
 4. `main` にマージ後、操作者が同じコードから `terraform apply` を実行する。本番では `-auto-approve` を使わず、plan の内容を確認してから適用する。
 5. 適用後に Vercel のデプロイ状態、`/v1/health`、Console のログイン / 表示、Queue / cron、Supabase の security advisors とアプリの DB 接続を確認する。
@@ -217,17 +218,17 @@ infra/terraform/
 | 既存 Supabase プロジェクトのパスワード変更 | DB 接続が切れる | import 時は現在のパスワードを `database_password_wo` に設定し、plan で変更がないことを確認する |
 | sensitive な Vercel 環境変数の import 値が null | 初回 apply で値が上書きされる可能性がある | 現在の値を安全な経路で用意し、`write-only:` 付き import と `value_wo_version` を使う。照合できるまで適用しない |
 | `supabase_settings` のカテゴリ全体更新 | 管理外の項目が既定値へ戻る可能性がある | import で取得した現状値と意味のあるカテゴリだけを管理し、plan の差分を精査する |
-| Terraform Cloud の組織名・ワークスペース名の未確定 | init できない、または誤った state に接続する | 実装前に組織名とプロジェクトを確定し、`TF_CLOUD_ORGANIZATION` と固定ワークスペース名を使う |
-| Terraform 1.11 未満の CLI / ワークスペース | write-only と ephemeral 変数が使えず、秘密値が state に入る | ワークスペースと操作者の CLI を 1.11 以上に固定する |
+| Terraform Cloud の接続先の誤り | init できない、または誤った state に接続する | スタック専用の `.env` を読み込み、`terraform workspace show` と HCP Terraform の接続先を確認する |
+| Terraform バージョンの不一致 | init が失敗する | workspace・CI・操作者の CLI を 1.11.4 に揃える |
 | Preview 環境の設定差分 | Preview で本番用 OAuth / API key を使ってしまう | 初回は Production のみ管理し、Preview は安定 URL と専用資格情報が決まってから別タスクで追加する |
 | provider の仕様変更や破壊的更新 | plan / apply が失敗する、または意図しない置換が起きる | `.terraform.lock.hcl` をコミットし、provider 更新は専用 PR で plan を確認する |
 
 未確定事項:
 
-- Terraform Cloud の組織名、プロジェクト名、ワークスペースのアクセスメンバー
+- Terraform Cloud workspace のアクセスメンバーと権限
 - Vercel の team ID、Console プロジェクトの ID / 名前
 - Supabase の organization slug、本番プロジェクト ref、既存 DB パスワードの取得手順
-- Terraform Cloud を remote run（VCS 連携）へ拡張する時期と、CI から plan を実行するかどうか
+- 自動 plan / apply の運用へ移行する時期
 - Supabase API key と Preview 用環境変数を Terraform 管理へ広げるかどうか
 
 ## 9. 参考資料
