@@ -1,0 +1,53 @@
+# 本番インフラの Terraform 運用
+
+設計と導入順序は [Terraform 設計](../../docs/terraform-design.md) と
+[Terraform 導入計画](../../docs/terraform-plan.md) を参照してください。
+運用は [共通の Terraform インフラ管理ポリシー](https://github.com/hskksk/hskksk-infrastructure/blob/main/docs/terraform-policy.md) に従います。
+
+## 事前準備
+
+| 確認先        | 確認・設定する内容                                                                                                                                                                                                                                                  |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| HCP Terraform | 組織 `hskksk` のプロジェクト `cloud-opencode` に workspace `cloud-opencode-prod` を UI または API で事前作成する。CLI-driven workflow、Execution Mode **Local**、Terraform **1.11.4**、Auto-apply 無効に設定し、操作者に state の読み取り・更新・ロック権限を付ける |
+| CLI           | Terraform 1.11.4。`terraform login` または `TF_TOKEN_app_terraform_io` で認証する                                                                                                                                                                                   |
+| Vercel        | 対象 team ID と両プロジェクトの ID、Git / ビルド設定、Production 環境変数の ID・対象・機密区分を確認する。`VERCEL_API_TOKEN` は対象 team にスコープし、作業に必要な project / environment variable の権限を持たせる                                                 |
+| Supabase      | 本番の project ref、組織 slug、リージョン、API 設定と SSL 強制の現状を確認する。`SUPABASE_ACCESS_TOKEN` は本番プロジェクトを操作できる権限を持つアカウントのものを使う。既存 DB パスワードは運用者の secret manager から取得する                                    |
+
+Vercel の `cloud-opencode-control-plane` / `cloud-opencode-console` と、Supabase の
+`cloud-opencode`（`ap-northeast-1`）が取り込み候補です。初回作業時に対象 ID と設定を照合してください。
+共通ポリシーの既定は VCS-driven workflow と Remote 実行です。このスタックは §4.2 の例外を使います。
+Vercel と Supabase の provider トークンを操作者の環境変数で渡すため、workspace は CLI-driven、
+Execution Mode は Local に設定します。操作者が PR で CLI から plan を確認し、マージ後に手動で apply します。
+HCP Terraform は state、ロック、履歴を管理します。
+
+非秘密のスタック入力は Git の対象外の `prod/production.local.tfvars` または `TF_VAR_*` で渡します。
+秘密値は secret manager から ephemeral `TF_VAR_*` へ注入します。組織、project、workspace の設定は
+HCP Terraform 側で管理します。
+
+## 初期化と検証
+
+`infra/terraform/prod` で専用のシェルを開き、[`.env.example`](prod/.env.example) を `.env` にコピーします。
+`TF_CLOUD_ORGANIZATION` に `hskksk`、`TF_CLOUD_PROJECT` に `cloud-opencode`、`TF_WORKSPACE` に
+`cloud-opencode-prod` を設定します。このスタックのシェルでだけ `.env` を読み込みます。
+
+```sh
+set -a
+. ./.env
+set +a
+terraform init -input=false -lockfile=readonly
+terraform workspace show
+```
+
+初期化の接続先と workspace が上記の値と一致することを plan・apply の前に確認します。
+state とロックは HCP Terraform で管理します。`.terraform.lock.hcl` は Git にコミットし、
+`.env`、入力用 tfvars、override、資格情報、state、保存 plan は `.gitignore` と `.terraformignore` で除外します。
+
+[Production Terraform CI](../../.github/workflows/terraform-prod.yml) は対象スタックの変更で、次の静的検証を
+認証情報なしで実行します。`-backend=false` で backend を初期化せず、provider のインストールと構成の検証を行います。
+ローカルでも同じスタックのディレクトリから実行できます。
+
+```sh
+terraform fmt -check -recursive
+terraform init -backend=false -input=false -lockfile=readonly
+terraform validate
+```

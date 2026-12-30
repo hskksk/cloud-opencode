@@ -1,0 +1,41 @@
+name: Terraform Production
+
+on:
+  pull_request:
+    paths:
+      - 'infra/terraform/prod/**/*.tf'
+      - 'infra/terraform/prod/**/*.tf.json'
+      - 'infra/terraform/prod/.terraform.lock.hcl'
+      - 'infra/terraform/prod/.terraformignore'
+      - '.github/workflows/terraform-prod.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'infra/terraform/prod/**/*.tf'
+      - 'infra/terraform/prod/**/*.tf.json'
+      - 'infra/terraform/prod/.terraform.lock.hcl'
+      - 'infra/terraform/prod/.terraformignore'
+      - '.github/workflows/terraform-prod.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Terraform format / validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: infra/terraform/prod
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.11.4'
+          terraform_wrapper: false
+      - run: terraform fmt -check -recursive
+      - run: terraform init -backend=false -input=false -lockfile=readonly
+      - run: terraform validate
