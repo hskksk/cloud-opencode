@@ -1,5 +1,7 @@
 terraform {
-  required_version = ">= 1.11.0, < 2.0.0"
+  required_version = "= 1.11.4"
+
+  cloud {}
 
   required_providers {
     vercel = {

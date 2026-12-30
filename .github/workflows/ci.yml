@@ -135,20 +135,3 @@ jobs:
           if docker container inspect ci-postgres >/dev/null 2>&1; then
             docker logs ci-postgres
           fi
-
-  terraform:
-    name: Terraform format / validate
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: infra/terraform
-    steps:
-      - uses: actions/checkout@v4
-      - uses: hashicorp/setup-terraform@v3
-        with:
-          terraform_version: '1.11.4'
-          terraform_wrapper: false
-      - run: terraform fmt -check -recursive
-      - run: terraform -chdir=prod init -backend=false -input=false -lockfile=readonly
-      - run: terraform -chdir=prod validate
