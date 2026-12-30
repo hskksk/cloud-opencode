@@ -24,6 +24,23 @@ Session 一覧と詳細は DB の状態から phase を返す。会話履歴は�
 
 `DELETE /v1/sessions/{sessionId}` は非同期処理を受け付ける。実行中の Turn があれば終了処理と調整し、Sandbox と関連 Snapshot の不在、Drive の解放と削除を確認する。削除中の Session は `deleting` として扱い、外部リソースの削除を確認した後も保持期間中は tombstone が残る。
 
+## 終端の確定条件
+
+`turn.finish` は状態を `drain → shutdown → stop → verify` の順に進める。各段階を DB に記録し、再配達は記録済みの段階から再開する。停止操作や終端の commit は対象 Turn・Runtime・generation と operation lease の一致を条件とする。
+
+| 段階 | 判定と動作 |
+| --- | --- |
+| `drain` | Abort、期限到達、削除、Journal 異常では、prompt が未送信と確認できず Agent に到達できる場合に interrupt を要求する。結果カーソルを短時間待つ |
+| `shutdown` | Agent の finalize が成功し、正常なプロセス終了、SQLite 検査、spool 同期をすべて確認できたときだけ flush confirmed を記録する。確認が取れない場合も Provider の停止に進む |
+| `stop` | 停止要求を記録してから Provider を呼ぶ。既に停止を観測できた場合は、その状態を照合して次へ進む |
+| `verify` | 対象 Sandbox の停止・不在と Drive の解放をライブで確認する。Drive の名前・リージョンが一致し、`currentSessionId` と `currentSandboxName` が両方とも空で、read-write 接続もないときに解放済みとする |
+
+作成・再開を要求していない Turn は、Sandbox が未使用であることを確認して、外部停止を省略できる。作成・再開の応答が不明な場合は対象が確定するまで照合を続ける。Drive そのものの不在や識別の不一致は要調査とする。
+
+停止済みの固定名 Sandbox については、今回の Sandbox Session ID を作成元とする `created` Snapshot を確認する。待機の上限は「停止要求から 15 秒」「cleanup 開始に終了予算を足した時刻」「Turn 期限に終了予算を足した時刻」の最も早い時刻。今回の Snapshot が明示的に失敗した場合、または期限までに有効な Snapshot を確認できない場合は、次回の Sandbox 再作成を記録して終端確定へ進む。
+
+公開終端の候補は最初に記録した実行結果を使う。Provider が Sandbox の寿命超過や異常終了を示したときは、それぞれ `runtime_lifetime_exceeded` または `runtime_crashed` を採用する。これらの上書き条件がなく、完了候補について flush と結果カーソルを確認できない場合は `journal_sync_failed` とする。prompt を送った可能性があり、確定カーソルを得られない場合は dirty と回収対象も記録する。
+
 ## 異常時
 
 | 状況 | 動作 |
