@@ -1,0 +1,53 @@
+name: Terraform Production
+
+on:
+  pull_request:
+    paths:
+      - 'infra/terraform/prod/**/*.tf'
+      - 'infra/terraform/prod/**/*.tf.json'
+      - 'infra/terraform/prod/.terraform.lock.hcl'
+      - 'infra/terraform/prod/.terraformignore'
+      - '.github/workflows/terraform-prod.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'infra/terraform/prod/**/*.tf'
+      - 'infra/terraform/prod/**/*.tf.json'
+      - 'infra/terraform/prod/.terraform.lock.hcl'
+      - 'infra/terraform/prod/.terraformignore'
+      - '.github/workflows/terraform-prod.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Terraform format / validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: infra/terraform/prod
+    env:
+      TF_CLOUD_ORGANIZATION: ${{ vars.TF_CLOUD_ORGANIZATION }}
+      TF_CLOUD_PROJECT: ${{ vars.TF_CLOUD_PROJECT }}
+      TF_WORKSPACE: ${{ vars.TF_WORKSPACE }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.11.4'
+          terraform_wrapper: false
+      - run: terraform fmt -check -recursive
+      - name: Initialize HCP Terraform and validate
+        env:
+          TF_API_TOKEN: ${{ secrets.TF_API_TOKEN }}
+        run: |
+          if [[ -z "$TF_API_TOKEN" || -z "$TF_CLOUD_ORGANIZATION" || -z "$TF_WORKSPACE" ]]; then
+            echo 'Skipping terraform init and validate: TF_API_TOKEN, TF_CLOUD_ORGANIZATION and TF_WORKSPACE are required.'
+            exit 0
+          fi
+          TF_TOKEN_app_terraform_io="$TF_API_TOKEN" terraform init -input=false -lockfile=readonly
+          terraform validate

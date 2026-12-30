@@ -2,32 +2,51 @@
 
 設計と導入順序は [Terraform 設計](../../docs/terraform-design.md) と
 [Terraform 導入計画](../../docs/terraform-plan.md) を参照してください。
+運用は [共通の Terraform インフラ管理ポリシー](https://github.com/hskksk/hskksk-infrastructure/blob/main/docs/terraform-policy.md) に従います。
 
 ## 事前準備
 
-| 確認先        | 確認・設定する内容                                                                                                                                                                                                               |
-| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| HCP Terraform | 組織内のプロジェクト `cloud-opencode` に workspace `cloud-opencode-prod` を作成し、Execution Mode を **Local** に設定する。CLI-driven で使い、操作者に workspace の state 読み取り・更新・ロックの権限を付ける                   |
-| CLI           | Terraform 1.11 以上。CI は 1.11.4。`terraform login` または `TF_TOKEN_app_terraform_io` で認証する                                                                                                                               |
-| Vercel        | 対象 team ID と両プロジェクトの ID、Git / ビルド設定、Production 環境変数の ID・対象・機密区分を確認する。`VERCEL_API_TOKEN` は対象 team にスコープし、作業に必要な project / environment variable の権限を持たせる              |
-| Supabase      | 本番の project ref、組織 slug、リージョン、API 設定と SSL 強制の現状を確認する。`SUPABASE_ACCESS_TOKEN` は本番プロジェクトを操作できる権限を持つアカウントのものを使う。既存 DB パスワードは運用者の secret manager から取得する |
+| 確認先        | 確認・設定する内容                                                                                                                                                                                                                                                  |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| HCP Terraform | 組織 `hskksk` のプロジェクト `cloud-opencode` に workspace `cloud-opencode-prod` を UI または API で事前作成する。CLI-driven workflow、Execution Mode **Local**、Terraform **1.11.4**、Auto-apply 無効に設定し、操作者に state の読み取り・更新・ロック権限を付ける |
+| CLI           | Terraform 1.11.4。`terraform login` または `TF_TOKEN_app_terraform_io` で認証する                                                                                                                                                                                   |
+| Vercel        | 対象 team ID と両プロジェクトの ID、Git / ビルド設定、Production 環境変数の ID・対象・機密区分を確認する。`VERCEL_API_TOKEN` は対象 team にスコープし、作業に必要な project / environment variable の権限を持たせる                                                 |
+| Supabase      | 本番の project ref、組織 slug、リージョン、API 設定と SSL 強制の現状を確認する。`SUPABASE_ACCESS_TOKEN` は本番プロジェクトを操作できる権限を持つアカウントのものを使う。既存 DB パスワードは運用者の secret manager から取得する                                    |
 
 Vercel の `cloud-opencode-control-plane` / `cloud-opencode-console` と、Supabase の
 `cloud-opencode`（`ap-northeast-1`）が取り込み候補です。初回作業時に対象 ID と設定を照合してください。
-HCP Terraform の組織名は `TF_CLOUD_ORGANIZATION`、Vercel team ID は `TF_VAR_vercel_team_id`
-または非秘密の tfvars で指定します。provider のトークンは操作者の環境変数に設定します。
+このスタックは共通ポリシー §4.2 の Local 実行の例外を使います。Vercel と Supabase の provider トークンは
+操作者の環境変数で渡し、HCP Terraform の変数や variable set へ登録しません。非秘密のスタック入力は
+Git の対象外の `prod/production.local.tfvars` または `TF_VAR_*` で渡します。秘密値は secret manager から
+ephemeral `TF_VAR_*` へ注入します。組織、project、workspace の設定は HCP Terraform 側で管理します。
 
 ## 初期化と検証
 
-リポジトリルートから実行します。CI の静的検証にはサービスの認証情報は不要です。
+`infra/terraform/prod` で専用のシェルを開き、[`.env.example`](prod/.env.example) を `.env` にコピーします。
+`TF_CLOUD_ORGANIZATION` に `hskksk`、`TF_CLOUD_PROJECT` に `cloud-opencode`、`TF_WORKSPACE` に
+`cloud-opencode-prod` を設定します。このスタックのシェルでだけ `.env` を読み込みます。
 
 ```sh
-terraform -chdir=infra/terraform fmt -check -recursive
-terraform -chdir=infra/terraform/prod init -backend=false -input=false -lockfile=readonly
-terraform -chdir=infra/terraform/prod validate
+set -a
+. ./.env
+set +a
+terraform init -input=false -lockfile=readonly
+terraform workspace show
 ```
 
-本番作業では `TF_CLOUD_ORGANIZATION` と HCP Terraform の認証を用意し、
-`TF_WORKSPACE` を unset してから `terraform -chdir=infra/terraform/prod init` を実行します。
-接続先が `cloud-opencode-prod` であることを確認してください。state とロックは HCP Terraform で管理し、
-`.terraform.lock.hcl` を Git にコミットします。トークン、Terraform state、保存した plan は Git に含めません。
+初期化の接続先と workspace が上記の値と一致することを plan・apply の前に確認します。
+state とロックは HCP Terraform で管理します。`.terraform.lock.hcl` は Git にコミットし、
+`.env`、入力用 tfvars、override、資格情報、state、保存 plan は `.gitignore` と `.terraformignore` で除外します。
+
+[Production Terraform CI](../../.github/workflows/terraform-prod.yml) は対象スタックの変更で
+`terraform fmt -check -recursive` を実行します。GitHub の repository variables に上記の接続先を、
+repository secret `TF_API_TOKEN` に HCP Terraform の認証トークンを設定します。トークンまたは必須の接続先が
+不足する場合は理由を表示して `init` / `validate` をスキップします。CI の実施範囲は静的検証です。
+
+認証なしのローカル静的検証は同じスタックのディレクトリから実行できます。
+
+```sh
+terraform fmt -check -recursive
+terraform init -backend=false -input=false -lockfile=readonly
+terraform validate
+```
