@@ -8,8 +8,8 @@
 
 | 確認先        | 確認・設定する内容                                                                                                                                                                                                                                                  |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| HCP Terraform | 組織 `hskksk` のプロジェクト `cloud-opencode` に workspace `cloud-opencode-prod` を UI または API で事前作成する。CLI-driven workflow、Execution Mode **Local**、Terraform **1.11.4**、Auto-apply 無効に設定し、操作者に state の読み取り・更新・ロック権限を付ける |
-| CLI           | Terraform 1.11.4。`terraform login` または `TF_TOKEN_app_terraform_io` で認証する                                                                                                                                                                                   |
+| HCP Terraform | 組織 `hskksk` のプロジェクト `cloud-opencode` に workspace `cloud-opencode-prod` を UI または API で事前作成する。CLI-driven workflow、Execution Mode **Local**、Terraform **1.17.3**、Auto-apply 無効に設定し、操作者に state の読み取り・更新・ロック権限を付ける |
+| CLI           | Terraform 1.17.3。`terraform login` または `TF_TOKEN_app_terraform_io` で認証する                                                                                                                                                                                   |
 | Vercel        | 対象 team ID と両プロジェクトの ID、Git / ビルド設定、Production 環境変数の ID・対象・機密区分を確認する。`VERCEL_API_TOKEN` は対象 team にスコープし、作業に必要な project / environment variable の権限を持たせる                                                 |
 | Supabase      | 本番の project ref、組織 slug、リージョン、API 設定と SSL 強制の現状を確認する。`SUPABASE_ACCESS_TOKEN` は本番プロジェクトを操作できる権限を持つアカウントのものを使う。既存 DB パスワードは運用者の secret manager から取得する                                    |
 
