@@ -120,10 +120,10 @@ infra/terraform/
 `docs/runbook.md` §1.1 と `.env.example` を正とする。Terraform 管理対象は次のとおり。
 
 - **秘密値**: `DATABASE_URL`、`SUPABASE_SECRET_KEY`、`API_KEY_PEPPER`、`API_KEY_PEPPER_PREVIOUS`（ローテーション期間のみ）、`CURSOR_SIGNING_SECRET`、`RUNTIME_TOKEN_SECRET`、`OPENCODE_GO_API_KEY`、`GITHUB_TOKEN`、`REAPER_CRON_SECRET`
-- **非秘密の設定値**: `SUPABASE_URL`、`SANDBOX_IMAGE`、`SANDBOX_REGION`、`OPENCODE_DEFAULT_MODEL`、`OPENCODE_ALLOWED_MODELS`、`GITHUB_ALLOWED_REPOSITORIES`
+- **非秘密の設定値**: `SUPABASE_URL`、`SANDBOX_IMAGE`、`SANDBOX_REGION`、`GITHUB_ALLOWED_REPOSITORIES`
 - **管理しない値**: `CONTROL_PLANE_URL`（Vercel の system environment variable から自動導出する）、Vercel が自動設定する変数
 
-Turn の期限（25 分）、Sandbox の期限（30 分）と停止後の保持期間（8 日）、TTL、rate limit、quota、worker、relay、Reaper は [Control Plane の TypeScript 定数](../apps/control-plane/src/config.ts) を正とする。OpenCode のバージョンは Runtime image と共有する。取り込み済みの旧環境変数は Vercel 上の値を残して state から外す。引き続き管理する変数は `moved` で state を引き継ぐ。
+Turn の期限（25 分）、Sandbox の期限（30 分）と停止後の保持期間（8 日）、TTL、rate limit、quota、worker、relay、Reaper とモデル設定は [Control Plane の TypeScript 定数](../apps/control-plane/src/config.ts) を正とする。既定モデルは `opencode/big-pickle` とし、空の許可リストで追加のモデル制限をかけない。OpenCode のバージョンは Runtime image と共有する。取り込み済みの旧環境変数は Vercel 上の値を残して state から外す。引き続き管理する変数は `moved` で state を引き継ぐ。
 
 #### Console の環境変数
 
