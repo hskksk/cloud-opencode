@@ -126,11 +126,12 @@ Drive を削除し、削除済みの Session を tombstone として保持しま
 ## Environment
 
 本番の入力は [設定と環境変数](../../docs/design/operations.md#18-設定と環境変数) を参照してください。
-環境ごとの接続情報、Sandbox image / region、モデル・リポジトリ許可設定、資格情報を環境変数で渡します。
+環境ごとの接続情報、Sandbox image / region、リポジトリ許可設定、資格情報を環境変数で渡します。
 
 Turn と Sandbox の期限、TTL、rate limit、quota、worker、relay、Reaper の設定は
 [`CONTROL_PLANE_DEFAULTS`](src/config.ts) で管理します。Queue topic は [`vercel.json`](vercel.json) と揃え、
 OpenCode のバージョンは Runtime image と同じ `FIXED_OPENCODE_VERSION` を使います。
+`CONTROL_PLANE_DEFAULTS` の既定モデルは `opencode/big-pickle` です。空の `allowedModels` では、利用できるモデルに追加の制限をかけません。
 
 ## Extension points
 

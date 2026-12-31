@@ -41,11 +41,10 @@
 | `OPENCODE_GO_API_KEY` / `GITHUB_TOKEN` | Vercel secret | egress brokering 元（Sandbox へ渡さない） |
 | `SANDBOX_IMAGE` | Vercel | 本番では GitHub Actions が公開した VCR イメージの `:latest` 参照 |
 | `SANDBOX_REGION` | Vercel | Sandbox と Drive のリージョン |
-| `OPENCODE_DEFAULT_MODEL` / `OPENCODE_ALLOWED_MODELS` | Vercel | デプロイごとの既定モデルと許可モデル |
 | `GITHUB_ALLOWED_REPOSITORIES` | Vercel | owner ごとに許可する repository |
 | `REAPER_CRON_SECRET` | Vercel secret / Supabase Vault | scoped Reaper の毎分 POST を認証 |
 
-期限、TTL、worker、relay、Reaper、rate limit、quota は
+期限、TTL、worker、relay、Reaper、rate limit、quota とモデル設定は
 [Control Plane の TypeScript 定数](../apps/control-plane/src/config.ts) で管理します。
 
 Runtime に渡すのは非秘密の version / model / CP URL と、当該 generation の Runtime token、
@@ -301,7 +300,7 @@ DIRECT_DATABASE_URL='postgresql://...' \
     `journalTtlHours`（24h）と `idempotencyTtlHours`（48h）の TTL GC、古い outbox /
     operation / tombstone の整理で容量を抑える。
   - **OpenCode Go**: 5 時間 / 週 / 月の利用上限を把握し、provider error を区別して記録する。
-    `OPENCODE_ALLOWED_MODELS` と `OPENCODE_DEFAULT_MODEL` で許可モデルを絞る。
+    モデルを制限する場合は `CONTROL_PLANE_DEFAULTS.allowedModels` を更新する。
   - 費用アラート（Vercel / Supabase / OpenCode の請求通知）を有効にし、月次で確認する。
 
 ## 5. 障害対応
