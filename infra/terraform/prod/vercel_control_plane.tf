@@ -102,16 +102,26 @@ moved {
 }
 
 moved {
-  from = vercel_project_environment_variable.control_plane_config["OPENCODE_DEFAULT_MODEL"]
-  to   = vercel_project_environment_variable.control_plane_deployment_config["OPENCODE_DEFAULT_MODEL"]
-}
-
-moved {
-  from = vercel_project_environment_variable.control_plane_config["OPENCODE_ALLOWED_MODELS"]
-  to   = vercel_project_environment_variable.control_plane_deployment_config["OPENCODE_ALLOWED_MODELS"]
-}
-
-moved {
   from = vercel_project_environment_variable.control_plane_config["GITHUB_ALLOWED_REPOSITORIES"]
   to   = vercel_project_environment_variable.control_plane_deployment_config["GITHUB_ALLOWED_REPOSITORIES"]
+}
+
+# Some trial deployments may already have imported the model settings under
+# the narrower deployment config address.
+moved {
+  from = vercel_project_environment_variable.control_plane_deployment_config["OPENCODE_DEFAULT_MODEL"]
+  to   = vercel_project_environment_variable.retired_control_plane_models["OPENCODE_DEFAULT_MODEL"]
+}
+
+moved {
+  from = vercel_project_environment_variable.control_plane_deployment_config["OPENCODE_ALLOWED_MODELS"]
+  to   = vercel_project_environment_variable.retired_control_plane_models["OPENCODE_ALLOWED_MODELS"]
+}
+
+removed {
+  from = vercel_project_environment_variable.retired_control_plane_models
+
+  lifecycle {
+    destroy = false
+  }
 }

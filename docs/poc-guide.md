@@ -264,8 +264,8 @@ TEST_DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres' pnpm
 | `GITHUB_ALLOWED_REPOSITORIES` | `*:owner/repo` または `ownerId:owner/repo` | clone 許可リスト |
 | `SANDBOX_IMAGE` | VCR のタグまたは digest 付き参照 | 新規 Sandbox の custom image |
 | `SANDBOX_REGION` | `hnd1` | Sandbox region |
-| `OPENCODE_DEFAULT_MODEL` / `OPENCODE_ALLOWED_MODELS` | `opencode-go/<model-id>` | 許可モデル |
 
+既定モデルと許可モデルは [Control Plane の定数](../apps/control-plane/src/config.ts) で管理します。
 secret は Vercel の Environment Variables（必要なら Sensitive）に入れ、PR・ログ・チャットへ出さないでください。
 
 `CONTROL_PLANE_URL` は Control Plane の環境変数として設定しません。Runtime callback 用の URL は Vercel の system environment variable（Production は `VERCEL_PROJECT_PRODUCTION_URL`、Preview は `VERCEL_URL`）から自動導出されます。検証端末で `pnpm poc` が接続先として使う `CONTROL_PLANE_URL` とは別物です。
