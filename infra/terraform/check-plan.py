@@ -92,6 +92,12 @@ def verify_plan(plan, allowed_creates, allow_pepper_removal):
         actions = change["actions"]
         before, after = change.get("before"), change.get("after")
         is_env = resource["type"] == ENV_TYPE
+        if actions == ["forget"]:
+            if not is_env or resource["name"] != "control_plane_config":
+                raise CheckError(f"Unexpected removal from state for {address}.")
+            changed.append(f"stop managing {address}")
+            continue
+
         if is_env:
             for attributes in (before, after):
                 if attributes is not None and not production_only(attributes, resource.get("index")):
@@ -110,6 +116,8 @@ def verify_plan(plan, allowed_creates, allow_pepper_removal):
             raise CheckError(f"Deletion or replacement is blocked for {address}.")
         if "create" in actions and not (is_env and address in allowed_creates):
             raise CheckError(f"Unexpected creation of {address}. Check the import ID.")
+        if previous_address := resource.get("previous_address"):
+            changed.append(f"move {previous_address} to {address}")
         importing = change.get("importing") is not None
         if importing or actions != ["no-op"]:
             steps = ["import"] if importing else []
