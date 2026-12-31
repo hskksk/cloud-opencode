@@ -39,9 +39,12 @@
 | `SUPABASE_URL` / `SUPABASE_SECRET_KEY` | Vercel secret | Realtime Broadcast（任意） |
 | `OPENCODE_GO_API_KEY` / `GITHUB_TOKEN` | Vercel secret | egress brokering 元（Sandbox へ渡さない） |
 | `SANDBOX_IMAGE` | Vercel | 本番では GitHub Actions が公開した VCR イメージの `:latest` 参照 |
-| `RATE_LIMIT_PER_MINUTE` / `RATE_LIMIT_WRITE_PER_MINUTE` | Vercel | owner 単位 rate limit（既定 600 / 120、0 で無効） |
-| `LOG_LEVEL` | Vercel | JSON logger の出力下限（既定 `info`） |
-| `MAX_CONCURRENT_RUNTIMES_PER_OWNER` | Vercel / DB | owner quota（既定 1） |
+| `SANDBOX_REGION` | Vercel | Sandbox と Drive のリージョン |
+| `OPENCODE_DEFAULT_MODEL` / `OPENCODE_ALLOWED_MODELS` | Vercel | デプロイごとの既定モデルと許可モデル |
+| `GITHUB_ALLOWED_REPOSITORIES` | Vercel | owner ごとに許可する repository |
+
+期限、TTL、worker、relay、Reaper、rate limit、quota は
+[Control Plane の TypeScript 定数](../apps/control-plane/src/config.ts) で管理します。
 
 Runtime に渡すのは非秘密の version / model / CP URL と、当該 generation の Runtime token、
 OpenCode loopback password だけです。Supabase / Vercel / GitHub / OpenCode Go の実 secret を
@@ -74,7 +77,7 @@ Sandbox の許可ドメインに依存します。`gh` のインストールは 
 3. Vercel の Images で `latest` が Ready になったら、Workflow Summary の `SANDBOX_IMAGE` の値を
    Production の環境変数に設定し、Control Plane を再デプロイします。以後は `main` にマージして
    公開が完了すると、新しく作成される Sandbox が `latest` を使います。イメージ更新ごとの環境変数変更や
-   Control Plane の再デプロイは不要です。`OPENCODE_VERSION` を明示する場合はイメージ内の固定版に合わせます。
+   Control Plane の再デプロイは不要です。OpenCode を更新するときは Control Plane とイメージが参照する `FIXED_OPENCODE_VERSION` を更新します。
    特定のビルドに固定する場合は、同じ Summary の `DIGEST_REFERENCE` を `SANDBOX_IMAGE` に設定します。
 4. 既存 Sandbox は通常の停止・次回起動で切り替わります。移行前の standalone イメージ用 snapshot
    （`runtime-image-*`）は、対象プロジェクトで対応する ID と参照元 Sandbox がないことを確認し、
@@ -224,31 +227,30 @@ DIRECT_DATABASE_URL='postgresql://...' \
 
 | alert code | severity | 既定閾値 | 意味 |
 | --- | --- | --- | --- |
-| `OUTBOX_STALE_UNPUBLISHED` | critical | `REAPER_STALE_QUEUE_MS` (300,000ms) | `published_at IS NULL` のまま `available_at` を過ぎた outbox |
+| `OUTBOX_STALE_UNPUBLISHED` | critical | `ALERT_STALE_OUTBOX_MS` (300,000ms) | `published_at IS NULL` のまま `available_at` を過ぎた outbox |
 | `OPERATION_LEASE_EXPIRED` | critical | `ALERT_LEASE_GRACE_MS` (0) | `running` で lease 切れ（`lease_expires_at` なし/期限切れ）の operation |
-| `OPERATION_STALE_QUEUED` | warning | `REAPER_STALE_QUEUE_MS` | `queued` のまま `available_at` を過ぎた operation |
+| `OPERATION_STALE_QUEUED` | warning | `ALERT_STALE_OUTBOX_MS` | `queued` のまま `available_at` を過ぎた operation |
 | `OPERATION_NEEDS_ATTENTION` | critical | なし | `needs_attention` の operation |
 | `TURN_RECONCILE_OVERDUE` | critical | `ALERT_RECONCILE_GRACE_MS` (0) | active Turn の `reconcile_deadline` 超過 |
-| `TURN_STALE_ACTIVE` | warning | `TURN_TIMEOUT_MS` (3,600,000ms) | pending/running/aborting の Turn が timeout 超過 |
-| `DELETING_SESSION_STALLED` | critical | `REAPER_STALLED_RESOURCE_MS` (300,000ms) | 削除中の Session が停止（Volume が `deleted` でない） |
+| `TURN_STALE_ACTIVE` | warning | `ALERT_TURN_TIMEOUT_MS` (1,500,000ms) | pending/running/aborting の Turn が timeout 超過 |
+| `DELETING_SESSION_STALLED` | critical | `ALERT_STALLED_RESOURCE_MS` (300,000ms) | 削除中の Session が停止（Volume が `deleted` でない） |
 | `SESSION_RECOVERY_REQUIRED` | critical | なし | `opencode_session_state = 'recovery_required'` |
 | `JOURNAL_SYNC_FAILED_RECENT` | critical | `ALERT_RECENT_WINDOW_MS` (24h) | 直近の `failed(journal_sync_failed)` Turn |
 | `RUNTIME_ERROR` | critical | なし | `runtimes.state = 'error'` |
-| `RUNTIME_STOPPING_STALLED` | warning | `REAPER_STALLED_RESOURCE_MS` | `stopping` のまま停滞した Runtime |
+| `RUNTIME_STOPPING_STALLED` | warning | `ALERT_STALLED_RESOURCE_MS` | `stopping` のまま停滞した Runtime |
 | `RUNTIME_ORPHAN` | warning | なし | live Runtime が Session の `current_runtime_id` から参照されていない |
 | `SESSION_STALE_RUNTIME_POINTER` | warning | なし | Session の `current_runtime_id` が `stopped` Runtime を指す |
-| `VOLUME_STALLED` | warning | `REAPER_STALLED_RESOURCE_MS` | `provisioning` / `deleting` のまま停滞した Volume |
+| `VOLUME_STALLED` | warning | `ALERT_STALLED_RESOURCE_MS` | `provisioning` / `deleting` のまま停滞した Volume |
 
 関連 env: `ALERT_STALE_OUTBOX_MS`, `ALERT_LEASE_GRACE_MS`, `ALERT_STALLED_RESOURCE_MS`,
-`ALERT_HEARTBEAT_TIMEOUT_MS`, `ALERT_TURN_TIMEOUT_MS`, `ALERT_RECONCILE_GRACE_MS`,
-`ALERT_RECENT_WINDOW_MS`, `ALERT_MAX_SAMPLES`、および `config.ts` と同じ
-`REAPER_*` / `TURN_TIMEOUT_MS`。定期実行（cron / 監視基盤）では exit code 2 を alert として
+`ALERT_TURN_TIMEOUT_MS`, `ALERT_RECONCILE_GRACE_MS`, `ALERT_RECENT_WINDOW_MS`, `ALERT_MAX_SAMPLES`。
+待機・滞留・Turn の閾値は `CONTROL_PLANE_DEFAULTS` と揃います。定期実行（cron / 監視基盤）では exit code 2 を alert として
 扱い、`code` ごとに通知します。仕様上、`deleting_at` が残る tombstone は監視対象外です
 （`gcTombstones` が保持期間後に削除します）。
 
 ### 3.3 構造化ログと masking
 
-- `createDefaultControlPlane` は `LOG_LEVEL`（既定 `info`）の JSON logger
+- `createDefaultControlPlane` は `info` レベルの JSON logger
   （`apps/control-plane/src/util/logging.ts`）を使います。1 行 1 JSON:
   `{ time, level, msg, ...fields }`。level は debug < info < warn < error でフィルタします。
 - HTTP リクエスト完了ごとに `request_completed` を記録します:
@@ -274,9 +276,9 @@ DIRECT_DATABASE_URL='postgresql://...' \
 ## 4. rate limit / quota とコスト上限
 
 - 認証後（`/v1/health` は対象外）に owner 単位の rate limit がかかります。
-  - global: 全 `/v1/*` リクエスト、`RATE_LIMIT_PER_MINUTE`（既定 600 / 分）
-  - write: POST / PATCH / DELETE / PUT、`RATE_LIMIT_WRITE_PER_MINUTE`（既定 120 / 分）
-  - `0` で該当 scope を無効化。
+  - global: 全 `/v1/*` リクエスト、`rateLimitPerMinute`（600 / 分）
+  - write: POST / PATCH / DELETE / PUT、`rateLimitWritePerMinute`（120 / 分）
+  - 閾値は `CONTROL_PLANE_DEFAULTS` で設定します。
   - 超過時は `429 RATE_LIMITED` + `Retry-After` + `RateLimit-Limit` / `RateLimit-Remaining` /
     `RateLimit-Reset` ヘッダ。未認証は従来どおり 401 が先です。
 - 実装は `InMemoryRateLimiter`（固定ウィンドウ、`services/rate-limit.ts`）で、
@@ -284,15 +286,15 @@ DIRECT_DATABASE_URL='postgresql://...' \
   環境では合計が設定値を超え得ます。ハードな上限は Vercel Firewall / 外部 gateway でも
   設定してください。分散制限が必要になった場合は `createControlPlane({ rateLimiter })` に
   Postgres / Redis ベースの `RateLimiter` port 実装を注入して差し替えます。
-- owner quota: `MAX_CONCURRENT_RUNTIMES_PER_OWNER`（既定 1）。超過は `409 SESSION_BUSY` /
+- owner quota: `maxConcurrentRuntimesPerOwner`（1）。超過は `409 SESSION_BUSY` /
   quota エラーとして扱われます。
 - コスト上限の目安:
   - **Vercel**: Turn 実行中の Sandbox は memory 課金対象。
-    `TURN_TIMEOUT_MS`（既定 60 分、24h 未満）を長く放置しない。Drive / Snapshot は Sandbox
+    Turn の期限は 25 分、Sandbox の期限は 30 分です。Drive / Snapshot は Sandbox
     削除だけでは止まらないため削除確認（`confirmDeleted`）を維持する。Functions duration /
     Queue / Log Drain の使用量をダッシュボードで確認する。
   - **Supabase**: DB サイズ、Realtime メッセージ数、backup / PITR の保持を管理する。
-    `JOURNAL_TTL_HOURS`（24h）と `IDEMPOTENCY_TTL_HOURS`（48h）の TTL GC、古い outbox /
+    `journalTtlHours`（24h）と `idempotencyTtlHours`（48h）の TTL GC、古い outbox /
     operation / tombstone の整理で容量を抑える。
   - **OpenCode Go**: 5 時間 / 週 / 月の利用上限を把握し、provider error を区別して記録する。
     `OPENCODE_ALLOWED_MODELS` と `OPENCODE_DEFAULT_MODEL` で許可モデルを絞る。
@@ -758,9 +760,9 @@ $$);
 
 ### scoped 専用版のデプロイ
 
-Control Plane は常に scoped で起動します。デプロイ設定から `SANDBOX_MODE`、旧 5 分の
-`SANDBOX_TIMEOUT_MS`、旧 60 分の `TURN_TIMEOUT_MS`、旧 idle / heartbeat の設定を外してください。既定は Sandbox 30 分、
-Turn 25 分です。Reaper の毎分 POST を設定し、`control.reaper_scan.last_success_at` の更新を確認します。
+Control Plane は常に scoped で起動し、`CONTROL_PLANE_DEFAULTS` の Sandbox 30 分、Turn 25 分を使います。
+Reaper の毎分 POST を設定し、`control.reaper_scan.last_success_at` の更新を確認します。
+新しいデプロイの動作を確認した後、Vercel に残っている旧モードや旧タイムアウトの設定を整理します。
 
 既存の scoped Session を提供中の環境では、受付と旧 worker を停止してから migration を適用し、
 新しい Control Plane・runtime image・Console をそろえて再開します。migration は旧 Runtime の

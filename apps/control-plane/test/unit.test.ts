@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ZodError, z } from 'zod';
 import { DbError } from '@cloud-opencode/db';
+import { FIXED_OPENCODE_VERSION } from '@cloud-opencode/opencode-adapter';
 import {
   ApiKeyIdSchema,
   HealthSchema,
@@ -15,7 +16,7 @@ import {
   loadConfigFromEnv,
   normalizeGithubRepository,
   parseGithubAllowedRepositories,
-  parseTurnLimits,
+  validateScopedTurnLimits,
 } from '../src/config.js';
 import {
   negotiateEventAccept,
@@ -148,7 +149,7 @@ describe('config helpers', () => {
     expect(first).not.toBe(deriveRuntimeToken('other', 'ses_abc', 1));
   });
 
-  it('loads env config with fixed defaults and validates required secrets', () => {
+  it('uses code defaults alongside deployment settings and validates required secrets', () => {
     const config = loadConfigFromEnv({
       API_KEY_PEPPER: 'pepper',
       RUNTIME_TOKEN_SECRET: 'runtime',
@@ -157,12 +158,19 @@ describe('config helpers', () => {
       VERCEL_URL: 'deployment.example',
       // Ignored: the Control Plane never reads a manually configured URL.
       CONTROL_PLANE_URL: 'https://ignored.example/',
+      QUEUE_TOPIC: 'legacy-queue',
       MAX_CONCURRENT_RUNTIMES_PER_OWNER: '2',
+      OPENCODE_VERSION: '9.9.9',
+      SANDBOX_REGION: 'iad1',
+      OPENCODE_DEFAULT_MODEL: 'opencode-go/test-model',
     });
     expect(config.cursorSecret).toBe('pepper');
     expect(config.controlPlaneUrl).toBe('https://cp.example');
     expect(config.queueTopic).toBe('control-operations');
-    expect(config.maxConcurrentRuntimesPerOwner).toBe(2);
+    expect(config.maxConcurrentRuntimesPerOwner).toBe(1);
+    expect(config.opencodeVersion).toBe(FIXED_OPENCODE_VERSION);
+    expect(config.sandboxRegion).toBe('iad1');
+    expect(config.defaultModel).toBe('opencode-go/test-model');
     expect(() => loadConfigFromEnv({ API_KEY_PEPPER: 'pepper' })).toThrow(/RUNTIME_TOKEN_SECRET/);
   });
 
@@ -326,32 +334,38 @@ describe('fake queue and queue message validation', () => {
 
 describe('Turn limits', () => {
   it('defaults scoped Turns to 25 minutes within a 30 minute Sandbox', () => {
-    expect(parseTurnLimits({})).toEqual({
+    const config = loadConfigFromEnv(
+      {
+        API_KEY_PEPPER: 'pepper',
+        RUNTIME_TOKEN_SECRET: 'runtime-secret',
+        TURN_TIMEOUT_MS: '3600000',
+        SANDBOX_TIMEOUT_MS: '300000',
+      },
+      { controlPlaneUrl: 'localhost:3000' },
+    );
+    expect(config).toMatchObject({
       turnTimeoutMs: 1_500_000,
       sandboxTimeoutMs: 1_800_000,
     });
   });
 
   it.each([
-    ['30000', '30000'],
-    ['30001', '30000'],
-    ['0', '30000'],
-    ['25000.5', '30000'],
-    ['25000', '9007199254740992'],
+    [30_000, 30_000],
+    [30_001, 30_000],
+    [0, 30_000],
+    [25_000.5, 30_000],
+    [25_000, Number.MAX_SAFE_INTEGER + 1],
   ])('rejects scoped limits %s / %s', (turn, sandbox) => {
     expect(() =>
-      parseTurnLimits({
-        TURN_TIMEOUT_MS: turn,
-        SANDBOX_TIMEOUT_MS: sandbox,
+      validateScopedTurnLimits({
+        turnTimeoutMs: turn,
+        sandboxTimeoutMs: sandbox,
       }),
     ).toThrow();
   });
 
   it('uses a shorter observed expiry and never extends a persisted deadline', () => {
-    const limits = parseTurnLimits({
-      TURN_TIMEOUT_MS: '25000',
-      SANDBOX_TIMEOUT_MS: '30000',
-    });
+    const limits = { turnTimeoutMs: 25_000, sandboxTimeoutMs: 30_000 };
     const createdAt = new Date(10_000);
     expect(computeDeadline(limits, createdAt)).toEqual({
       deadlineAt: new Date(35_000),

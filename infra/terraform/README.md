@@ -57,7 +57,9 @@ terraform validate
 `prod/imports.tf` の import ブロックは plan で既存 ID と差分を確認してから apply します。
 Control Plane の `control_plane_project_id` は Vercel の Project Settings で確認します。
 `control_plane_config` に Production の非秘密値と既存 ID、`control_plane_secrets` に
-秘密変数の名前・既存 ID・バージョンを設定します。`variables.tf` に各区分の許可キーがあります。
+秘密変数の名前・既存 ID・バージョンを設定します。非秘密値は `SUPABASE_URL`、`SANDBOX_IMAGE`、
+`SANDBOX_REGION`、`OPENCODE_DEFAULT_MODEL`、`OPENCODE_ALLOWED_MODELS`、
+`GITHUB_ALLOWED_REPOSITORIES` です。実環境のリージョンは既存の Drive の配置に合わせてください。
 
 同じキーに対して **Production のみ**が対象のエントリを選んでください。複数環境で共有する
 エントリは、既存の各 target と値を保って Vercel 側で分離し、分離後の ID を使います。
@@ -72,7 +74,7 @@ vercel_team_id           = "team_example"
 control_plane_project_id = "prj_example"
 
 control_plane_config = {
-  LOG_LEVEL = { value = "info", import_id = "configEnvironmentId" }
+  OPENCODE_DEFAULT_MODEL = { value = "opencode-go/example-model", import_id = "configEnvironmentId" }
 }
 
 control_plane_secrets = {
@@ -86,10 +88,13 @@ secret manager から注入します。既存の秘密値は `write-only:<team_i
 既存エントリの `import_id` は維持します。未設定の任意キーは map から省き、未作成のキーを意図的に
 新設するときだけ `import_id` を省きます。`CONTROL_PLANE_URL` と Vercel system 変数は個別に登録しません。
 
-既存の Production 環境変数を [scoped 専用版のデプロイ](../../docs/runbook.md#scoped-専用版のデプロイ) に沿って確認します。
-`TURN_TIMEOUT_MS` と `SANDBOX_TIMEOUT_MS` を省くとアプリ既定の 25 分と 30 分を使います。
-上書きする場合は Turn の期限を Sandbox の期限より短くします。`SCOPED_SANDBOX_IDLE_DELETE_MS` の既定は 8 日です。
-旧 `SANDBOX_MODE`、`IDLE_TIMEOUT_MS`、`REAPER_HEARTBEAT_TIMEOUT_MS` は取り込み前に Vercel 側で整理します。
+Turn の期限 25 分、Sandbox の期限 30 分、停止後の保持 8 日、TTL と制限値は
+[Control Plane の TypeScript 定数](../../apps/control-plane/src/config.ts) で管理します。
+Vercel の標準ログレベルは `info`、OpenCode のバージョンは Runtime image と共通の固定値です。
+
+旧構成を試した場合は `control_plane_config` の入力から定数化したキーを外してください。
+`moved` で引き続き管理する変数の state を引き継ぎ、`removed` の `destroy = false` で他の変数を
+state から外します。plan で旧変数が削除されないことを確認し、新しいデプロイの確認後に Vercel 側の旧設定を整理します。
 
 `REAPER_CRON_SECRET` は `control_plane_secrets` に登録します。値は同じ secret manager の値を Vercel 用の
 ephemeral map と Supabase Vault の `reaper_cron_secret` に供給します。毎分の POST と Vault の設定は
