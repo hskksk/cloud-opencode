@@ -4,6 +4,10 @@ terraform {
   cloud {}
 
   required_providers {
+    terracurl = {
+      source  = "devops-rob/terracurl"
+      version = "2.11.0"
+    }
     vercel = {
       source  = "vercel/vercel"
       version = "5.34.0"
