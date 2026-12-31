@@ -139,17 +139,6 @@ variable "control_plane_database_password" {
   }
 }
 
-variable "supabase_project_ref" {
-  description = "Reference ID of the existing Supabase production project."
-  type        = string
-  default     = null
-
-  validation {
-    condition     = var.supabase_project_ref == null || can(regex("^[a-z]{20}$", var.supabase_project_ref))
-    error_message = "Use the 20-letter Supabase project ref from Project Settings."
-  }
-}
-
 variable "supabase_access_token" {
   description = "Supabase Management API token. Supply via TF_VAR_supabase_access_token when fetching a Realtime API key."
   type        = string

@@ -1,7 +1,7 @@
 data "supabase_pooler" "control_plane" {
   for_each = { for key, item in var.control_plane_secrets : key => item if key == "DATABASE_URL" }
 
-  project_ref = var.supabase_project_ref
+  project_ref = supabase_project.prod.id
 
   lifecycle {
     postcondition {
@@ -17,7 +17,7 @@ ephemeral "terracurl_request" "supabase_realtime_key" {
 
   name               = "Read the existing Supabase Realtime secret key"
   method             = "GET"
-  url                = "https://api.supabase.com/v1/projects/${var.supabase_project_ref}/api-keys/${each.value.supabase_key_id}"
+  url                = "https://api.supabase.com/v1/projects/${supabase_project.prod.id}/api-keys/${each.value.supabase_key_id}"
   request_parameters = { reveal = "true" }
   headers            = { Authorization = "Bearer ${var.supabase_access_token}" }
   response_codes     = ["200"]
@@ -47,7 +47,7 @@ locals {
       for key, pooler in data.supabase_pooler.control_plane : key => format(
         "postgresql://%s.%s:%s@%s/postgres?sslmode=require",
         var.control_plane_database_username,
-        var.supabase_project_ref,
+        supabase_project.prod.id,
         replace(urlencode(var.control_plane_database_password), "+", "%20"),
         regex(local.transaction_pooler_pattern, pooler.url["transaction"])[0],
       )

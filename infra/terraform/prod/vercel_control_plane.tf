@@ -47,7 +47,7 @@ resource "vercel_project_environment_variable" "control_plane_deployment_config"
   target     = ["production"]
   sensitive  = false
   value = each.key == "SUPABASE_URL" && each.value.value == null ? (
-    "https://${var.supabase_project_ref}.supabase.co"
+    "https://${supabase_project.prod.id}.supabase.co"
   ) : each.value.value
 
   lifecycle {

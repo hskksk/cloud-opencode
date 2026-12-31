@@ -142,6 +142,8 @@ Project Settings で `supabase_project_ref`、`supabase_project_name`、
 `supabase_api`（`schemas`、`extra_search_path`、`max_rows`、必要なら `db_pool`）に記録します。
 `control` は Data API の公開スキーマと検索パスの両方から除外します。
 `supabase_project.prod` と `supabase_settings.prod` は同じ project ref で import します。
+Control Plane の標準 `SUPABASE_URL`、Transaction Pooler と API キー取得先は取り込んだ
+`supabase_project.prod.id` を参照します。
 
 `TF_VAR_supabase_database_password` に現行の DB パスワードを注入し、運用中の接続で現行値を確認します。
 Import 直後の version は state に存在せず、初回 apply は provider が**既存と同じパスワードを再送**します。
