@@ -1,14 +1,3 @@
-locals {
-  # Keep fallback durations aligned with parseTurnLimits in the Control Plane.
-  control_plane_timeouts = {
-    for key, default_ms in { TURN_TIMEOUT_MS = 1500000, SANDBOX_TIMEOUT_MS = 1800000 } : key => (
-      try(trimspace(var.control_plane_config[key].value), "") == ""
-      ? default_ms
-      : try(tonumber(trimspace(var.control_plane_config[key].value)), null)
-    )
-  }
-}
-
 resource "vercel_project" "control_plane" {
   team_id                                           = var.vercel_team_id
   name                                              = "cloud-opencode-control-plane"
@@ -43,17 +32,6 @@ resource "vercel_project" "control_plane" {
       skew_protection,
     ]
 
-    precondition {
-      condition = try(
-        alltrue([
-          for milliseconds in values(local.control_plane_timeouts) :
-          milliseconds > 0 && milliseconds <= 9007199254740991 && floor(milliseconds) == milliseconds
-        ]) && local.control_plane_timeouts.TURN_TIMEOUT_MS < local.control_plane_timeouts.SANDBOX_TIMEOUT_MS,
-        false,
-      )
-      error_message = "Use positive integer milliseconds with TURN_TIMEOUT_MS below SANDBOX_TIMEOUT_MS. The scoped defaults are 25 and 30 minutes."
-    }
-
     postcondition {
       condition     = self.id == var.control_plane_project_id
       error_message = "The Vercel project in state must match control_plane_project_id."
@@ -61,7 +39,7 @@ resource "vercel_project" "control_plane" {
   }
 }
 
-resource "vercel_project_environment_variable" "control_plane_config" {
+resource "vercel_project_environment_variable" "control_plane_deployment_config" {
   for_each = var.control_plane_config
 
   project_id = vercel_project.control_plane.id
@@ -71,6 +49,8 @@ resource "vercel_project_environment_variable" "control_plane_config" {
   value      = each.value.value
 
   lifecycle {
+    prevent_destroy = true
+
     postcondition {
       condition     = each.value.import_id == null || self.id == each.value.import_id
       error_message = "The Vercel environment variable in state must match its import ID."
@@ -94,4 +74,44 @@ resource "vercel_project_environment_variable" "control_plane_secret" {
       error_message = "The Vercel environment variable in state must match its import ID."
     }
   }
+}
+
+# Preserve deployments that already imported these keys from the initial stack.
+# Other instances of the old resource are detached from state without deleting them.
+removed {
+  from = vercel_project_environment_variable.control_plane_config
+
+  lifecycle {
+    destroy = false
+  }
+}
+
+moved {
+  from = vercel_project_environment_variable.control_plane_config["SUPABASE_URL"]
+  to   = vercel_project_environment_variable.control_plane_deployment_config["SUPABASE_URL"]
+}
+
+moved {
+  from = vercel_project_environment_variable.control_plane_config["SANDBOX_IMAGE"]
+  to   = vercel_project_environment_variable.control_plane_deployment_config["SANDBOX_IMAGE"]
+}
+
+moved {
+  from = vercel_project_environment_variable.control_plane_config["SANDBOX_REGION"]
+  to   = vercel_project_environment_variable.control_plane_deployment_config["SANDBOX_REGION"]
+}
+
+moved {
+  from = vercel_project_environment_variable.control_plane_config["OPENCODE_DEFAULT_MODEL"]
+  to   = vercel_project_environment_variable.control_plane_deployment_config["OPENCODE_DEFAULT_MODEL"]
+}
+
+moved {
+  from = vercel_project_environment_variable.control_plane_config["OPENCODE_ALLOWED_MODELS"]
+  to   = vercel_project_environment_variable.control_plane_deployment_config["OPENCODE_ALLOWED_MODELS"]
+}
+
+moved {
+  from = vercel_project_environment_variable.control_plane_config["GITHUB_ALLOWED_REPOSITORIES"]
+  to   = vercel_project_environment_variable.control_plane_deployment_config["GITHUB_ALLOWED_REPOSITORIES"]
 }

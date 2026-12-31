@@ -20,6 +20,7 @@
     "@cloud-opencode/contracts": "workspace:*",
     "@cloud-opencode/db": "workspace:*",
     "@cloud-opencode/domain": "workspace:*",
+    "@cloud-opencode/opencode-adapter": "workspace:*",
     "@cloud-opencode/runtime-provider": "workspace:*",
     "@hono/node-server": "2.1.13",
     "@hono/vercel": "1.0.1",

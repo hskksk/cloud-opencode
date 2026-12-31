@@ -34,21 +34,9 @@ variable "control_plane_config" {
       "SUPABASE_URL",
       "SANDBOX_IMAGE",
       "SANDBOX_REGION",
-      "SANDBOX_TIMEOUT_MS",
-      "OPENCODE_VERSION",
       "OPENCODE_DEFAULT_MODEL",
       "OPENCODE_ALLOWED_MODELS",
       "GITHUB_ALLOWED_REPOSITORIES",
-      "RATE_LIMIT_PER_MINUTE",
-      "RATE_LIMIT_WRITE_PER_MINUTE",
-      "LOG_LEVEL",
-      "JOURNAL_TTL_HOURS",
-      "IDEMPOTENCY_TTL_HOURS",
-      "SCOPED_SANDBOX_IDLE_DELETE_MS",
-      "TURN_TIMEOUT_MS",
-      "PROMPT_RECONCILE_TIMEOUT_MS",
-      "RELAY_CLOSE_MARGIN_MS",
-      "MAX_CONCURRENT_RUNTIMES_PER_OWNER",
     ])) == 0
     error_message = "Only the documented control-plane non-secret environment variables are allowed."
   }
