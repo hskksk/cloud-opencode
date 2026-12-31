@@ -1010,18 +1010,6 @@ const ENV_DEFINITIONS: readonly EnvDefinition[] = [
     note: 'Default hnd1',
   },
   {
-    name: 'OPENCODE_DEFAULT_MODEL',
-    category: 'deployment-config',
-    secret: false,
-    format: 'presence',
-  },
-  {
-    name: 'OPENCODE_ALLOWED_MODELS',
-    category: 'deployment-config',
-    secret: false,
-    format: 'presence',
-  },
-  {
     name: 'GITHUB_ALLOWED_REPOSITORIES',
     category: 'deployment-config',
     secret: false,

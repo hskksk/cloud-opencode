@@ -163,6 +163,7 @@ describe('config helpers', () => {
       OPENCODE_VERSION: '9.9.9',
       SANDBOX_REGION: 'iad1',
       OPENCODE_DEFAULT_MODEL: 'opencode-go/test-model',
+      OPENCODE_ALLOWED_MODELS: 'opencode-go/test-model',
     });
     expect(config.cursorSecret).toBe('pepper');
     expect(config.controlPlaneUrl).toBe('https://cp.example');
@@ -170,7 +171,8 @@ describe('config helpers', () => {
     expect(config.maxConcurrentRuntimesPerOwner).toBe(1);
     expect(config.opencodeVersion).toBe(FIXED_OPENCODE_VERSION);
     expect(config.sandboxRegion).toBe('iad1');
-    expect(config.defaultModel).toBe('opencode-go/test-model');
+    expect(config.defaultModel).toBe('opencode/big-pickle');
+    expect(config.allowedModels).toEqual([]);
     expect(() => loadConfigFromEnv({ API_KEY_PEPPER: 'pepper' })).toThrow(/RUNTIME_TOKEN_SECRET/);
   });
 
