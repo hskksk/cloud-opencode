@@ -46,7 +46,9 @@ resource "vercel_project_environment_variable" "control_plane_deployment_config"
   key        = each.key
   target     = ["production"]
   sensitive  = false
-  value      = each.value.value
+  value = each.key == "SUPABASE_URL" && each.value.value == null ? (
+    "https://${var.supabase_project_ref}.supabase.co"
+  ) : each.value.value
 
   lifecycle {
     prevent_destroy = true
@@ -65,7 +67,7 @@ resource "vercel_project_environment_variable" "control_plane_secret" {
   key              = each.key
   target           = ["production"]
   sensitive        = true
-  value_wo         = var.control_plane_secret_values[each.key]
+  value_wo         = local.control_plane_secret_values[each.key]
   value_wo_version = each.value.version
 
   lifecycle {

@@ -58,7 +58,8 @@ terraform validate
 Control Plane の `control_plane_project_id` は Vercel の Project Settings で確認します。
 `control_plane_config` に Production の非秘密値と既存 ID、`control_plane_secrets` に
 秘密変数の名前・既存 ID・バージョンを設定します。非秘密値は `SUPABASE_URL`、`SANDBOX_IMAGE`、
-`SANDBOX_REGION`、`GITHUB_ALLOWED_REPOSITORIES` です。実環境のリージョンは既存の Drive の配置に合わせてください。
+`SANDBOX_REGION`、`GITHUB_ALLOWED_REPOSITORIES` です。`SUPABASE_URL` は `supabase_project_ref` から導出し、
+カスタムドメインを使用している場合だけ `value` を指定します。リージョンは既存の Drive の配置に合わせます。
 
 同じキーに対して **Production のみ**が対象のエントリを選んでください。複数環境で共有する
 エントリは、既存の各 target と値を保って Vercel 側で分離し、分離後の ID を使います。
@@ -69,21 +70,40 @@ Vercel 側で移行を計画します。キー、ID、区分、target を照合�
 例（`prod/production.local.tfvars` に非秘密値だけを記録）
 
 ```hcl
-vercel_team_id           = "team_example"
-control_plane_project_id = "prj_example"
+vercel_team_id                  = "team_example"
+control_plane_project_id        = "prj_example"
+supabase_project_ref            = "abcdefghijklmnopqrst"
+control_plane_database_username = "control_plane_app_login"
 
 control_plane_config = {
+  SUPABASE_URL   = { import_id = "supabaseUrlEnvironmentId" }
   SANDBOX_REGION = { value = "hnd1", import_id = "configEnvironmentId" }
 }
 
 control_plane_secrets = {
-  DATABASE_URL = { import_id = "secretEnvironmentId", version = 1 }
+  DATABASE_URL = { import_id = "databaseUrlEnvironmentId", version = 1 }
+  SUPABASE_SECRET_KEY = {
+    import_id       = "supabaseKeyEnvironmentId"
+    version         = 1
+    supabase_key_id = "22222222-2222-4222-8222-222222222222"
+  }
+  GITHUB_TOKEN = { import_id = "githubTokenEnvironmentId", version = 1 }
 }
 ```
 
-`TF_VAR_control_plane_secret_values` に、管理中のすべてのキーを含む JSON オブジェクトを
-secret manager から注入します。既存の秘密値は `write-only:<team_id>/<project_id>/<env_id>`
-形式で取り込みます。初回の version 設定で既存値を再送するため、現行値を用意してから適用します。
+`DATABASE_URL` は Supabase provider が取得する Transaction Pooler の接続先と、既存のアプリ用 LOGIN
+ロール名・`TF_VAR_control_plane_database_password` のパスワードから組み立てます。Supabase プロジェクトの
+管理者パスワードは流用しません。`SUPABASE_SECRET_KEY` は `supabase_key_id` で指定した既存の `sb_secret_` キーを
+Management API から一時的に取得します。この経路では `TF_VAR_supabase_access_token` で認証します。同じトークンを
+Supabase provider にも渡すため、`SUPABASE_ACCESS_TOKEN` への二重設定は不要です。Terraform のデバッグログは無効にします。
+取得したキーと組み立てた URL は Vercel の write-only 属性に渡します。
+
+`TF_VAR_control_plane_secret_values` には `GITHUB_TOKEN`、`OPENCODE_GO_API_KEY`、既存の署名鍵など、残りの
+管理対象キーだけを secret manager から JSON オブジェクトで注入します。試行中の構成から移行する場合は、
+この JSON から `DATABASE_URL` と `SUPABASE_SECRET_KEY` を外し、アプリ用パスワードとキーの UUID を設定します。
+`SUPABASE_URL` が標準ドメインなら従来の `value` を省略できます。
+既存の Vercel 変数は `write-only:<team_id>/<project_id>/<env_id>` 形式で取り込みます。初回の version 設定で
+値を再送するため、既存の LOGIN ロール、パスワード、API キーの UUID を使います。
 既存エントリの `import_id` は維持します。未設定の任意キーは map から省き、未作成のキーを意図的に
 新設するときだけ `import_id` を省きます。`CONTROL_PLANE_URL` と Vercel system 変数は個別に登録しません。
 
