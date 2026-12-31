@@ -1,5 +1,8 @@
 # Turn-scoped Sandbox 再設計 要件・設計方針（draft）
 
+> **設計履歴**。この文書は検討・実装当時の記録です。現在の動作と設定は [システム仕様](../design-doc.md) を参照してください。
+> 関連する履歴は [詳細設計](turn-scoped-sandbox-design.md)、[移行計画](turn-scoped-sandbox-plan.md)、[Sandbox 再利用](turn-scoped-sandbox-reuse.md)、[再利用の実装計画](turn-scoped-sandbox-reuse-plan.md) です。
+
 Status: 検討中（要件・方針の合意用）
 
 後続の提案は [基本設計・詳細設計](turn-scoped-sandbox-design.md) と

@@ -1,5 +1,7 @@
 # Turn-scoped Sandbox 実装手順・移行・受け入れ試験
 
+> **設計履歴**。この文書は検討・実装当時の記録です。現在の動作と設定は [システム仕様](../design-doc.md) を参照してください。
+
 [要件 T-01〜T-13](turn-scoped-sandbox.md) ｜ [基本設計・詳細設計](turn-scoped-sandbox-design.md)
 
 この文書は後続 PR の作業指示。現時点で下の変更・実機試験は行っていない。

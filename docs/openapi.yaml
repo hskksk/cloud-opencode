@@ -11,7 +11,7 @@ info:
     - **Session**（ManagedSession）: 1 つの Vercel Drive と 1 つの OpenCode セッションの組。
     - **Volume**: Session に対応する Vercel Drive。明示的な削除まで保持され、通常は保持期限を持たない。
     - **Turn**: 1 回の指示とその実行。実行は Runtime が担い、HTTP 接続の長さに依存しない。
-    - **Runtime**: OpenCode V2 を動かす使い捨ての Sandbox Session。起動ごとに `generation` が増える。
+    - **Runtime**: OpenCode V2 を動かすTurn の実行予約。実行ごとに `generation` が増える。停止済みの永続 Sandbox を再開できる。
 
     ## 認証と所有者
     - API キーを `Authorization: Bearer <key>` で渡す。`ownerId` は API キーから解決し、リクエストでは指定しない。
@@ -71,7 +71,8 @@ info:
 
     ## 状態と削除
     - `Session.phase` は Drive、Runtime、active Turn、OpenCode の復旧状態から導出する公開状態で、独立した実行状態ではない。
-      pending Turn または起動中の Runtime は `starting`、running / aborting の active Turn は `busy` に対応する。
+      pending Turn は `starting`、running / aborting の active Turn は `busy` に対応する。
+      `stopped` は新規 Turn を受理できる状態で、停止済み Sandbox を保持している場合を含む。
     - `deleting` では GET による状態確認はできるが、PATCH や POST による操作は `409 SESSION_DELETING`。
       ただし DELETE の再送は冪等に `202` を返す。
     - DELETE は外部リソースの削除完了まで Session を tombstone として保持し、完了後も一定期間保持できる。
@@ -88,8 +89,6 @@ tags:
     description: 指示の送信と OpenCode 履歴の取得
   - name: Turns
     description: 実行（Turn）の状態、イベントの再購読、中断
-  - name: Runtime
-    description: Sandbox Session の状態確認と手動の起動・停止
   - name: System
     description: 死活監視
 

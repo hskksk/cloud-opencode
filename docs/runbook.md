@@ -780,7 +780,7 @@ pnpm scoped:acceptance faults
 
 `faults` は F01〜F11 に関連する既存の Vitest スイートをまとめて実行します。
 指定したケースでスイートが重なる場合は一度だけ実行します。これは自動回帰確認です。
-各ケースの合否は [受け入れ試験の一覧](design/turn-scoped-sandbox-plan.md#受け入れ試験の一覧)
+各ケースの合否は [受け入れ試験の一覧](design/operations.md#受け入れ試験)
 の注入条件・期待結果と照合してください。F09 の Webhook 導入時の試験は別途実施します。
 旧 Control Plane と新 Console の併存を対象とした F12 は廃止しました。
 

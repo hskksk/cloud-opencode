@@ -1,5 +1,7 @@
 # Turn-scoped Sandbox 再利用の実装計画
 
+> **設計履歴**。この文書は検討・実装当時の記録です。現在の動作と設定は [システム仕様](../design-doc.md) を参照してください。
+
 [設計メモ](turn-scoped-sandbox-reuse.md)
 
 1. Provider に scoped 用の永続 Sandbox 作成・再開・停止を追加する。停止中に次世代の設定を適用し、再開後に新しい Sandbox session と Drive の接続を照合する。legacy の停止動作は維持する。
@@ -14,4 +16,4 @@
 ## 受け入れ検証
 
 - 型検査、lint、フォーマット、Vitest は、空の使い捨て PostgreSQL に migration を適用して `TEST_DATABASE_URL` を指定した `pnpm check` で実行する。
-- Vercel 専用試験 Project では `pnpm scoped:acceptance G1 --test-environment` で、同名再開・設定反映・Drive 再接続・snapshot 更新を確認する。試験用認証情報の設定は [runbook](../runbook.md#g1-と-f01f12-の検証-cli) を参照する。
+- Vercel 専用試験 Project では `pnpm scoped:acceptance G1 --test-environment` で、同名再開・設定反映・Drive 再接続・snapshot 更新を確認する。試験用認証情報の設定は [runbook](../runbook.md#g1-と-f01f11-の検証-cli) を参照する。
