@@ -111,7 +111,7 @@ infra/terraform/
 
 環境変数は `vercel_project_environment_variable` を 1 変数ずつ定義する。`target` はまず `["production"]` とし、Preview 用は後から別リソースで追加する。同じキーで `target` が重複するリソースを作ると設定が競合するため、Production と Preview で値が違う場合は target を分けて定義する。
 
-- **秘密値**: `sensitive = true` とし、`value` ではなく `value_wo` + `value_wo_version` を使う。値は `ephemeral = true` の Terraform 変数に環境変数から渡す（例: `TF_VAR_control_plane_database_url`）。`value_wo_version` は state に残るため、ローテーション時にインクリメントして適用する。
+- **秘密値**: `sensitive = true` とし、`value_wo` + `value_wo_version` を使う。外部から必要な値は `ephemeral = true` の Terraform 変数で渡す。Supabase の API キーは Management API の ephemeral リクエストから取得する。`value_wo_version` は state に残るため、ローテーション時にインクリメントして適用する。
 - **非秘密の設定値**: `value` と `sensitive = false` を使う。値は Git の対象外のスタック専用 tfvars または環境変数で渡す。
 - **import**: 既存の sensitive な環境変数は import 後に値が `null` になる。`write-only:` プレフィックス付きの ID で import し、初回 apply 前に現在の値を正しい ephemeral 変数へ設定する。初回 apply では値が一致していても更新が発生し得るため、値を取り違えないよう事前に照合する。
 
@@ -122,6 +122,8 @@ infra/terraform/
 - **秘密値**: `DATABASE_URL`、`SUPABASE_SECRET_KEY`、`API_KEY_PEPPER`、`API_KEY_PEPPER_PREVIOUS`（ローテーション期間のみ）、`CURSOR_SIGNING_SECRET`、`RUNTIME_TOKEN_SECRET`、`OPENCODE_GO_API_KEY`、`GITHUB_TOKEN`、`REAPER_CRON_SECRET`
 - **非秘密の設定値**: `SUPABASE_URL`、`SANDBOX_IMAGE`、`SANDBOX_REGION`、`GITHUB_ALLOWED_REPOSITORIES`
 - **管理しない値**: `CONTROL_PLANE_URL`（Vercel の system environment variable から自動導出する）、Vercel が自動設定する変数
+
+標準の `SUPABASE_URL` は取り込んだ Supabase プロジェクトの ref から導出する。`DATABASE_URL` は Supabase provider の `supabase_pooler` で得た Transaction Pooler と、既存のアプリ用 LOGIN ロールから組み立てる。`SUPABASE_SECRET_KEY` は既存キーの UUID を指定して取得する。`supabase_apikey` と `supabase_apikeys` はキーの実値を state に保存するため、発行・失効は Supabase で行い、キーの取得には ephemeral リクエストを使う。
 
 Turn の期限（25 分）、Sandbox の期限（30 分）と停止後の保持期間（8 日）、TTL、rate limit、quota、worker、relay、Reaper とモデル設定は [Control Plane の TypeScript 定数](../apps/control-plane/src/config.ts) を正とする。既定モデルは `opencode/big-pickle` とし、空の許可リストで追加のモデル制限をかけない。OpenCode のバージョンは Runtime image と共有する。取り込み済みの旧環境変数は Vercel 上の値を残して state から外す。引き続き管理する変数は `moved` で state を引き継ぐ。
 

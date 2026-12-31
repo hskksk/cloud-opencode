@@ -6,12 +6,13 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import quote
 import zipfile
 
 
 PROD = Path(__file__).resolve().parent / "prod"
 ENV_TYPE = "vercel_project_environment_variable"
+SUPABASE_KEY_TYPES = {"supabase_apikey", "supabase_apikeys"}
 PEPPER = f'{ENV_TYPE}.control_plane_secret["API_KEY_PEPPER_PREVIOUS"]'
 
 
@@ -23,6 +24,8 @@ def secret_patterns():
     values = {
         os.environ.get(name, "")
         for name in (
+            "TF_VAR_control_plane_database_password",
+            "TF_VAR_supabase_access_token",
             "TF_VAR_supabase_database_password",
             "TF_TOKEN_app_terraform_io",
             "SUPABASE_ACCESS_TOKEN",
@@ -32,11 +35,6 @@ def secret_patterns():
     for app in ("control_plane", "console"):
         secrets = json.loads(os.environ.get(f"TF_VAR_{app}_secret_values", "{}"))
         values.update(secrets.values())
-        database_url = secrets.get("DATABASE_URL")
-        if database_url:
-            password = urlsplit(database_url).password
-            if password:
-                values.update((password, unquote(password)))
     values.update(json.loads(os.environ.get("TF_AUDIT_EXTRA_SECRETS", "[]")))
     patterns = set()
     for value in filter(None, values):
@@ -85,6 +83,8 @@ def verify_plan(plan, allowed_creates, allow_pepper_removal):
     changed = []
     env_ids = set()
     for resource in plan.get("resource_changes", []):
+        if resource["type"] in SUPABASE_KEY_TYPES:
+            raise CheckError("Read Supabase secret API keys through the ephemeral Management API request.")
         if resource["mode"] != "managed":
             continue
         address = resource["address"]
@@ -111,7 +111,9 @@ def verify_plan(plan, allowed_creates, allow_pepper_removal):
                 if identity in env_ids:
                     raise CheckError("A Vercel environment variable ID is managed more than once.")
                 env_ids.add(identity)
-            if after and resource["name"].endswith("_secret") and after.get("value") is not None:
+            if after and resource["name"].endswith("_secret") and any(
+                after.get(field) is not None for field in ("value", "value_wo")
+            ):
                 raise CheckError(f"Use a write-only value at {address}.")
 
         if "delete" in actions and not (
@@ -134,6 +136,8 @@ def verify_plan(plan, allowed_creates, allow_pepper_removal):
 def verify_state(state):
     for resource in state["resources"]:
         kind = resource["type"]
+        if kind in SUPABASE_KEY_TYPES:
+            raise CheckError("A Supabase API key resource or data source was found. Check the state privately.")
         if kind == ENV_TYPE and resource["name"].endswith("_secret"):
             fields = ("value", "value_wo")
         elif kind == "supabase_project":
