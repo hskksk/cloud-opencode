@@ -16,13 +16,11 @@
 | `SANDBOX_IMAGE` | Vercel | GitHub Actions で公開した VCR イメージの参照。本番では `:latest` |
 | `SANDBOX_REGION` | Vercel | 既定 `hnd1` |
 | `OPENCODE_GO_API_KEY` | Vercel secret | egress brokering 元。OpenCode の `OPENCODE_API_KEY` としても使う。Sandbox へは渡さず placeholder のみ渡す |
-| `OPENCODE_DEFAULT_MODEL` | Vercel | `opencode-go/<model-id>` |
-| `OPENCODE_ALLOWED_MODELS` | Vercel | model 許可リスト |
 | `GITHUB_TOKEN` | Vercel secret | Git / GitHub API 用 egress brokering 元。権限は必要な repository・操作に限定し、Sandbox へは渡さない |
 | `GITHUB_ALLOWED_REPOSITORIES` | Vercel | Git clone / push と API の有効化を許可する owner 別の `owner/repository` リスト。API の対象は token の権限による |
 | `REAPER_CRON_SECRET` | Vercel secret / Supabase Vault | scoped Reaper の毎分 POST の認証 |
 
-ライフサイクルの期限、TTL、rate limit、quota、worker、relay、Reaper は
+ライフサイクルの期限、TTL、rate limit、quota、worker、relay、Reaper とモデル設定は
 [Control Plane の TypeScript 定数](../../apps/control-plane/src/config.ts) で管理する。OpenCode のバージョンは
 Control Plane と Runtime image で共通の `FIXED_OPENCODE_VERSION` を使う。Runtime には非秘密の version / model / CP URL、
 当該 generation の Runtime token、OpenCode の loopback password を渡す。

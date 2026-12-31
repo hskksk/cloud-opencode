@@ -34,8 +34,6 @@ variable "control_plane_config" {
       "SUPABASE_URL",
       "SANDBOX_IMAGE",
       "SANDBOX_REGION",
-      "OPENCODE_DEFAULT_MODEL",
-      "OPENCODE_ALLOWED_MODELS",
       "GITHUB_ALLOWED_REPOSITORIES",
     ])) == 0
     error_message = "Only the documented control-plane non-secret environment variables are allowed."
