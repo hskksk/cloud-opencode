@@ -1,6 +1,7 @@
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { createDb, type DbHandle } from '../packages/db/src/client.js';
+import { CONTROL_PLANE_DEFAULTS } from '../apps/control-plane/src/config.js';
 import { maskSecretsInString } from '../apps/control-plane/src/util/logging.js';
 
 /**
@@ -56,10 +57,8 @@ Options:
 Environment:
   DIRECT_DATABASE_URL           Direct / session Postgres connection string (required)
   ALERT_STALE_OUTBOX_MS, ALERT_LEASE_GRACE_MS, ALERT_STALLED_RESOURCE_MS,
-  ALERT_HEARTBEAT_TIMEOUT_MS, ALERT_TURN_TIMEOUT_MS, ALERT_RECONCILE_GRACE_MS,
-  ALERT_RECENT_WINDOW_MS, ALERT_MAX_SAMPLES
-  REAPER_STALE_QUEUE_MS, REAPER_STALLED_RESOURCE_MS,
-  TURN_TIMEOUT_MS (fallbacks matching config.ts defaults)`;
+  ALERT_TURN_TIMEOUT_MS, ALERT_RECONCILE_GRACE_MS, ALERT_RECENT_WINDOW_MS,
+  ALERT_MAX_SAMPLES`;
 
 const VALUE_FLAGS = new Set([
   '--stale-outbox-ms',
@@ -218,10 +217,10 @@ export interface OpsAlertThresholdOverrides {
 }
 
 export const DEFAULT_ALERT_THRESHOLDS: OpsAlertThresholds = {
-  staleOutboxMs: 300_000,
+  staleOutboxMs: CONTROL_PLANE_DEFAULTS.reaperStaleQueueMs,
   leaseGraceMs: 0,
-  stalledResourceMs: 300_000,
-  turnTimeoutMs: 3_600_000,
+  stalledResourceMs: CONTROL_PLANE_DEFAULTS.reaperStalledResourceMs,
+  turnTimeoutMs: CONTROL_PLANE_DEFAULTS.turnTimeoutMs,
   reconcileGraceMs: 0,
   recentWindowMs: 24 * 60 * 60 * 1000,
   sampleLimit: 5,
@@ -233,7 +232,7 @@ function resolveThresholds(parsed: ParsedOpsArgs, env: NodeJS.ProcessEnv): OpsAl
       parsed,
       env,
       '--stale-outbox-ms',
-      ['ALERT_STALE_OUTBOX_MS', 'REAPER_STALE_QUEUE_MS'],
+      ['ALERT_STALE_OUTBOX_MS'],
       DEFAULT_ALERT_THRESHOLDS.staleOutboxMs,
     ),
     leaseGraceMs: resolveMs(
@@ -247,14 +246,14 @@ function resolveThresholds(parsed: ParsedOpsArgs, env: NodeJS.ProcessEnv): OpsAl
       parsed,
       env,
       '--stalled-resource-ms',
-      ['ALERT_STALLED_RESOURCE_MS', 'REAPER_STALLED_RESOURCE_MS'],
+      ['ALERT_STALLED_RESOURCE_MS'],
       DEFAULT_ALERT_THRESHOLDS.stalledResourceMs,
     ),
     turnTimeoutMs: resolveMs(
       parsed,
       env,
       '--turn-timeout-ms',
-      ['ALERT_TURN_TIMEOUT_MS', 'TURN_TIMEOUT_MS'],
+      ['ALERT_TURN_TIMEOUT_MS'],
       DEFAULT_ALERT_THRESHOLDS.turnTimeoutMs,
     ),
     reconcileGraceMs: resolveMs(
