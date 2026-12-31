@@ -84,6 +84,9 @@ importers:
       '@cloud-opencode/domain':
         specifier: workspace:*
         version: link:../../packages/domain
+      '@cloud-opencode/opencode-adapter':
+        specifier: workspace:*
+        version: link:../../packages/opencode-adapter
       '@cloud-opencode/runtime-provider':
         specifier: workspace:*
         version: link:../../packages/runtime-provider

@@ -231,15 +231,15 @@ describe('rate limit config', () => {
     expect(config.apiKeyPepperPrevious).toBeNull();
   });
 
-  it('supports disabling via 0 and overriding via env', () => {
+  it('uses code-defined limits and reads the previous pepper from env', () => {
     const config = loadConfigFromEnv({
       ...baseEnv,
       RATE_LIMIT_PER_MINUTE: '0',
       RATE_LIMIT_WRITE_PER_MINUTE: '0',
       API_KEY_PEPPER_PREVIOUS: 'old-pepper',
     });
-    expect(config.rateLimitPerMinute).toBe(0);
-    expect(config.rateLimitWritePerMinute).toBe(0);
+    expect(config.rateLimitPerMinute).toBe(600);
+    expect(config.rateLimitWritePerMinute).toBe(120);
     expect(config.apiKeyPepperPrevious).toBe('old-pepper');
   });
 });
