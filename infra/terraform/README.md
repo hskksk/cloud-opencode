@@ -57,9 +57,11 @@ terraform validate
 `prod/imports.tf` の import ブロックは plan で既存 ID と差分を確認してから apply します。
 Control Plane の `control_plane_project_id` は Vercel の Project Settings で確認します。
 `control_plane_config` に Production の非秘密値と既存 ID、`control_plane_secrets` に
-秘密変数の名前・既存 ID・バージョンを設定します。非秘密値は `SUPABASE_URL`、`SANDBOX_IMAGE`、
-`SANDBOX_REGION`、`GITHUB_ALLOWED_REPOSITORIES` です。`SUPABASE_URL` は `supabase_project_ref` から導出し、
-カスタムドメインを使用している場合だけ `value` を指定します。リージョンは既存の Drive の配置に合わせます。
+秘密変数の名前・既存 ID・バージョンを設定します。非秘密値は `SANDBOX_IMAGE`、`SANDBOX_REGION`、
+`GITHUB_ALLOWED_REPOSITORIES` です。リージョンは既存の Drive の配置に合わせます。
+
+`SUPABASE_URL` は [Vercel の Supabase Integration](https://supabase.com/docs/guides/integrations/vercel-marketplace) から供給します。
+Control Plane の Production に対象 Supabase プロジェクトの `SUPABASE_URL` が設定されていることを確認します。
 
 同じキーに対して **Production のみ**が対象のエントリを選んでください。複数環境で共有する
 エントリは、既存の各 target と値を保って Vercel 側で分離し、分離後の ID を使います。
@@ -76,7 +78,6 @@ supabase_project_ref            = "abcdefghijklmnopqrst"
 control_plane_database_username = "control_plane_app_login"
 
 control_plane_config = {
-  SUPABASE_URL   = { import_id = "supabaseUrlEnvironmentId" }
   SANDBOX_REGION = { value = "hnd1", import_id = "configEnvironmentId" }
 }
 
@@ -101,7 +102,6 @@ Supabase provider にも渡すため、`SUPABASE_ACCESS_TOKEN` への二重設�
 `TF_VAR_control_plane_secret_values` には `GITHUB_TOKEN`、`OPENCODE_GO_API_KEY`、既存の署名鍵など、残りの
 管理対象キーだけを secret manager から JSON オブジェクトで注入します。試行中の構成から移行する場合は、
 この JSON から `DATABASE_URL` と `SUPABASE_SECRET_KEY` を外し、アプリ用パスワードとキーの UUID を設定します。
-`SUPABASE_URL` が標準ドメインなら従来の `value` を省略できます。
 既存の Vercel 変数は `write-only:<team_id>/<project_id>/<env_id>` 形式で取り込みます。初回の version 設定で
 値を再送するため、既存の LOGIN ロール、パスワード、API キーの UUID を使います。
 既存エントリの `import_id` は維持します。未設定の任意キーは map から省き、未作成のキーを意図的に
@@ -128,10 +128,10 @@ Turn の期限 25 分、Sandbox の期限 30 分、停止後の保持 8 日、TT
 [Control Plane の TypeScript 定数](../../apps/control-plane/src/config.ts) で管理します。
 Vercel の標準ログレベルは `info`、OpenCode のバージョンは Runtime image と共通の固定値です。
 
-旧構成を試した場合は `control_plane_config` の入力から定数化したキーを外してください。
-`moved` で引き続き管理する変数の state を引き継ぎ、`removed` の `destroy = false` で他の変数を
-state から外します。取り込み済みの `OPENCODE_DEFAULT_MODEL` と `OPENCODE_ALLOWED_MODELS` も同じ方法で管理を解除します。
-plan で旧変数が削除されないことを確認し、新しいデプロイの確認後に Vercel 側の旧設定を整理します。
+旧構成を試した場合は、`control_plane_config` の入力から `SUPABASE_URL` と定数化したキーを外してください。
+取り込み済みのキーは `removed` の `destroy = false` で state から外し、Vercel の値を維持します。
+plan では `SUPABASE_URL` が管理解除として表示され、Vercel の変数に削除・置換がないことを確認します。
+定数化したキーは、新しいデプロイの確認後に Vercel 側で整理できます。
 
 `REAPER_CRON_SECRET` は `control_plane_secrets` に登録します。値は同じ secret manager の値を Vercel 用の
 ephemeral map と Supabase Vault の `reaper_cron_secret` に供給します。毎分の POST と Vault の設定は
