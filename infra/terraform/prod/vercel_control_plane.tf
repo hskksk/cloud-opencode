@@ -39,6 +39,24 @@ resource "vercel_project" "control_plane" {
   }
 }
 
+locals {
+  sandbox_repository_name = "cloud-opencode-runtime"
+  sandbox_image = var.sandbox_image_digest == null ? (
+    "${vercel_vcr_repository.sandbox.url}:latest"
+  ) : "${vercel_vcr_repository.sandbox.url}@${var.sandbox_image_digest}"
+}
+
+resource "vercel_vcr_repository" "sandbox" {
+  team_id    = var.vercel_team_id
+  project_id = vercel_project.control_plane.id
+  name       = local.sandbox_repository_name
+  public     = false
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
 resource "vercel_project_environment_variable" "control_plane_deployment_config" {
   for_each = var.control_plane_config
 
@@ -46,7 +64,7 @@ resource "vercel_project_environment_variable" "control_plane_deployment_config"
   key        = each.key
   target     = ["production"]
   sensitive  = false
-  value      = each.value.value
+  value      = each.key == "SANDBOX_IMAGE" ? local.sandbox_image : each.value.value
 
   lifecycle {
     prevent_destroy = true
