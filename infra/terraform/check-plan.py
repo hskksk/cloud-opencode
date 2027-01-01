@@ -95,11 +95,13 @@ def verify_plan(plan, allowed_creates, allow_pepper_removal):
         before, after = change.get("before"), change.get("after")
         is_env = resource["type"] == ENV_TYPE
         if actions == ["forget"]:
-            retired_model = (
-                resource["name"] == "retired_control_plane_models"
-                and resource.get("index") in ("OPENCODE_DEFAULT_MODEL", "OPENCODE_ALLOWED_MODELS")
+            retired_setting = (
+                resource["name"] == "retired_control_plane_settings"
+                and resource.get("index") in (
+                    "SUPABASE_URL", "OPENCODE_DEFAULT_MODEL", "OPENCODE_ALLOWED_MODELS"
+                )
             )
-            if not is_env or (resource["name"] != "control_plane_config" and not retired_model):
+            if not is_env or (resource["name"] != "control_plane_config" and not retired_setting):
                 raise CheckError(f"Unexpected removal from state for {address}.")
             changed.append(f"stop managing {resource.get('previous_address') or address}")
             continue

@@ -48,7 +48,7 @@
 ### TF-02: Vercel Control Plane の import
 
 - **内容**: `vercel_project.control_plane` と Production の環境変数リソースを定義し、既存プロジェクトを import する。プロジェクト名、`root_directory = "apps/control-plane"`、Git 接続、framework などの現状値を一致させる。環境変数は秘密値を `value_wo` + `value_wo_version`、非秘密値を `value` に分け、`CONTROL_PLANE_URL` など管理しない値は触らない。`prevent_destroy = true` を付ける。
-- **成果物**: `vercel_control_plane.tf`、`supabase_control_plane.tf`、`variables.tf`、import 記録。Supabase の ref と Pooler から接続先を導出し、既存の API キーは ephemeral リクエストで取得する。期限、保持期間、レート制限、モデル設定などの挙動は Control Plane の TypeScript 定数で管理する。
+- **成果物**: `vercel_control_plane.tf`、`supabase_control_plane.tf`、`variables.tf`、import 記録。`SUPABASE_URL` は Vercel の Supabase Integration が供給する。Terraform は Pooler から `DATABASE_URL` を組み立て、既存の API キーを ephemeral リクエストで取得する。期限、保持期間、レート制限、モデル設定などの挙動は Control Plane の TypeScript 定数で管理する。
 - **完了条件**: import 後の plan が「変更なし」または事前に合意した差分だけになり、destroy / replace がない。適用後にデプロイ、`/v1/health`、Queue consumer、outbox cron、Realtime と、Supabase の毎分 POST で起動する scoped Reaper の完了を確認する。
 - **依存**: TF-01
 - **主なコマンド例**:
