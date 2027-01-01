@@ -23,7 +23,7 @@ variable "control_plane_project_id" {
 variable "control_plane_config" {
   description = "Non-secret Production settings and their existing Vercel environment variable IDs."
   type = map(object({
-    value     = optional(string)
+    value     = string
     import_id = optional(string)
   }))
   default  = {}
@@ -31,7 +31,6 @@ variable "control_plane_config" {
 
   validation {
     condition = length(setsubtract(keys(var.control_plane_config), [
-      "SUPABASE_URL",
       "SANDBOX_IMAGE",
       "SANDBOX_REGION",
       "GITHUB_ALLOWED_REPOSITORIES",
@@ -41,13 +40,11 @@ variable "control_plane_config" {
 
   validation {
     condition = alltrue([
-      for key, item in var.control_plane_config : (item.value != null || (
-        key == "SUPABASE_URL" && var.supabase_project_ref != null
-        )) && (
+      for item in values(var.control_plane_config) : item.value != null && (
         item.import_id == null || can(regex("^[A-Za-z0-9_-]+$", item.import_id))
       )
     ])
-    error_message = "Each setting needs a value (or supabase_project_ref for SUPABASE_URL) and an import_id if it already exists."
+    error_message = "Each setting needs a value and an import_id if it already exists."
   }
 }
 
