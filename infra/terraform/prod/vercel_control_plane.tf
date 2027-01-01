@@ -46,9 +46,7 @@ resource "vercel_project_environment_variable" "control_plane_deployment_config"
   key        = each.key
   target     = ["production"]
   sensitive  = false
-  value = each.key == "SUPABASE_URL" && each.value.value == null ? (
-    "https://${supabase_project.prod.id}.supabase.co"
-  ) : each.value.value
+  value      = each.value.value
 
   lifecycle {
     prevent_destroy = true
@@ -89,11 +87,6 @@ removed {
 }
 
 moved {
-  from = vercel_project_environment_variable.control_plane_config["SUPABASE_URL"]
-  to   = vercel_project_environment_variable.control_plane_deployment_config["SUPABASE_URL"]
-}
-
-moved {
   from = vercel_project_environment_variable.control_plane_config["SANDBOX_IMAGE"]
   to   = vercel_project_environment_variable.control_plane_deployment_config["SANDBOX_IMAGE"]
 }
@@ -108,20 +101,24 @@ moved {
   to   = vercel_project_environment_variable.control_plane_deployment_config["GITHUB_ALLOWED_REPOSITORIES"]
 }
 
-# Some trial deployments may already have imported the model settings under
-# the narrower deployment config address.
+# Detach settings already imported under the deployment config address.
+moved {
+  from = vercel_project_environment_variable.control_plane_deployment_config["SUPABASE_URL"]
+  to   = vercel_project_environment_variable.retired_control_plane_settings["SUPABASE_URL"]
+}
+
 moved {
   from = vercel_project_environment_variable.control_plane_deployment_config["OPENCODE_DEFAULT_MODEL"]
-  to   = vercel_project_environment_variable.retired_control_plane_models["OPENCODE_DEFAULT_MODEL"]
+  to   = vercel_project_environment_variable.retired_control_plane_settings["OPENCODE_DEFAULT_MODEL"]
 }
 
 moved {
   from = vercel_project_environment_variable.control_plane_deployment_config["OPENCODE_ALLOWED_MODELS"]
-  to   = vercel_project_environment_variable.retired_control_plane_models["OPENCODE_ALLOWED_MODELS"]
+  to   = vercel_project_environment_variable.retired_control_plane_settings["OPENCODE_ALLOWED_MODELS"]
 }
 
 removed {
-  from = vercel_project_environment_variable.retired_control_plane_models
+  from = vercel_project_environment_variable.retired_control_plane_settings
 
   lifecycle {
     destroy = false
