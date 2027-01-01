@@ -107,6 +107,23 @@ Supabase provider にも渡すため、`SUPABASE_ACCESS_TOKEN` への二重設�
 既存エントリの `import_id` は維持します。未設定の任意キーは map から省き、未作成のキーを意図的に
 新設するときだけ `import_id` を省きます。`CONTROL_PLANE_URL` と Vercel system 変数は個別に登録しません。
 
+`CURSOR_SIGNING_SECRET` と `RUNTIME_TOKEN_SECRET` は、`control_plane_secrets` で `generate = true` を指定すると
+Terraform が別々に生成します。新設時の定義は次のとおりです。自動生成するキーは `TF_VAR_control_plane_secret_values`
+から省きます。Vercel には `value_wo` で渡し、plan や state には値を保存しません。
+
+```hcl
+control_plane_secrets = {
+  CURSOR_SIGNING_SECRET = { generate = true }
+  RUNTIME_TOKEN_SECRET  = { generate = true }
+}
+```
+
+既存のキーを取り込むときは `generate` を省略し、現行値を渡します。生成方式への切り替えは別の変更としてレビューし、
+既存の `import_id` を維持したまま `generate = true` を指定して `version` を増やします。以後も `version` を増やした
+ときに新しい値を書き込みます。Cursor の署名鍵を変えると発行済み cursor は無効になります。Runtime の署名鍵を変える
+前に稼働中の Runtime を停止します。生成済みの値は Vercel や Terraform から取り出せないため、復旧時は新しい値へ
+ローテーションします。切り替えと再デプロイは [runbook の Secret rotation](../../docs/runbook.md#8-secret-rotation) に従います。
+
 Turn の期限 25 分、Sandbox の期限 30 分、停止後の保持 8 日、TTL、制限値とモデル設定は
 [Control Plane の TypeScript 定数](../../apps/control-plane/src/config.ts) で管理します。
 Vercel の標準ログレベルは `info`、OpenCode のバージョンは Runtime image と共通の固定値です。
