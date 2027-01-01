@@ -125,6 +125,8 @@ infra/terraform/
 
 標準の `SUPABASE_URL` は取り込んだ Supabase プロジェクトの ref から導出する。`DATABASE_URL` は Supabase provider の `supabase_pooler` で得た Transaction Pooler と、既存のアプリ用 LOGIN ロールから組み立てる。`SUPABASE_SECRET_KEY` は既存キーの UUID を指定して取得する。`supabase_apikey` と `supabase_apikeys` はキーの実値を state に保存するため、発行・失効は Supabase で行い、キーの取得には ephemeral リクエストを使う。
 
+`CURSOR_SIGNING_SECRET` と `RUNTIME_TOKEN_SECRET` は `generate = true` のときに ephemeral `random_password` で個別に生成し、Vercel へ write-only で渡す。既存の値は初回取り込みで維持し、生成方式への切り替えは `version` を進めて行う。ローカル CLI の API キー発行では現行の `API_KEY_PEPPER` を使う。現行の pepper とローテーション中の旧 pepper は引き続き ephemeral 入力で渡す。
+
 Turn の期限（25 分）、Sandbox の期限（30 分）と停止後の保持期間（8 日）、TTL、rate limit、quota、worker、relay、Reaper とモデル設定は [Control Plane の TypeScript 定数](../apps/control-plane/src/config.ts) を正とする。既定モデルは `opencode/big-pickle` とし、空の許可リストで追加のモデル制限をかけない。OpenCode のバージョンは Runtime image と共有する。取り込み済みの旧環境変数は Vercel 上の値を残して state から外す。引き続き管理する変数は `moved` で state を引き継ぐ。
 
 #### Console の環境変数

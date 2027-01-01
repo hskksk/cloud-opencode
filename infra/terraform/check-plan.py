@@ -87,6 +87,8 @@ def verify_plan(plan, allowed_creates, allow_pepper_removal):
             raise CheckError("Read Supabase secret API keys through the ephemeral Management API request.")
         if resource["mode"] != "managed":
             continue
+        if resource["type"] == "random_password":
+            raise CheckError("Use an ephemeral random_password to generate signing keys.")
         address = resource["address"]
         change = resource["change"]
         actions = change["actions"]
@@ -138,6 +140,8 @@ def verify_state(state):
         kind = resource["type"]
         if kind in SUPABASE_KEY_TYPES:
             raise CheckError("A Supabase API key resource or data source was found. Check the state privately.")
+        if kind == "random_password":
+            raise CheckError("A managed random_password was found. Check the state privately.")
         if kind == ENV_TYPE and resource["name"].endswith("_secret"):
             fields = ("value", "value_wo")
         elif kind == "supabase_project":

@@ -236,6 +236,8 @@ GitHub Actions の資格情報、Supabase Vault、Supabase API key の発行・�
 - Vercel では対象キーの `version` を増やします。外部から供給するキーは ephemeral map に新しい値を注入し、
   ほかの管理キーには現行値を渡します。レビュー済みの plan を適用し、対象アプリを再デプロイして疎通と state を確認します。
   発行・猶予・失効の順序は [runbook の Secret rotation](../../docs/runbook.md#8-secret-rotation) に従います。
+- `generate = true` の署名鍵は、対象キーの `version` を増やすと Terraform が新しい値を書き込みます。
+  Runtime 署名鍵を更新する前に、稼働中の Runtime を停止します。
 - `SUPABASE_SECRET_KEY` は Supabase で新しいキーを発行し、`supabase_key_id` と `version` を更新します。
   Realtime の疎通を確認してから旧キーを失効させます。既存設定が legacy `service_role` の場合はこの順序で `sb_secret_` に移行します。
 - Control Plane の LOGIN ロールのパスワードを更新するときは、`TF_VAR_control_plane_database_password` と
