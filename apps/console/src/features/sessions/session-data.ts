@@ -73,6 +73,7 @@ export function useSessionData(
       if (signal.aborted || request !== sessionRequest.current) return;
       applySession(value);
       setSessionError(undefined);
+      return value;
     } catch (error) {
       if (!signal.aborted && request === sessionRequest.current) setSessionError(error);
     }
@@ -111,19 +112,21 @@ export function useSessionData(
 
   const liveId = session?.activeTurnId;
   useEffect(() => {
-    const target = selectedTurnId ?? liveId;
-    if (!target) return;
+    if (!liveId && !selectedTurnId) return;
     const abort = new AbortController();
     setTurnError(undefined);
-    void apiJson<Turn>(`${sessionPath(id)}/turns/${encodeURIComponent(target)}`, {
-      signal: abort.signal,
-    })
-      .then((turn) => {
-        if (!abort.signal.aborted) applyTurn(turn);
+    for (const target of new Set([liveId, selectedTurnId])) {
+      if (!target) continue;
+      void apiJson<Turn>(`${sessionPath(id)}/turns/${encodeURIComponent(target)}`, {
+        signal: abort.signal,
       })
-      .catch((error: unknown) => {
-        if (!abort.signal.aborted) setTurnError(error);
-      });
+        .then((turn) => {
+          if (!abort.signal.aborted) applyTurn(turn);
+        })
+        .catch((error: unknown) => {
+          if (!abort.signal.aborted) setTurnError(error);
+        });
+    }
     return () => abort.abort();
   }, [applyTurn, id, liveId, selectedTurnId]);
 

@@ -109,12 +109,10 @@ test('authenticates, creates, retries, reconnects, reads, edits, aborts and dele
   await expect(page).toHaveURL(/\?turn=trn_BROWSER2$/);
   await page.reload();
   await expect(page.getByText('日本語の応答です。', { exact: true })).toHaveCount(1);
-  await details.click();
-  expect((await metrics()).history).toBe(0);
-  await expect(page.getByText('vol_BROWSER')).toBeVisible();
-  await page.getByRole('button', { name: '会話履歴を取得' }).click();
   await expect(page.getByText('保存済みの応答。', { exact: true })).toHaveCount(1);
-  await expect(page.getByText('日本語の応答です。', { exact: true })).toHaveCount(0);
+  expect((await metrics()).history).toBeGreaterThan(0);
+  await details.click();
+  await expect(page.getByText('vol_BROWSER')).toBeVisible();
   await page.getByRole('button', { name: '以前の会話を取得' }).click();
   await expect(page.getByRole('button', { name: '以前の会話を取得' })).toHaveCount(0);
   await expect(page.getByText('保存済みの応答。', { exact: true })).toHaveCount(1);
@@ -126,11 +124,13 @@ test('authenticates, creates, retries, reconnects, reads, edits, aborts and dele
   await prompt.fill('中断の競合');
   await page.getByRole('button', { name: '送信 ↑', exact: true }).click();
   await expect(page.locator('#trn_BROWSER3').getByText('日本語の', { exact: true })).toBeVisible();
+  const historyLink = new URL(page.url());
+  historyLink.searchParams.set('turn', 'trn_BROWSER2');
   await page.getByRole('link', { name: 'Cloud OpenCode', exact: true }).click();
   await expect(page).toHaveURL(/\/sessions$/);
   await expect.poll(async () => (await metrics()).activeDisconnects).toBeGreaterThan(0);
   expect((await metrics()).aborts).toBe(0);
-  await page.getByRole('link', { name: /更新後の名前/ }).click();
+  await page.goto(historyLink.toString());
   await expect(page.locator('#trn_BROWSER3').getByText('日本語の', { exact: true })).toBeVisible();
   await page
     .locator('form.composer')
@@ -148,6 +148,9 @@ test('authenticates, creates, retries, reconnects, reads, edits, aborts and dele
   await page.getByRole('button', { name: '送信 ↑', exact: true }).click();
   await expect(page.getByRole('alert').filter({ hasText: 'fixture_request' })).toHaveCount(1);
   await expect(page.getByRole('button', { name: '送信 ↑', exact: true })).toBeDisabled();
+  await page.getByRole('button', { name: '状態を再確認' }).click();
+  await expect(prompt).toHaveValue('復旧要求');
+  await expect(page.getByRole('button', { name: '送信 ↑', exact: true })).toBeEnabled();
 
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(details).toHaveAttribute('aria-haspopup', 'dialog');
@@ -194,6 +197,7 @@ test('scoped history failure leaves stopped Sessions ready for a new Turn', asyn
   await context.addCookies([{ name, value, url: consoleUrl, httpOnly: true, sameSite: 'Lax' }]);
   const id = 'ses_SCOPEDbrowser';
   let phase = 'stopping';
+  let historyReads = 0;
   const session = {
     id,
     ownerId: 'own_fixture',
@@ -213,7 +217,9 @@ test('scoped history failure leaves stopped Sessions ready for a new Turn', asyn
   await page.route(new RegExp(`/api/control/sessions/${id}(?:/|[?]|$)`), async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith('/turns')) return route.fulfill({ json: { items: [], nextCursor: null } });
-    if (path.endsWith('/messages'))
+    if (path.endsWith('/messages')) {
+      historyReads++;
+      if (historyReads > 1) return route.fulfill({ json: { items: [], nextCursor: null } });
       return route.fulfill({
         status: 503,
         json: {
@@ -224,6 +230,7 @@ test('scoped history failure leaves stopped Sessions ready for a new Turn', asyn
           requestId: 'req_history',
         },
       });
+    }
     return route.fulfill({ json: { ...session, phase } });
   });
   await page.goto(`/sessions/${id}`);
@@ -232,15 +239,17 @@ test('scoped history failure leaves stopped Sessions ready for a new Turn', asyn
   const send = page.getByRole('button', { name: '送信 ↑', exact: true });
   await prompt.fill('次の Turn');
   await expect(send).toBeDisabled();
+  expect(historyReads).toBe(0);
   phase = 'stopped';
-  await page.reload();
-  await expect(prompt).toBeVisible();
-  await prompt.fill('次の Turn');
   await expect(send).toBeEnabled();
+  await expect(prompt).toHaveValue('次の Turn');
   await expect(page.getByRole('button', { name: '起動して履歴を読む' })).toHaveCount(0);
-  await page.getByRole('button', { name: '会話履歴を取得' }).click();
   await expect(
     page.getByRole('alert').filter({ hasText: '会話履歴を取得できません' }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: '会話履歴を更新' }).click();
+  await expect(
+    page.getByRole('status').filter({ hasText: '保存済みの会話はありません' }),
   ).toBeVisible();
   await expect(send).toBeEnabled();
 });

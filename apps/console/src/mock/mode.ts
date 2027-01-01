@@ -1,11 +1,8 @@
-import { consoleOrigin } from '../server/access';
-
 export const FORCE_CONSOLE_MOCK = true;
 
-export function consoleUsesMock() {
-  // The loopback-only browser fixture also exercises the real relay path.
-  return (
-    FORCE_CONSOLE_MOCK &&
-    !(process.env.CONSOLE_E2E_USE_RELAY === '1' && consoleOrigin().startsWith('http://'))
-  );
+export function consoleUsesMock(mode = process.env.CONSOLE_MODE) {
+  if (!mode) return FORCE_CONSOLE_MOCK;
+  if (mode === 'demo') return true;
+  if (mode === 'live') return false;
+  throw new Error('CONSOLE_MODE must be demo or live');
 }

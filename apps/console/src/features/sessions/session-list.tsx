@@ -5,12 +5,11 @@ import { useEffect, useRef, useState } from 'react';
 import type {
   SessionResponse as Session,
   SessionListResponse as Page,
-  SessionPhase,
 } from '@cloud-opencode/contracts/public-api';
 import { apiQuery, errorText } from '../api';
 import { dateTime, mergeById, phases, sessionHref, titleOf } from './presentation';
 
-export function Phase({ phase }: { phase: SessionPhase }) {
+export function Phase({ phase }: { phase: Session['phase'] }) {
   return <span className={`badge ${phase}`}>{phases[phase]}</span>;
 }
 
@@ -31,7 +30,7 @@ export function SessionList({
   onCreate: () => void;
   onSelect: () => void;
 }) {
-  const [phase, setPhase] = useState<SessionPhase | ''>('');
+  const [phase, setPhase] = useState<Session['phase'] | ''>('');
   const [items, setItems] = useState<Session[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -129,7 +128,7 @@ export function SessionList({
           onChange={(event) => {
             setItems([]);
             setCursor(null);
-            setPhase(event.currentTarget.value as SessionPhase | '');
+            setPhase(event.currentTarget.value as Session['phase'] | '');
           }}
         >
           <option value="">すべて</option>
