@@ -23,7 +23,7 @@ variable "control_plane_project_id" {
 variable "control_plane_config" {
   description = "Non-secret Production settings and their existing Vercel environment variable IDs."
   type = map(object({
-    value     = string
+    value     = optional(string)
     import_id = optional(string)
   }))
   default  = {}
@@ -40,11 +40,27 @@ variable "control_plane_config" {
 
   validation {
     condition = alltrue([
-      for item in values(var.control_plane_config) : item.value != null && (
-        item.import_id == null || can(regex("^[A-Za-z0-9_-]+$", item.import_id))
-      )
+      for item in values(var.control_plane_config) : item.import_id == null || can(regex("^[A-Za-z0-9_-]+$", item.import_id))
     ])
-    error_message = "Each setting needs a value and an import_id if it already exists."
+    error_message = "Each import_id must be a Vercel environment variable ID."
+  }
+
+  validation {
+    condition = alltrue([
+      for key, item in var.control_plane_config : key == "SANDBOX_IMAGE" ? item.value == null : item.value != null
+    ])
+    error_message = "Omit SANDBOX_IMAGE.value to use the managed VCR repository. Supply value for the other settings."
+  }
+}
+
+variable "sandbox_image_digest" {
+  description = "Digest of an existing Sandbox runtime image to pin. Uses the latest tag when omitted."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.sandbox_image_digest == null || can(regex("^sha256:[a-f0-9]{64}$", var.sandbox_image_digest))
+    error_message = "Use a sha256 digest from the Runtime image workflow, without the repository URL or @ prefix."
   }
 }
 

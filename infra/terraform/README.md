@@ -79,6 +79,7 @@ control_plane_database_username = "control_plane_app_login"
 
 control_plane_config = {
   SANDBOX_REGION = { value = "hnd1", import_id = "configEnvironmentId" }
+  SANDBOX_IMAGE  = { import_id = "sandboxImageEnvironmentId" }
 }
 
 control_plane_secrets = {
@@ -141,6 +142,20 @@ ephemeral map と Supabase Vault の `reaper_cron_secret` に供給します。�
 取り込み対象と既存設定を照合します。適用後は Control Plane を再デプロイし、`/v1/health`、
 Queue consumer、Vercel の outbox cron、Realtime の購読を確認します。Reaper は Supabase からの POST が
 202 を返し、Queue 処理後に `control.reaper_scan.last_success_at` が更新されることを確認します。
+
+### Vercel Images のリポジトリ
+
+Control Plane の既存の `cloud-opencode-runtime` を `vercel_vcr_repository.sandbox` に import します。
+非公開として定義し、plan で公開範囲の変更やリポジトリの作成・置換・削除がないことを確認します。
+Terraform はリポジトリの `url` と `:latest` から `SANDBOX_IMAGE` を組み立て、`sandbox_image` として出力します。
+旧構成の `control_plane_config.SANDBOX_IMAGE` からは `value` を外し、既存の Production 用 `import_id` を引き継ぎます。
+Production と Preview で共有している場合は、取り込み前にそれぞれの対象と値を保って分離します。
+
+イメージのビルド、push、タグは GitHub Actions の [Runtime image workflow](../../.github/workflows/runtime-image.yml) が担います。
+既定の `:latest` では、イメージの更新ごとの Terraform apply は不要です。固定する場合は `sandbox_image_digest` に
+Workflow Summary の `DIGEST_REFERENCE` の `sha256:…` 部分だけを指定します。
+
+### Console の取り込み
 
 Console も同じ手順で `console_project_id`、`console_config`、`console_secrets` と
 `TF_VAR_console_secret_values` を設定します。`AUTH_URL` と `CONSOLE_CONTROL_PLANE_URL` は
