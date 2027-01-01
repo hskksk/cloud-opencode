@@ -8,6 +8,10 @@ terraform {
       source  = "devops-rob/terracurl"
       version = "2.11.0"
     }
+    random = {
+      source  = "hashicorp/random"
+      version = "3.9.1"
+    }
     vercel = {
       source  = "vercel/vercel"
       version = "5.34.0"

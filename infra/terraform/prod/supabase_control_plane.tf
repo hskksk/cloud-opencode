@@ -41,8 +41,7 @@ ephemeral "terracurl_request" "supabase_realtime_key" {
 locals {
   transaction_pooler_pattern = "^postgres(?:ql)?://[^:/@]+:\\[YOUR-PASSWORD\\]@([a-z0-9.-]+:6543)(?:/postgres)(?:\\?.*)?$"
 
-  control_plane_secret_values = merge(
-    var.control_plane_secret_values,
+  supabase_control_plane_secret_values = merge(
     {
       for key, pooler in data.supabase_pooler.control_plane : key => format(
         "postgresql://%s.%s:%s@%s/postgres?sslmode=require",
