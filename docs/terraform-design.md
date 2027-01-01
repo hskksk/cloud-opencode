@@ -12,6 +12,7 @@ Vercel の 2 アプリ（Control Plane / Console）と Supabase プロジェク�
 | 対象 | 主なリソース | 内容 |
 | --- | --- | --- |
 | Vercel Control Plane | `vercel_project`、`vercel_project_environment_variable` | プロジェクト設定、本番環境の環境変数 |
+| Sandbox のイメージリポジトリ | `vercel_vcr_repository` | 既存の `cloud-opencode-runtime` の取り込みと `SANDBOX_IMAGE` の参照先 |
 | Vercel Console | `vercel_project`、`vercel_project_environment_variable` | プロジェクト設定、本番環境の環境変数 |
 | Vercel 共通 | 必要に応じて project domain / deployment protection | ドメイン、Preview 保護などのプロジェクト付帯設定 |
 | Supabase | `supabase_project`、`supabase_settings` | プロジェクトのメタデータ、API / database / network / pooler / storage などのプラットフォーム設定、SSL 強制 |
@@ -23,6 +24,7 @@ Preview 環境の環境変数は、安定した Preview URL と OAuth callback �
 | 対象 | 管理方法 | 理由 |
 | --- | --- | --- |
 | アプリケーションコードとビルド設定 | リポジトリのコード、`package.json`、`vercel.json` | ルーティング、Queue trigger、outbox の Vercel cron は `apps/control-plane/vercel.json` を正とする |
+| Sandbox イメージの内容とタグ | GitHub Actions の `Runtime image` workflow | ビルドと push をアプリの変更に合わせて行う |
 | Supabase の schema、role、RLS、policy、index、制約 | `supabase/migrations/*.sql` と Supabase CLI | アプリのリリースと migration 履歴で管理する。Terraform から DDL を実行しない |
 | ローカル Supabase 設定とテスト | `supabase/config.toml`、`supabase/tests/` | 開発環境の設定であり、本番 API とは独立している |
 | Supabase API key の作成・失効 | Supabase Dashboard / CLI（初回導入では手動） | secret の state 混入とローテーション手順を避ける。必要になれば write-only 対応後に追加する |
@@ -120,10 +122,12 @@ infra/terraform/
 `docs/runbook.md` §1.1 と `.env.example` を正とする。Terraform 管理対象は次のとおり。
 
 - **秘密値**: `DATABASE_URL`、`SUPABASE_SECRET_KEY`、`API_KEY_PEPPER`、`API_KEY_PEPPER_PREVIOUS`（ローテーション期間のみ）、`CURSOR_SIGNING_SECRET`、`RUNTIME_TOKEN_SECRET`、`OPENCODE_GO_API_KEY`、`GITHUB_TOKEN`、`REAPER_CRON_SECRET`
-- **非秘密の設定値**: `SANDBOX_IMAGE`、`SANDBOX_REGION`、`GITHUB_ALLOWED_REPOSITORIES`
+- **非秘密の設定値**: `SANDBOX_IMAGE`（VCR リポジトリの `url` から構成する）、`SANDBOX_REGION`、`GITHUB_ALLOWED_REPOSITORIES`
 - **管理しない値**: `SUPABASE_URL`（Vercel の Supabase Integration が供給する）、`CONTROL_PLANE_URL`（Vercel の system environment variable から自動導出する）、Vercel が自動設定する変数
 
 `SUPABASE_URL` をすでに取り込んでいた場合は、Vercel の値を残して state から外す。`DATABASE_URL` は Supabase provider の `supabase_pooler` で得た Transaction Pooler と、既存のアプリ用 LOGIN ロールから組み立てる。`SUPABASE_SECRET_KEY` は既存キーの UUID を指定して取得する。`supabase_apikey` と `supabase_apikeys` はキーの実値を state に保存するため、発行・失効は Supabase で行い、キーの取得には ephemeral リクエストを使う。
+
+`SANDBOX_IMAGE` は既定で `vercel_vcr_repository.sandbox.url` に `:latest` を付ける。特定のビルドを使う場合は `sandbox_image_digest` を指定する。既存のリポジトリには `prevent_destroy = true` を付け、イメージの公開は [Runtime image workflow](../.github/workflows/runtime-image.yml) に任せる。
 
 `CURSOR_SIGNING_SECRET` と `RUNTIME_TOKEN_SECRET` は `generate = true` のときに ephemeral `random_password` で個別に生成し、Vercel へ write-only で渡す。既存の値は初回取り込みで維持し、生成方式への切り替えは `version` を進めて行う。ローカル CLI の API キー発行では現行の `API_KEY_PEPPER` を使う。現行の pepper とローテーション中の旧 pepper は引き続き ephemeral 入力で渡す。
 
