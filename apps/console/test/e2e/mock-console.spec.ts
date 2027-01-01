@@ -1,9 +1,7 @@
 import { expect, test } from '@playwright/test';
-import { FORCE_CONSOLE_MOCK } from '../../src/mock/mode';
 import { mockConsoleUrl } from './fixture';
 
 test('opens and operates the demo without OAuth or a Control Plane', async ({ page, context }) => {
-  test.skip(!FORCE_CONSOLE_MOCK);
   const relayCalls: string[] = [];
   page.on('request', (request) => {
     if (new URL(request.url()).pathname.startsWith('/api/control/')) relayCalls.push(request.url());
@@ -31,7 +29,7 @@ test('opens and operates the demo without OAuth or a Control Plane', async ({ pa
   await page.reload();
   await expect(page.getByRole('heading', { name: 'デモで作ったセッション' })).toBeVisible();
   await expect(page.getByText(sampleReply, { exact: true })).toHaveCount(1);
-  await page.getByRole('button', { name: '会話履歴を取得' }).click();
+  await page.getByRole('button', { name: '会話履歴を更新' }).click();
   await expect(page.getByText(sampleReply, { exact: true })).toHaveCount(1);
 
   await prompt.fill('途中で中断する');

@@ -235,7 +235,6 @@ export function requestMock(path: string, init: RequestInit = {}) {
       return Response.json(session);
     }
     if (method === 'DELETE') {
-      if (session.activeTurnId) return problem(409, 'SESSION_BUSY');
       state.sessions = state.sessions.filter((item) => item.id !== id);
       state.turns = state.turns.filter((entry) => entry.turn.sessionId !== id);
       save();

@@ -1,4 +1,8 @@
-import type { Message, Turn } from '@cloud-opencode/contracts/public-api';
+import {
+  TURN_TERMINAL_STATUSES,
+  type Message,
+  type Turn,
+} from '@cloud-opencode/contracts/public-api';
 import { streamedText } from './projection';
 import type { TurnProjection } from './projection';
 
@@ -25,10 +29,15 @@ export function assistantMessages(
   projection?: TurnProjection,
 ) {
   const ids = new Set([...turn.opencodeAssistantMessageIds, ...(projection?.text.keys() ?? [])]);
+  const terminal =
+    TURN_TERMINAL_STATUSES.has(turn.status) ||
+    (projection?.status !== undefined && TURN_TERMINAL_STATUSES.has(projection.status));
   return [...ids].flatMap((id) => {
     const canonical = messages.get(id);
     const parts = projection?.text.get(id);
-    const text = canonical ? messageText(canonical) : parts ? streamedText(parts) : '';
+    const saved = canonical ? messageText(canonical) : '';
+    const live = parts ? streamedText(parts) : '';
+    const text = terminal ? saved || live : live || saved;
     return text ? [{ id, text }] : [];
   });
 }

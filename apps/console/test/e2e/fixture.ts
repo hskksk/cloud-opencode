@@ -313,10 +313,19 @@ async function handle(request: IncomingMessage, response: ServerResponse) {
       id: assistant,
       type: 'assistant',
       time: { created: atMs },
-      content: [{ type: 'text', text: '保存済みの応答。' }],
+      content: [{ type: 'text', text: '日本語の応答です。' }],
     };
     return json(response, {
-      items: assistant ? [item] : [],
+      items: assistant
+        ? [
+            item,
+            {
+              ...item,
+              id: 'msg_history_only',
+              content: [{ type: 'text', text: '保存済みの応答。' }],
+            },
+          ]
+        : [],
       nextCursor: assistant && !url.searchParams.has('cursor') ? 'next' : null,
     });
   }
@@ -354,7 +363,7 @@ export function runFixture() {
         AUTH_GITHUB_ID: 'fixture',
         AUTH_GITHUB_SECRET: 'fixture',
         CONSOLE_GITHUB_USER_IDS: '42',
-        CONSOLE_E2E_USE_RELAY: '1',
+        CONSOLE_MODE: 'live',
         CONSOLE_CONTROL_PLANE_URL: fixtureUrl,
         CONSOLE_CONTROL_PLANE_API_KEY: fixtureBearer,
       },
@@ -385,7 +394,7 @@ export function runMockConsole() {
         AUTH_GITHUB_ID: undefined,
         AUTH_GITHUB_SECRET: undefined,
         CONSOLE_GITHUB_USER_IDS: undefined,
-        CONSOLE_E2E_USE_RELAY: undefined,
+        CONSOLE_MODE: 'demo',
         CONSOLE_CONTROL_PLANE_URL: undefined,
         CONSOLE_CONTROL_PLANE_API_KEY: undefined,
       },

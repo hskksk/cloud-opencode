@@ -51,7 +51,8 @@ export function CreateSession({
   return (
     <Modal title="新しいセッション" onClose={onClose} busy={pending}>
       <p className="small">
-        作成時は Drive を割り当てます。Sandbox と初回の clone は最初の指示で開始します。
+        作成時は Drive を割り当てます。Sandbox は指示ごとに起動し、GitHub リポジトリは最初の指示で
+        clone します。
       </p>
       <form onSubmit={submit}>
         <Field name="title" label="タイトル">

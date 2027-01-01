@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
-import { TurnSchema } from '@cloud-opencode/contracts/public-api';
+import { TurnSchema, type Message } from '@cloud-opencode/contracts/public-api';
 import { ConsoleApiError } from '../src/features/api';
 import { assistantMessages } from '../src/features/chat/history';
 import { emptyProjection, project, streamedText } from '../src/features/chat/projection';
@@ -343,22 +343,24 @@ describe('public journal client', () => {
         }),
       })!.event,
     );
+    const history = new Map<string, Message>([
+      [
+        first,
+        {
+          id: first,
+          type: 'assistant',
+          content: [{ type: 'text', text: 'canonical' }],
+          time: { created: 1 },
+        },
+      ],
+    ]);
+    const activeTurn = { ...turn, opencodeAssistantMessageIds: [first, 'msg_b'] };
+    expect(assistantMessages(activeTurn, history, projection)).toEqual([
+      { id: first, text: 'Finished' },
+      { id: 'msg_b', text: 'second' },
+    ]);
     expect(
-      assistantMessages(
-        { ...turn, opencodeAssistantMessageIds: [first, 'msg_b'] },
-        new Map([
-          [
-            first,
-            {
-              id: first,
-              type: 'assistant',
-              content: [{ type: 'text', text: 'canonical' }],
-              time: { created: 1 },
-            },
-          ],
-        ]),
-        projection,
-      ),
+      assistantMessages({ ...activeTurn, status: 'completed', endedAt: at }, history, projection),
     ).toEqual([
       { id: first, text: 'canonical' },
       { id: 'msg_b', text: 'second' },

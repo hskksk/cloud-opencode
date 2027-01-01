@@ -25,7 +25,7 @@ export function useLifecycle({
   csrf: string;
   applySession: (session: Session) => void;
   applyTurn: (turn: Turn) => void;
-  refresh: () => Promise<void>;
+  refresh: () => Promise<Session | undefined>;
   refreshList: () => void;
   onDeleted: () => void;
   onRecovery: (error: ConsoleApiError) => void;

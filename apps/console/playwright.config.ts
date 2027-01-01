@@ -1,5 +1,4 @@
 import { defineConfig } from '@playwright/test';
-import { FORCE_CONSOLE_MOCK } from './src/mock/mode';
 
 export default defineConfig({
   testDir: './test/e2e',
@@ -16,15 +15,11 @@ export default defineConfig({
       timeout: 45_000,
       reuseExistingServer: false,
     },
-    ...(FORCE_CONSOLE_MOCK
-      ? [
-          {
-            command: 'pnpm exec tsx test/e2e/start.ts --mock',
-            url: 'http://127.0.0.1:3102/sessions',
-            timeout: 45_000,
-            reuseExistingServer: false,
-          },
-        ]
-      : []),
+    {
+      command: 'pnpm exec tsx test/e2e/start.ts --mock',
+      url: 'http://127.0.0.1:3102/sessions',
+      timeout: 45_000,
+      reuseExistingServer: false,
+    },
   ],
 });

@@ -1,18 +1,15 @@
 import type {
   FailureReason,
-  RuntimeState,
   SessionResponse as Session,
-  SessionPhase,
   TurnStatus,
 } from '@cloud-opencode/contracts/public-api';
 
-export const phases: Record<SessionPhase, string> = {
+export const phases: Record<Session['phase'], string> = {
   provisioning: 'Drive 割り当て中',
-  stopped: '停止中',
+  stopped: '待機中',
   starting: '起動中',
-  idle: '待機中',
   busy: '実行中',
-  stopping: '停止処理中',
+  stopping: '終了処理中',
   deleting: '削除中',
   error: '要確認',
 };
@@ -24,15 +21,6 @@ export const turnStatuses: Record<TurnStatus, string> = {
   completed: '完了',
   failed: '失敗',
   aborted: '中断済み',
-};
-
-export const runtimeStates: Record<RuntimeState, string> = {
-  stopped: '停止中',
-  starting: '起動中',
-  ready: '待機中',
-  busy: '実行中',
-  stopping: '停止処理中',
-  error: '要確認',
 };
 
 export const failures: Record<FailureReason, string> = {

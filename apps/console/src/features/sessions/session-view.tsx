@@ -3,14 +3,9 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { TURN_TERMINAL_STATUSES } from '@cloud-opencode/contracts/public-api';
-import type {
-  Message,
-  MessageList,
-  SessionResponse as Session,
-  Turn,
-} from '@cloud-opencode/contracts/public-api';
-import { apiQuery, ConsoleApiError, errorText, sessionPath } from '../api';
+import { canSendSessionTurn, TURN_TERMINAL_STATUSES } from '@cloud-opencode/contracts/public-api';
+import type { SessionResponse as Session, Turn } from '@cloud-opencode/contracts/public-api';
+import { ConsoleApiError, errorText } from '../api';
 import { Composer } from '../chat/composer';
 import { ResponseMarkdown } from '../chat/response-markdown';
 import { chronologicalMessages, chronologicalTurns, messageText } from '../chat/history';
@@ -18,10 +13,11 @@ import { assistantMessages } from '../chat/history';
 import { streamedText } from '../chat/projection';
 import { useTurnStream } from '../chat/use-turn-stream';
 import { Modal } from './dialog';
-import { dateTime, failures, mergeById, sessionHref, titleOf, turnStatuses } from './presentation';
+import { dateTime, failures, sessionHref, titleOf, turnStatuses } from './presentation';
 import { useLifecycle } from './lifecycle';
 import { SessionActions } from './session-actions';
 import { useSessionData } from './session-data';
+import { useSessionHistory } from './session-history';
 import { Phase } from './session-list';
 
 function Bubble({ text, user = false }: { text: string; user?: boolean }) {
@@ -69,16 +65,12 @@ export function SessionView({
   const { session } = data;
   const [accepted, setAccepted] = useState<Turn>();
   const [recovery, setRecovery] = useState<ConsoleApiError>();
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [historyCursor, setHistoryCursor] = useState<string | null>(null);
-  const [historyLoaded, setHistoryLoaded] = useState(false);
-  const [historyPending, setHistoryPending] = useState(false);
-  const [historyError, setHistoryError] = useState<unknown>();
-  const historyRequest = useRef<AbortController | null>(null);
+  const history = useSessionHistory(id, session);
+  const messages = history.items;
+  const [checkingRecovery, setCheckingRecovery] = useState(false);
   const conversation = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const [atLatest, setAtLatest] = useState(true);
-  useEffect(() => () => historyRequest.current?.abort(), []);
 
   const recentTurn = accepted && data.turns.find((turn) => turn.id === accepted.id);
   const unconfirmedActive =
@@ -93,7 +85,7 @@ export function SessionView({
     return () => window.clearInterval(timer);
   }, [data.refreshTurns, unconfirmedActive]);
 
-  const streamTurnId = turnId ?? activeId ?? selected?.id;
+  const streamTurnId = activeId ?? turnId ?? selected?.id;
   const syncTurn = useCallback(
     (turn: Turn) => {
       data.applyTurn(turn);
@@ -139,38 +131,13 @@ export function SessionView({
     if (region && follow.current) region.scrollTop = region.scrollHeight;
   });
 
-  async function readHistory(cursor?: string) {
-    if (historyRequest.current) return;
-    const abort = new AbortController();
-    historyRequest.current = abort;
-    setHistoryPending(true);
-    setHistoryError(undefined);
+  async function checkRecovery() {
+    setCheckingRecovery(true);
     try {
-      const page = await apiQuery<MessageList>(
-        `${sessionPath(id)}/messages`,
-        { order: 'desc', cursor, limit: '25' },
-        abort.signal,
-      );
-      if (abort.signal.aborted) return;
-      setMessages((before) => mergeById(before, page.items));
-      setHistoryCursor(page.nextCursor);
-      setHistoryLoaded(true);
-      void data.refresh();
-      void data.refreshTurns();
-    } catch (error) {
-      if (!abort.signal.aborted) {
-        if (error instanceof ConsoleApiError && error.code === 'SESSION_RECOVERY_REQUIRED') {
-          setRecovery(error);
-        } else {
-          setHistoryError(error);
-        }
-        void data.refresh();
-      }
+      const current = await data.refresh();
+      if (current && canSendSessionTurn(current)) setRecovery(undefined);
     } finally {
-      if (!abort.signal.aborted) {
-        historyRequest.current = null;
-        setHistoryPending(false);
-      }
+      setCheckingRecovery(false);
     }
   }
 
@@ -290,10 +257,10 @@ export function SessionView({
           {session.opencodeSessionId && (
             <button
               className="button"
-              disabled={historyPending || deleting}
-              onClick={() => void readHistory()}
+              disabled={history.pending || deleting}
+              onClick={() => void history.read()}
             >
-              {historyPending ? '履歴を読み込み中…' : '会話履歴を取得'}
+              {history.pending ? '履歴を読み込み中…' : '会話履歴を更新'}
             </button>
           )}
           <button
@@ -341,9 +308,9 @@ export function SessionView({
                 </button>
               </div>
             )}
-            {historyError !== undefined && (
+            {history.error !== undefined && (
               <p className="notice danger" role="alert">
-                {errorText(historyError)}
+                {errorText(history.error)}
               </p>
             )}
             {lifecycle.notice && (
@@ -357,22 +324,30 @@ export function SessionView({
               </p>
             )}
             {recovery && (
-              <p className="notice danger" role="alert">
-                {errorText(recovery)}
-              </p>
+              <div className="notice danger" role="alert">
+                {errorText(recovery)}{' '}
+                <button
+                  type="button"
+                  className="button"
+                  disabled={checkingRecovery}
+                  onClick={() => void checkRecovery()}
+                >
+                  状態を再確認
+                </button>
+              </div>
             )}
-            {historyLoaded && !messages.length && (
+            {history.loaded && !messages.length && (
               <p className="small" role="status">
                 保存済みの会話はありません。
               </p>
             )}
-            {historyCursor && (
+            {history.nextCursor && (
               <button
                 className="button"
-                disabled={historyPending || deleting}
+                disabled={history.pending || deleting}
                 onClick={() => {
                   follow.current = false;
-                  void readHistory(historyCursor);
+                  void history.read(history.nextCursor ?? undefined);
                 }}
               >
                 以前の会話を取得
