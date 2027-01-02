@@ -170,7 +170,7 @@ describe('config helpers', () => {
     expect(config.queueTopic).toBe('control-operations');
     expect(config.maxConcurrentRuntimesPerOwner).toBe(1);
     expect(config.opencodeVersion).toBe(FIXED_OPENCODE_VERSION);
-    expect(config.sandboxRegion).toBe('iad1');
+    expect(config.sandboxRegion).toBe('kix1');
     expect(config.defaultModel).toBe('opencode/big-pickle');
     expect(config.allowedModels).toEqual([]);
     expect(() => loadConfigFromEnv({ API_KEY_PEPPER: 'pepper' })).toThrow(/RUNTIME_TOKEN_SECRET/);
