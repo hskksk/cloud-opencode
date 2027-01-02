@@ -159,3 +159,15 @@ import 後は通常の plan で既存の変数が使われることを確認し�
 
 イメージのビルド、push、タグは GitHub Actions の [Runtime image workflow](../../.github/workflows/runtime-image.yml) が担います。
 新しく作成する Sandbox は `:latest` を参照するため、イメージ更新ごとの Terraform apply は不要です。
+
+### Console の取り込み
+
+Console も同じ手順で `console_project_id`、`console_config`、`console_secrets` と
+`TF_VAR_console_secret_values` を設定します。`AUTH_URL` と `CONSOLE_CONTROL_PLANE_URL` は
+既存の本番 HTTPS URL、`AUTH_GITHUB_ID` は本番 OAuth App の ID を使います。
+GitHub OAuth callback `${AUTH_URL}/api/auth/callback/github` が変わらないことを確認します。
+`FORCE_CONSOLE_MOCK` は Console のコード側で管理します。
+
+適用後は Console の Production ビルドとデプロイを確認します。実データモードでは
+GitHub ログインと `/api/control/health`、セッション一覧で Control Plane への接続を確認します。
+デモモードのデプロイでは既存のデモ動作を確認し、OAuth と実接続の確認は実データモードで行います。
