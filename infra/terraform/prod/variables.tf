@@ -21,12 +21,11 @@ variable "control_plane_project_id" {
 }
 
 variable "control_plane_secrets" {
-  description = "Production secret names, existing environment variable IDs, rotation versions and optional server-side key generation."
+  description = "Production secret names, existing environment variable IDs, rotation versions."
   type = map(object({
     import_id       = optional(string)
     version         = optional(number, 1)
     supabase_key_id = optional(string)
-    generate        = optional(bool, false)
   }))
   default  = {}
   nullable = false
@@ -37,8 +36,6 @@ variable "control_plane_secrets" {
       "SUPABASE_SECRET_KEY",
       "API_KEY_PEPPER",
       "API_KEY_PEPPER_PREVIOUS",
-      "CURSOR_SIGNING_SECRET",
-      "RUNTIME_TOKEN_SECRET",
       "OPENCODE_GO_API_KEY",
       "GITHUB_TOKEN",
       "REAPER_CRON_SECRET",
@@ -53,15 +50,6 @@ variable "control_plane_secrets" {
       )
     ])
     error_message = "Secret versions must be positive integers and import_id must be a Vercel environment variable ID if it already exists."
-  }
-
-  validation {
-    condition = alltrue([
-      for key, item in var.control_plane_secrets : !item.generate || (
-        contains(local.generatable_control_plane_keys, key) && (item.import_id == null || item.version > 1)
-      )
-    ])
-    error_message = "Only CURSOR_SIGNING_SECRET and RUNTIME_TOKEN_SECRET can be generated. For an existing key, set a rotation version greater than 1 and higher than the deployed version."
   }
 
   validation {
@@ -87,11 +75,11 @@ variable "control_plane_secret_values" {
     condition = (
       toset(keys(var.control_plane_secret_values)) == setsubtract(
         keys(var.control_plane_secrets),
-        setunion(["DATABASE_URL", "SUPABASE_SECRET_KEY"], local.generated_control_plane_keys),
+        ["DATABASE_URL", "SUPABASE_SECRET_KEY"],
       ) &&
       alltrue([for value in values(var.control_plane_secret_values) : try(trimspace(value) != "", false)])
     )
-    error_message = "Supply a non-empty ephemeral value for each managed secret that Terraform does not derive or generate."
+    error_message = "Supply a non-empty ephemeral value for each managed secret that Terraform does not derive."
   }
 }
 

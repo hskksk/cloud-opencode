@@ -95,7 +95,7 @@ Management API から一時的に取得します。この経路では `TF_VAR_su
 Supabase provider にも渡すため、`SUPABASE_ACCESS_TOKEN` への二重設定は不要です。Terraform のデバッグログは無効にします。
 取得したキーと組み立てた URL は Vercel の write-only 属性に渡します。
 
-`TF_VAR_control_plane_secret_values` には `GITHUB_TOKEN`、`OPENCODE_GO_API_KEY`、既存の署名鍵など、残りの
+`TF_VAR_control_plane_secret_values` には `GITHUB_TOKEN`、`OPENCODE_GO_API_KEY`など、残りの
 管理対象キーだけを secret manager から JSON オブジェクトで注入します。試行中の構成から移行する場合は、
 この JSON から `DATABASE_URL` と `SUPABASE_SECRET_KEY` を外し、アプリ用パスワードとキーの UUID を設定します。
 既存の Vercel 変数は `write-only:<team_id>/<project_id>/<env_id>` 形式で取り込みます。初回の version 設定で
@@ -104,22 +104,23 @@ Supabase provider にも渡すため、`SUPABASE_ACCESS_TOKEN` への二重設�
 `import_id` を外せます。state で未管理の既存エントリを取り込む際は、Vercel の ID を指定します。
 `CONTROL_PLANE_URL` と Vercel system 変数は個別に登録しません。
 
-`CURSOR_SIGNING_SECRET` と `RUNTIME_TOKEN_SECRET` は、`control_plane_secrets` で `generate = true` を指定すると
-Terraform が別々に生成します。新設時の定義は次のとおりです。自動生成するキーは `TF_VAR_control_plane_secret_values`
-から省きます。Vercel には `value_wo` で渡し、plan や state には値を保存しません。
+### Terraform が生成する署名鍵
 
-```hcl
-control_plane_secrets = {
-  CURSOR_SIGNING_SECRET = { generate = true }
-  RUNTIME_TOKEN_SECRET  = { generate = true }
-}
+`CURSOR_SIGNING_SECRET` と `RUNTIME_TOKEN_SECRET` は Terraform が個別に生成し、Vercel へ write-only で渡します。
+旧構成から切り替えるときは、両キーを `control_plane_secrets` と `TF_VAR_control_plane_secret_values` から外します。
+旧アドレスで管理済みのキーは `moved` で引き継ぎます。Vercel にだけ存在するキーは Production 専用の ID を照合し、
+次の CLI import を各キーに対して一度実行します。
+
+```sh
+terraform import -var-file=production.local.tfvars \
+  'vercel_project_environment_variable.control_plane_generated_secret["CURSOR_SIGNING_SECRET"]' \
+  'write-only:<team_id>/<project_id>/<production_env_id>'
 ```
 
-既存のキーを取り込むときは `generate` を省略し、現行値を渡します。生成方式への切り替えは別の変更としてレビューし、
-既存のキーの設定に `generate = true` を追加して `version` を増やします。以後も `version` を増やした
-ときに新しい値を書き込みます。Cursor の署名鍵を変えると発行済み cursor は無効になります。Runtime の署名鍵を変える
-前に稼働中の Runtime を停止します。生成済みの値は Vercel や Terraform から取り出せないため、復旧時は新しい値へ
-ローテーションします。切り替えと再デプロイは [runbook の Secret rotation](../../docs/runbook.md#8-secret-rotation) に従います。
+初回 import 後に version を登録すると新しい鍵が書き込まれます。管理済みでも state の version がコードと異なる場合は
+鍵が更新されます。Runtime の鍵を更新する前に稼働中の Runtime を停止し、Cursor の鍵を更新すると既存 cursor は無効になります。
+次回ローテーションは `control_plane_secrets.tf` の対象キーの version を増やします。
+[ローテーション手順](../../docs/runbook.md#8-secret-rotation)
 
 Turn の期限 25 分、Sandbox の期限 30 分、停止後の保持 8 日、TTL、制限値とモデル設定は
 [Control Plane の TypeScript 定数](../../apps/control-plane/src/config.ts) で管理します。
@@ -248,13 +249,13 @@ write-only 値の drift は取得できないため、Vercel / Supabase の監�
 
 Production の既存リソースを取り込むため、Vercel プロジェクトの環境変数と Supabase の DB パスワードは
 共通ポリシー §3 の write-only 属性で管理します。アプリで使う Supabase API キーは Management API から一時的に取得し、
-パスワード、発行元が別のトークン、既存の署名鍵などは secret manager から ephemeral 入力で渡します。
+パスワード、発行元が別のトークンなどは secret manager から ephemeral 入力で渡します。
 GitHub Actions の資格情報、Supabase Vault、Supabase API key の発行・失効は各サービスの手順で管理します。
 
 - Vercel では対象キーの `version` を増やします。外部から供給するキーは ephemeral map に新しい値を注入し、
   ほかの管理キーには現行値を渡します。レビュー済みの plan を適用し、対象アプリを再デプロイして疎通と state を確認します。
   発行・猶予・失効の順序は [runbook の Secret rotation](../../docs/runbook.md#8-secret-rotation) に従います。
-- `generate = true` の署名鍵は、対象キーの `version` を増やすと Terraform が新しい値を書き込みます。
+- 自動生成する署名鍵は、コード内の対象キーの version を増やすと Terraform が新しい値を書き込みます。
   Runtime 署名鍵を更新する前に、稼働中の Runtime を停止します。
 - `SUPABASE_SECRET_KEY` は Supabase で新しいキーを発行し、`supabase_key_id` と `version` を更新します。
   Realtime の疎通を確認してから旧キーを失効させます。既存設定が legacy `service_role` の場合はこの順序で `sb_secret_` に移行します。

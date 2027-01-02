@@ -86,7 +86,7 @@
 ### TF-05: 秘密値の write-only 化とローテーション手順
 
 - **内容**: Vercel の秘密環境変数と Supabase の DB パスワードを write-only / ephemeral 方式へ統一する。state に秘密値が入っていないことを確認する検査手順を追加し、`value_wo_version` / `database_password_wo_version` を増やして更新するローテーション手順を `docs/runbook.md` または `infra/terraform/README.md` に追記する。`docs/runbook.md` の環境変数・secret rotation の記述と矛盾しないようにする。
-- **成果物**: write-only 設定、サーバー用の Cursor・Runtime 署名鍵の任意の自動生成、秘密値検査手順、ローテーション手順
+- **成果物**: write-only 設定、サーバー用の Cursor・Runtime 署名鍵の自動生成、秘密値検査手順、ローテーション手順
 - **完了条件**: 既知の秘密値が state と plan ファイルに含まれないことを、値を出力しない検査で確認できる。ローテーション手順に沿って 1 つの secret を更新できる（実際の値は文書に残さない）。
 - **依存**: TF-02、TF-03、TF-04
 
