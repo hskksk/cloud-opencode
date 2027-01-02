@@ -54,11 +54,14 @@
 - **主なコマンド例**:
   ```bash
   terraform import vercel_project.control_plane <project_id>
+  terraform import -var-file=production.local.tfvars \
+    vercel_project_environment_variable.sandbox_image \
+    '<team_id>/<project_id>/<production_env_id>'
   terraform import \
     'vercel_project_environment_variable.control_plane_secret["DATABASE_URL"]' \
     'write-only:<team_id>/<project_id>/<env_var_id>'
   ```
-  通常は `imports.tf` の import ブロックを使い、plan で import ID と差分を確認する。秘密値はコマンドライン引数に書かず、環境変数から渡す。
+  `SANDBOX_IMAGE` は初回だけ上記の CLI コマンドで取り込む。すでに旧アドレスで管理している場合は `moved` で引き継ぐ。ほかの既存リソースは通常 `imports.tf` を使い、plan で import ID と差分を確認する。秘密値は環境変数から渡す。
 
 ### TF-03: Vercel Console の import
 

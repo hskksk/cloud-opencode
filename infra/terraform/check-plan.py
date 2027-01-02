@@ -107,8 +107,9 @@ def verify_plan(plan, allowed_creates, allow_pepper_removal):
             continue
 
         if is_env:
+            key = "SANDBOX_IMAGE" if address == f"{ENV_TYPE}.sandbox_image" else resource.get("index")
             for attributes in (before, after):
-                if attributes is not None and not production_only(attributes, resource.get("index")):
+                if attributes is not None and not production_only(attributes, key):
                     raise CheckError(f"Check the key and Production-only scope of {address}.")
             if before and before.get("id"):
                 identity = (before.get("project_id"), before["id"])

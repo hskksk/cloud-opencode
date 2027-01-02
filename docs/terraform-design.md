@@ -127,7 +127,7 @@ infra/terraform/
 
 `SUPABASE_URL` をすでに取り込んでいた場合は、Vercel の値を残して state から外す。`DATABASE_URL` は Supabase provider の `supabase_pooler` で得た Transaction Pooler と、既存のアプリ用 LOGIN ロールから組み立てる。`SUPABASE_SECRET_KEY` は既存キーの UUID を指定して取得する。`supabase_apikey` と `supabase_apikeys` はキーの実値を state に保存するため、発行・失効は Supabase で行い、キーの取得には ephemeral リクエストを使う。
 
-`SANDBOX_IMAGE` は `vercel_vcr_repository.sandbox.url` に `:latest` を付けて構成する。既存のリポジトリには `prevent_destroy = true` を付け、イメージの公開は GitHub Actions が担う。[Runtime image workflow](../.github/workflows/runtime-image.yml)
+`vercel_project_environment_variable.sandbox_image` は `vercel_vcr_repository.sandbox.url` に `:latest` を付けた値を Production に設定する。未取り込みの既存の `SANDBOX_IMAGE` は一度 `terraform import` で取り込む。旧 Terraform アドレスは `moved` で引き継ぐ。リポジトリには `prevent_destroy = true` を付け、イメージの公開は GitHub Actions が担う。[Runtime image workflow](../.github/workflows/runtime-image.yml)
 
 `CURSOR_SIGNING_SECRET` と `RUNTIME_TOKEN_SECRET` は `generate = true` のときに ephemeral `random_password` で個別に生成し、Vercel へ write-only で渡す。既存の値は初回取り込みで維持し、生成方式への切り替えは `version` を進めて行う。ローカル CLI の API キー発行では現行の `API_KEY_PEPPER` を使う。現行の pepper とローテーション中の旧 pepper は引き続き ephemeral 入力で渡す。
 
