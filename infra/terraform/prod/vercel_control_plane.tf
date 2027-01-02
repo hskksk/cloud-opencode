@@ -41,9 +41,7 @@ resource "vercel_project" "control_plane" {
 
 locals {
   sandbox_repository_name = "cloud-opencode-runtime"
-  sandbox_image = var.sandbox_image_digest == null ? (
-    "${vercel_vcr_repository.sandbox.url}:latest"
-  ) : "${vercel_vcr_repository.sandbox.url}@${var.sandbox_image_digest}"
+  sandbox_image           = "${vercel_vcr_repository.sandbox.url}:latest"
 }
 
 resource "vercel_vcr_repository" "sandbox" {
