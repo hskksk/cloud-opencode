@@ -55,6 +55,18 @@ resource "vercel_vcr_repository" "sandbox" {
   }
 }
 
+resource "vercel_project_environment_variable" "sandbox_image" {
+  project_id = vercel_project.control_plane.id
+  key        = "SANDBOX_IMAGE"
+  target     = ["production"]
+  sensitive  = false
+  value      = local.sandbox_image
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
 resource "vercel_project_environment_variable" "control_plane_deployment_config" {
   for_each = var.control_plane_config
 
@@ -62,7 +74,7 @@ resource "vercel_project_environment_variable" "control_plane_deployment_config"
   key        = each.key
   target     = ["production"]
   sensitive  = false
-  value      = each.key == "SANDBOX_IMAGE" ? local.sandbox_image : each.value.value
+  value      = each.value.value
 
   lifecycle {
     prevent_destroy = true
@@ -105,6 +117,11 @@ removed {
 moved {
   from = vercel_project_environment_variable.control_plane_config["SANDBOX_IMAGE"]
   to   = vercel_project_environment_variable.control_plane_deployment_config["SANDBOX_IMAGE"]
+}
+
+moved {
+  from = vercel_project_environment_variable.control_plane_deployment_config["SANDBOX_IMAGE"]
+  to   = vercel_project_environment_variable.sandbox_image
 }
 
 moved {

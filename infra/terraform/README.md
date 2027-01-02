@@ -57,7 +57,7 @@ terraform validate
 `prod/imports.tf` の import ブロックは plan で既存 ID と差分を確認してから apply します。
 Control Plane の `control_plane_project_id` は Vercel の Project Settings で確認します。
 `control_plane_config` に Production の非秘密値と既存 ID、`control_plane_secrets` に
-秘密変数の名前・既存 ID・バージョンを設定します。非秘密値は `SANDBOX_IMAGE`、`SANDBOX_REGION`、
+秘密変数の名前・既存 ID・バージョンを設定します。非秘密の入力値は `SANDBOX_REGION` と
 `GITHUB_ALLOWED_REPOSITORIES` です。リージョンは既存の Drive の配置に合わせます。
 
 `SUPABASE_URL` は [Vercel の Supabase Integration](https://supabase.com/docs/guides/integrations/vercel-marketplace) から供給します。
@@ -79,7 +79,6 @@ control_plane_database_username = "control_plane_app_login"
 
 control_plane_config = {
   SANDBOX_REGION = { value = "hnd1", import_id = "configEnvironmentId" }
-  SANDBOX_IMAGE  = { import_id = "sandboxImageEnvironmentId" }
 }
 
 control_plane_secrets = {
@@ -105,8 +104,9 @@ Supabase provider にも渡すため、`SUPABASE_ACCESS_TOKEN` への二重設�
 この JSON から `DATABASE_URL` と `SUPABASE_SECRET_KEY` を外し、アプリ用パスワードとキーの UUID を設定します。
 既存の Vercel 変数は `write-only:<team_id>/<project_id>/<env_id>` 形式で取り込みます。初回の version 設定で
 値を再送するため、既存の LOGIN ロール、パスワード、API キーの UUID を使います。
-既存エントリの `import_id` は維持します。未設定の任意キーは map から省き、未作成のキーを意図的に
-新設するときだけ `import_id` を省きます。`CONTROL_PLANE_URL` と Vercel system 変数は個別に登録しません。
+既存エントリの `import_id` は初回の取り込みに使います。対象が state に入った後は、map のキーと設定を維持したまま
+`import_id` を外せます。state で未管理の既存エントリを取り込む際は、Vercel の ID を指定します。
+`CONTROL_PLANE_URL` と Vercel system 変数は個別に登録しません。
 
 `CURSOR_SIGNING_SECRET` と `RUNTIME_TOKEN_SECRET` は、`control_plane_secrets` で `generate = true` を指定すると
 Terraform が別々に生成します。新設時の定義は次のとおりです。自動生成するキーは `TF_VAR_control_plane_secret_values`
@@ -120,7 +120,7 @@ control_plane_secrets = {
 ```
 
 既存のキーを取り込むときは `generate` を省略し、現行値を渡します。生成方式への切り替えは別の変更としてレビューし、
-既存の `import_id` を維持したまま `generate = true` を指定して `version` を増やします。以後も `version` を増やした
+既存のキーの設定に `generate = true` を追加して `version` を増やします。以後も `version` を増やした
 ときに新しい値を書き込みます。Cursor の署名鍵を変えると発行済み cursor は無効になります。Runtime の署名鍵を変える
 前に稼働中の Runtime を停止します。生成済みの値は Vercel や Terraform から取り出せないため、復旧時は新しい値へ
 ローテーションします。切り替えと再デプロイは [runbook の Secret rotation](../../docs/runbook.md#8-secret-rotation) に従います。
@@ -148,8 +148,19 @@ Queue consumer、Vercel の outbox cron、Realtime の購読を確認します�
 Control Plane の既存の `cloud-opencode-runtime` を `vercel_vcr_repository.sandbox` に import します。
 非公開として定義し、plan で公開範囲の変更やリポジトリの作成・置換・削除がないことを確認します。
 Terraform はリポジトリの `url` と `:latest` から `SANDBOX_IMAGE` を組み立て、`sandbox_image` として出力します。
-旧構成の `control_plane_config.SANDBOX_IMAGE` からは `value` を外し、既存の Production 用 `import_id` を引き継ぎます。
-Production と Preview で共有している場合は、取り込み前にそれぞれの対象と値を保って分離します。
+旧構成から移行する場合は、`control_plane_config` から `SANDBOX_IMAGE` の項目を外します。
+旧アドレスですでに取り込んでいる場合は、plan/apply で `moved` が同じ Vercel 変数の state を引き継ぎます。
+
+Vercel に既存の `SANDBOX_IMAGE` があり、まだ state に入っていない場合は、初回に `terraform import` を実行します。
+Production と Preview で共有している場合は、取り込み前にそれぞれの対象と値を保って分離し、Production 専用の ID を使います。
+
+```sh
+terraform import -var-file=production.local.tfvars \
+  vercel_project_environment_variable.sandbox_image \
+  '<team_id>/<control_plane_project_id>/<production_env_id>'
+```
+
+import 後は通常の plan で既存の変数が使われることを確認します。
 
 イメージのビルド、push、タグは GitHub Actions の [Runtime image workflow](../../.github/workflows/runtime-image.yml) が担います。
 新しく作成する Sandbox は `:latest` を参照するため、イメージ更新ごとの Terraform apply は不要です。
