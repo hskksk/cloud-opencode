@@ -96,9 +96,10 @@ def verify_plan(plan, allowed_creates, allow_pepper_removal):
         is_env = resource["type"] == ENV_TYPE
         if actions == ["forget"]:
             retired_setting = (
-                resource["name"] == "retired_control_plane_settings"
+                resource["name"] == "control_plane_deployment_config"
                 and resource.get("index") in (
-                    "SUPABASE_URL", "OPENCODE_DEFAULT_MODEL", "OPENCODE_ALLOWED_MODELS"
+                    "SUPABASE_URL", "OPENCODE_DEFAULT_MODEL", "OPENCODE_ALLOWED_MODELS",
+                    "SANDBOX_REGION", "GITHUB_ALLOWED_REPOSITORIES",
                 )
             )
             if not is_env or (resource["name"] != "control_plane_config" and not retired_setting):

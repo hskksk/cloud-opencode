@@ -122,12 +122,14 @@ infra/terraform/
 `docs/runbook.md` §1.1 と `.env.example` を正とする。Terraform 管理対象は次のとおり。
 
 - **秘密値**: `DATABASE_URL`、`SUPABASE_SECRET_KEY`、`API_KEY_PEPPER`、`API_KEY_PEPPER_PREVIOUS`（ローテーション期間のみ）、`CURSOR_SIGNING_SECRET`、`RUNTIME_TOKEN_SECRET`、`OPENCODE_GO_API_KEY`、`GITHUB_TOKEN`、`REAPER_CRON_SECRET`
-- **非秘密の設定値**: `SANDBOX_IMAGE`（VCR リポジトリの `url` から構成する）、`SANDBOX_REGION`、`GITHUB_ALLOWED_REPOSITORIES`
+- **非秘密の設定値**: `SANDBOX_IMAGE`（VCR リポジトリの `url` から構成する）
 - **管理しない値**: `SUPABASE_URL`（Vercel の Supabase Integration が供給する）、`CONTROL_PLANE_URL`（Vercel の system environment variable から自動導出する）、Vercel が自動設定する変数
 
 `SUPABASE_URL` をすでに取り込んでいた場合は、Vercel の値を残して state から外す。`DATABASE_URL` は Supabase provider の `supabase_pooler` で得た Transaction Pooler と、既存のアプリ用 LOGIN ロールから組み立てる。`SUPABASE_SECRET_KEY` は既存キーの UUID を指定して取得する。`supabase_apikey` と `supabase_apikeys` はキーの実値を state に保存するため、発行・失効は Supabase で行い、キーの取得には ephemeral リクエストを使う。
 
 `vercel_project_environment_variable.sandbox_image` は `vercel_vcr_repository.sandbox.url` に `:latest` を付けた値を Production に設定する。未取り込みの既存の `SANDBOX_IMAGE` は一度 `terraform import` で取り込む。旧 Terraform アドレスは `moved` で引き継ぐ。リポジトリには `prevent_destroy = true` を付け、イメージの公開は GitHub Actions が担う。[Runtime image workflow](../.github/workflows/runtime-image.yml)
+
+Sandbox リージョンは Control Plane の TypeScript 定数 `kix1` とし、`GITHUB_ALLOWED_REPOSITORIES` は Vercel で管理する。旧 `control_plane_config` の変数は Vercel の設定を保持して state から外す。
 
 `CURSOR_SIGNING_SECRET` と `RUNTIME_TOKEN_SECRET` は `generate = true` のときに ephemeral `random_password` で個別に生成し、Vercel へ write-only で渡す。既存の値は初回取り込みで維持し、生成方式への切り替えは `version` を進めて行う。ローカル CLI の API キー発行では現行の `API_KEY_PEPPER` を使う。現行の pepper とローテーション中の旧 pepper は引き続き ephemeral 入力で渡す。
 
