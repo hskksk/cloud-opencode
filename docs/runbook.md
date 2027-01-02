@@ -12,7 +12,7 @@
 
 - **Vercel Functions（Control Plane）**: Hono API。`api/handler.ts` が公開 API、
   `api/queues/operations.ts` が operation consumer、`api/outbox/dispatch.ts` が outbox
-  dispatcher、cron `/api/cron/reaper` が Reaper を起動します。
+  dispatcher です。Supabase は毎分 `/api/cron/reaper` に POST し、Reaper を Queue に登録します。
 - **Supabase Postgres**: private `control` schema（Data API 非公開、RLS 有効）。
   `control_plane_app` / `control_plane_worker` / `control_plane_dispatcher` の
   3 group role はすべて `NOLOGIN NOINHERIT NOBYPASSRLS` です（詳細は
@@ -27,7 +27,8 @@
 ### 1.1 環境変数と秘密配置
 
 `.env.example` を正とします。秘密は Vercel Secret（本番 / preview）と、migration 用の
-ローカル / CI 環境だけに置き、リポジトリや log に出しません。
+ローカル / CI 環境に置き、リポジトリや log に出しません。Terraform に取り込んだ Production 設定は
+[Terraform 運用ガイド](../infra/terraform/README.md) に従って更新します。
 
 | 変数 | 配置 | 用途 |
 | --- | --- | --- |
@@ -36,11 +37,12 @@
 | `API_KEY_PEPPER` / `API_KEY_PEPPER_PREVIOUS` | Vercel secret | API key HMAC の現行 / ローテーション前 pepper |
 | `RUNTIME_TOKEN_SECRET` | Vercel secret | Runtime token の HMAC 鍵 |
 | `CURSOR_SIGNING_SECRET` | Vercel secret | 一覧 cursor 署名（未指定時は `API_KEY_PEPPER`） |
-| `SUPABASE_URL` / `SUPABASE_SECRET_KEY` | Vercel secret | Realtime Broadcast（任意） |
+| `SUPABASE_URL` / `SUPABASE_SECRET_KEY` | Vercel 設定 / secret | Realtime Broadcast（任意） |
 | `OPENCODE_GO_API_KEY` / `GITHUB_TOKEN` | Vercel secret | egress brokering 元（Sandbox へ渡さない） |
 | `SANDBOX_IMAGE` | Vercel | 本番では GitHub Actions が公開した VCR イメージの `:latest` 参照 |
 | Sandbox リージョン | Control Plane の TypeScript 定数 | Sandbox と Drive は `kix1` |
 | `GITHUB_ALLOWED_REPOSITORIES` | Vercel | owner ごとに許可する repository |
+| `REAPER_CRON_SECRET` | Vercel secret / Supabase Vault | scoped Reaper の毎分 POST を認証 |
 
 期限、TTL、worker、relay、Reaper、rate limit、quota とモデル設定は
 [Control Plane の TypeScript 定数](../apps/control-plane/src/config.ts) で管理します。
@@ -130,7 +132,8 @@ DIRECT_DATABASE_URL='postgresql://...' API_KEY_PEPPER='...' \
 previous pepper で一致したキーは、認証成功時に current pepper へ**自動 rehash**されます。
 
 1. Vercel の環境変数で `API_KEY_PEPPER` を新しい値に、`API_KEY_PEPPER_PREVIOUS` を旧値に
-   設定し、再デプロイします（両方を同時に切り替える）。
+   設定し、再デプロイします（両方を同時に切り替える）。Terraform 管理下では、両キーを
+   [Terraform のローテーション手順](../infra/terraform/README.md#秘密値のローテーション)で切り替えます。
 2. しばらくクライアントの通常認証を流し、previous pepper のキーが current pepper へ
    rehash されるのを待ちます。rehash 済みの確認例:
 
@@ -499,13 +502,10 @@ transaction でのみ解除します。旧実装の生成物や対象外 Runtime
 
 ### 5.10 Reaper 停止
 
-検出: Queue / Schedule の未実行、`REAPER_*` alert の増加、cron ログ欠落。
-
-確認: `/api/cron/reaper` の実行履歴、Queue `control-operations` の配送、cron 設定
-（`vercel.json`）、Vercel の deployment / region 状態を確認します。Reaper は Vercel Schedule → Queue → operation worker の `reaperRunner` 経由で起動します。Reaper が止まっても
-Queue からの通常 operation 配送は継続しますが、lease recovery / TTL GC / stale outbox /
-stalled delete の回復が止まるため、原因（deploy 失敗、環境変数不備、DB 接続 / RLS 設定）
-を解消して再デプロイします。復旧後は `ops-alerts.ts` で解消を確認します。
+`control.reaper_scan.last_success_at` の更新が止まったら、Supabase の
+[毎分スケジュール](#scoped-reaper-の毎分実行)、`/api/cron/reaper` の応答、
+Queue `control-operations` の配送と worker の実行を順に確認します。POST が 202 を返した時点では Queue 登録まで完了しています。
+Vercel の `REAPER_CRON_SECRET` と Vault の対応、DB 接続、RLS 設定を照合し、復旧後に `last_success_at` の更新と `ops-alerts.ts` を確認します。
 
 ### 5.11 Reaper の RLS と worker role
 
@@ -653,6 +653,9 @@ docker rm -f cloud-opencode-restore-pg
 
 ## 8. Secret rotation
 
+Terraform 管理下の Production では、以下の発行・切り替え・失効の順序と
+[Terraform のローテーション手順](../infra/terraform/README.md#秘密値のローテーション)を組み合わせます。
+
 | Secret | 影響 | 手順の要点 |
 | --- | --- | --- |
 | `API_KEY_PEPPER` / `API_KEY_PEPPER_PREVIOUS` | 公開 API キーの HMAC。全キーが対象 | §2.2。current と previous を同時に設定してデプロイし、rehash 完了を確認後に previous を削除。`CURSOR_SIGNING_SECRET` 未設定だと cursor も無効化される |
@@ -661,6 +664,7 @@ docker rm -f cloud-opencode-restore-pg
 | `SUPABASE_SECRET_KEY` | Realtime Broadcast / server-side subscription の認証 | Supabase で新 key を発行し Vercel secret を更新・再デプロイ。旧 key を失効。Realtime が失敗しても DB poll fallback（2 秒）で継続する。`SUPABASE_URL` 未設定時は Noop |
 | `OPENCODE_GO_API_KEY` | egress brokering 経由の LLM 呼び出し | OpenCode Go で新 key を発行し Vercel secret 更新・再デプロイ。移行確認後に旧 key を失効。provider error / 利用上限を監視 |
 | `GITHUB_TOKEN` | private repository の Git / GitHub API | GitHub で新 token を発行し Vercel secret 更新・再デプロイ。旧 token を失効。`repository_clone_failed` と `GITHUB_ALLOWED_REPOSITORIES` を確認 |
+| `REAPER_CRON_SECRET` | scoped Reaper のスケジュール認証 | [毎分スケジュール](#scoped-reaper-の毎分実行) を停止し、Vault と Vercel の値を更新する。再デプロイ後に POST の 202 を確認してから再開する |
 
 共通: 変更は Vercel の environment（production / preview / development）ごとに行い、
 変更後にヘルスチェック・認証スモーク・`ops-alerts.ts` を確認します。secret の値を

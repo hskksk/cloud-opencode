@@ -127,3 +127,8 @@ MVP hardening の運用手順は [docs/runbook.md](docs/runbook.md) にまとめ
 を使います（`DIRECT_DATABASE_URL` が必要）。CI は `.github/workflows/ci.yml` で
 typecheck / lint / format / unit test と、Postgres service container での migration・
 pgTAP・DB integration test を実行します。
+
+## 本番インフラ
+
+Vercel と Supabase の Production 設定の取り込み・変更手順は
+[Terraform 運用ガイド](infra/terraform/README.md) を参照してください。

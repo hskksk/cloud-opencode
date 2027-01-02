@@ -6,12 +6,12 @@
 
 ## 事前準備
 
-| 確認先        | 確認・設定する内容                                                                                                                                                                                                                                                  |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| HCP Terraform | 組織 `hskksk` のプロジェクト `cloud-opencode` に workspace `cloud-opencode-prod` を UI または API で事前作成する。CLI-driven workflow、Execution Mode **Local**、Terraform **1.17.3**、Auto-apply 無効に設定し、操作者に state の読み取り・更新・ロック権限を付ける |
-| CLI           | Terraform 1.17.3。`terraform login` または `TF_TOKEN_app_terraform_io` で認証する                                                                                                                                                                                   |
-| Vercel        | 対象 team ID と両プロジェクトの ID、Git / ビルド設定、Production 環境変数の ID・対象・機密区分を確認する。`VERCEL_API_TOKEN` は対象 team にスコープし、作業に必要な project / environment variable の権限を持たせる                                                 |
-| Supabase      | 本番の project ref、組織 slug、リージョン、API 設定と SSL 強制の現状を確認する。`SUPABASE_ACCESS_TOKEN` は本番プロジェクトを操作できる権限を持つアカウントのものを使う。既存 DB パスワードは運用者の secret manager から取得する                                    |
+| 確認先        | 確認・設定する内容                                                                                                                                                                                                                                                        |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| HCP Terraform | 組織 `hskksk` のプロジェクト `cloud-opencode` に workspace `cloud-opencode-prod` を UI または API で事前作成する。CLI-driven workflow、Execution Mode **Local**、Terraform **1.17.3**、Auto-apply 無効に設定し、操作者に state の読み取り・更新・ロック権限を付ける       |
+| CLI           | Terraform 1.17.3。`terraform login` または `TF_TOKEN_app_terraform_io` で認証する                                                                                                                                                                                         |
+| Vercel        | 対象 team ID と両プロジェクトの ID、Git / ビルド設定、Production 環境変数の ID・対象・機密区分を確認する。`VERCEL_API_TOKEN` は対象 team にスコープし、作業に必要な project / environment variable の権限を持たせる                                                       |
+| Supabase      | 本番の project ref、組織 slug、リージョン、API 設定と SSL 強制の現状を確認する。アプリの API キーを取得する場合は `TF_VAR_supabase_access_token`、Supabase provider のみで使う場合は `SUPABASE_ACCESS_TOKEN` で認証する。既存 DB パスワードは secret manager から取得する |
 
 Vercel の `cloud-opencode-control-plane` / `cloud-opencode-console` と、Supabase の
 `cloud-opencode`（`ap-northeast-1`）が取り込み候補です。初回作業時に対象 ID と設定を照合してください。
@@ -195,3 +195,94 @@ API が返し得る設定に秘密値がないことを作業前に確認しま�
 
 適用後は `supabase db advisors --linked --type security` が 0 件、ローカルの `supabase test db` が成功、
 アプリの DB 接続と既存 migration 履歴に異常がないことを確認します。
+
+## 変更・適用・drift 検出
+
+1. [入力変数](prod/variables.tf) を基に、初回は既存の Production 設定を棚卸しします。プロジェクト ID、
+   変数の import ID、非秘密値、ローテーションバージョンをスタックの `production.local.tfvars` に記録します。
+   管理対象の全キーを照合し、未設定の任意キーを省きます。レビュー済みの入力値は操作者間で安全に共有します。
+2. PR で静的検証を通し、更新対象と運用影響を確認します。Terraform Cloud は Local execution のため、
+   Production の資格情報を持つ操作者が PR のコードで plan を実行します。
+3. `prod` の専用シェルで接続先を確認し、以下の順で plan を検査します。Shell の `xtrace`、Terraform の `TF_LOG*` と
+   `TF_CLI_ARGS*` で設定するデバッグ・追加オプションは解除します。plan は権限を絞った一時ディレクトリに置き、
+   state はリモートから検査プロセスのメモリへ読み込みます。
+
+   ```sh
+   umask 077
+   plan_dir=$(mktemp -d)
+   trap 'rm -f "$plan_dir/prod.tfplan"; rmdir "$plan_dir"' EXIT
+   plan="$plan_dir/prod.tfplan"
+
+   terraform plan -input=false -lock-timeout=5m \
+     -var-file=production.local.tfvars -out="$plan" >/dev/null
+   python3 ../check-plan.py "$plan"
+   ```
+
+   検査は保存 plan と JSON に既知の秘密値がないこと、および Production 専用の Vercel 対象と操作を確認します。
+   旧値なども検査する場合は運用者の secret manager から `TF_AUDIT_EXTRA_SECRETS` を JSON 文字列配列で注入します。
+   検査の対象は注入した既知値です。初回は provider が読み込む設定の棚卸しも行います。
+   新規 Vercel 変数の作成を承認済みなら `--allow-create 'vercel_project_environment_variable.control_plane_secret["REAPER_CRON_SECRET"]'`
+   のように該当アドレスを許可します。置換は適用しません。
+
+4. 検査後に手元で `terraform show "$plan"` を確認します。
+   PR にはリソースアドレス、操作、設定項目、ヘルスチェック計画の要約を記載します。
+   plan 本体、JSON、state、Terraform の生ログは添付しません。
+5. マージ後に `main` から同じ入力で plan と検査をやり直します。運用者が保守時間と差分を
+   承認した時点で、手動で次のコマンドを実行します。保存 plan の apply には Terraform の確認プロンプトがないため、
+   このコマンドの実行が承認操作です。書き込み時にも同じ ephemeral 値を環境に注入します。
+
+   ```sh
+   terraform apply -input=false -lock-timeout=5m "$plan"
+   python3 ../check-plan.py --state
+   terraform state list
+   ```
+
+6. Vercel / Supabase の適用後チェックを行い、同じ入力で refresh 付きの通常 plan が「変更なし」になることを確認します。
+   作業後はシェルを終了して一時 plan を削除し、操作者の環境から秘密値を除去します。
+
+週次と手動変更の直後に同じ plan を実行し、HCP Terraform の workspace に state の更新通知を構成します。
+ダッシュボードで意図した変更はレビューした上でコードに反映し、その他の drift は差分をレビューして Terraform で戻します。
+write-only 値の drift は取得できないため、Vercel / Supabase の監査履歴と secret manager のバージョンも照合します。
+スタック変更時に静的 CI を実行し、Production の plan は操作者が確認します。
+
+## 秘密値のローテーション
+
+Production の既存リソースを取り込むため、Vercel プロジェクトの環境変数と Supabase の DB パスワードは
+共通ポリシー §3 の write-only 属性で管理します。アプリで使う Supabase API キーは Management API から一時的に取得し、
+パスワード、発行元が別のトークンなどは secret manager から ephemeral 入力で渡します。
+GitHub Actions の資格情報、Supabase Vault、Supabase API key の発行・失効は各サービスの手順で管理します。
+
+- Vercel では対象キーの `version` を増やします。外部から供給するキーは ephemeral map に新しい値を注入し、
+  ほかの管理キーには現行値を渡します。レビュー済みの plan を適用し、対象アプリを再デプロイして疎通と state を確認します。
+  発行・猶予・失効の順序は [runbook の Secret rotation](../../docs/runbook.md#8-secret-rotation) に従います。
+- 自動生成する署名鍵は、コード内の対象キーの version を増やすと Terraform が新しい値を書き込みます。
+  Runtime 署名鍵を更新する前に、稼働中の Runtime を停止します。
+- `SUPABASE_SECRET_KEY` は Supabase で新しいキーを発行し、`supabase_key_id` と `version` を更新します。
+  Realtime の疎通を確認してから旧キーを失効させます。既存設定が legacy `service_role` の場合はこの順序で `sb_secret_` に移行します。
+- Control Plane の LOGIN ロールのパスワードを更新するときは、`TF_VAR_control_plane_database_password` と
+  `DATABASE_URL` の `version` を更新します。Supabase のプロジェクト DB パスワードの変更とは別に実施します。
+- `API_KEY_PEPPER` と `API_KEY_PEPPER_PREVIOUS` は [runbook §2.2](../../docs/runbook.md#22-ローテーション) に沿って
+  同時に切り替えます。rehash が完了したら previous の定義と ephemeral 値を外し、検査時に
+  `--allow-pepper-removal` を指定して単独の削除を確認してから適用・再デプロイします。
+- `REAPER_CRON_SECRET` の変更前に Supabase のスケジュールを停止します。Vercel の `version` を増やし、
+  ephemeral map と Vault を同じ新しい値で更新します。Control Plane の再デプロイ後、認証済み POST の 202 を
+  確認してスケジュールを再開し、`control.reaper_scan.last_success_at` が進むことを確認します。
+- Supabase は `supabase_database_password_version` を増やして `TF_VAR_supabase_database_password` に新しい値を渡します。
+  パスワードを使用する接続を棚卸しし、メンテナンス時間に Supabase と運用端末・CI の接続情報を更新し、TLS での疎通を確認します。
+- 旧値に戻す場合もバージョンを増やし、復旧用の値または Supabase のキー UUID を指定します。
+  旧資格情報は復旧期間を終えてから失効します。
+
+## 復旧と provider 更新
+
+- 適用が途中で止まった場合は HCP Terraform の state 履歴と Vercel / Supabase の実設定を照合します。
+  実行が終わり HCP Terraform がロックを解放した後、古い plan を破棄し、最新の state から plan を作り直します。
+- 設定の復旧は `main` で前方修正し、同じ plan・レビュー・適用の順で行います。Terraform Cloud の state 履歴の復元は
+  state 自体が壊れた場合の最終手段です。復元前に対象のリソース ID と実環境の差分を確認し、復元後は refresh 付き plan を確認します。
+  DB のデータ復旧は [runbook の Backup / PITR](../../docs/runbook.md#62-supabase-backup--pitr) に従います。
+- Provider 更新は専用 PR で `versions.tf` と `.terraform.lock.hcl` を更新します。import の挙動、write-only の schema、
+  管理対象外の settings に影響がないかを確認し、次のコマンドでロックを再生成して静的検証と本番 plan を通します。
+
+  ```sh
+  terraform providers lock \
+    -platform=linux_amd64 -platform=linux_arm64 -platform=darwin_amd64 -platform=darwin_arm64
+  ```

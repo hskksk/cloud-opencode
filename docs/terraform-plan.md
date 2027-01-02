@@ -1,6 +1,6 @@
 # Terraform 導入計画
 
-更新日: 2026-12-26 ／ 設計: [terraform-design.md](terraform-design.md) ／ 状態: 計画（未実施）
+更新日: 2026-12-26 ／ 設計: [terraform-design.md](terraform-design.md) ／ 手順: [Terraform 運用ガイド](../infra/terraform/README.md)
 
 ## 1. ゴールと完了条件
 
@@ -20,45 +20,48 @@
 
 | 準備項目 | 確認内容 |
 | --- | --- |
-| Terraform Cloud | 組織名、プロジェクト `cloud-opencode`、ワークスペース `cloud-opencode-prod`、操作者の権限、Terraform バージョン 1.11 以上 |
-| ローカル CLI | Terraform 1.11 以上、`terraform login` または `TF_TOKEN_app_terraform_io` |
+| Terraform Cloud | 組織 `hskksk`、プロジェクト `cloud-opencode`、ワークスペース `cloud-opencode-prod`、操作者の権限、Terraform 1.17.3 |
+| ローカル CLI | Terraform 1.17.3、`terraform login` または `TF_TOKEN_app_terraform_io` |
 | Vercel | team ID、Control Plane / Console のプロジェクト ID、`VERCEL_API_TOKEN` の必要権限 |
 | Supabase | organization slug、本番プロジェクト ref、既存 DB パスワードの安全な取得方法、`SUPABASE_ACCESS_TOKEN` |
 | 現状の棚卸し | Production の環境変数一覧、Supabase API 設定、network / SSL / pooler / storage の現状値。値は秘密情報として扱い、PR やログに出さない |
 | 運用合意 | 初回は Production のみを対象とし、Preview 環境変数と Supabase API key は対象外とする |
 
-事前に Terraform Cloud の画面または API でプロジェクトとワークスペースを作成しておく。ワークスペースの Execution Mode は `Local`、Terraform バージョンは 1.11 以上にする。組織名は CLI の `TF_CLOUD_ORGANIZATION` で渡す。
+事前に Terraform Cloud の UI または API でプロジェクトと workspace を作成する。共通ポリシー §4.2 の例外として CLI-driven workflow、Execution Mode `Local`、Terraform 1.17.3、Auto-apply 無効に設定する。操作者は [スタック専用の `.env`](../infra/terraform/README.md#初期化と検証) から接続先を渡し、PR の plan とマージ後の apply を CLI で行う。
 
 ## 3. タスク
 
 ### TF-00: Terraform Cloud とリポジトリの足場
 
-- **内容**: ワークスペースの作成・権限確認、`infra/terraform/README.md` の作成、`.gitignore` への Terraform 一時ファイル追加（`.terraform/`、`*.tfstate`、`*.tfstate.*`、`crash.log`）。`.terraform.lock.hcl` はコミット対象にする。
-- **成果物**: ワークスペース、README、`.gitignore` 更新
+- **内容**: ワークスペースの作成・権限確認、`infra/terraform/README.md` の作成、`.gitignore` と `.terraformignore` への state、plan、ローカル入力、override、資格情報の除外設定。`.terraform.lock.hcl` はコミット対象にする。
+- **成果物**: Workspace、README、`.env.example`、`.gitignore`、`.terraformignore`
 - **完了条件**: `terraform login` 後に空のルートから Terraform Cloud の state へ接続できる。認証情報や state が Git の管理対象外になっている。
 - **依存**: なし
 
 ### TF-01: ルートモジュールの作成と静的検証
 
-- **内容**: `infra/terraform/prod/` に `versions.tf`、`providers.tf`、`cloud.tf`、`variables.tf`、`outputs.tf` を作成する。Terraform と provider のバージョンを固定し、Vercel / Supabase provider の設定を環境変数から行う。非秘密の識別子（team ID、プロジェクト ref など）は変数にする。CI に `terraform fmt -check -recursive` と `terraform init -backend=false` + `terraform validate` を追加する。CI で cloud 認証が不要であることを確認し、必要な場合は認証情報なしで validate できる構成にする。
+- **内容**: `infra/terraform/prod/` に `versions.tf`、`providers.tf`、`variables.tf`、`outputs.tf` を作成する。`versions.tf` に空の `cloud {}` を置く。Terraform と provider のバージョンを固定し、Vercel / Supabase provider の設定を環境変数から行う。非秘密の識別子（team ID、プロジェクト ref など）は変数にする。スタック単位の CI で `terraform fmt -check -recursive`、`terraform init -backend=false`、`terraform validate` を実行する。
 - **成果物**: Terraform ルート、ロックファイル、CI の静的検証
-- **完了条件**: ローカルと CI で fmt / validate が成功し、秘密値なしで実行できる。`terraform plan` はリソース未定義のため空の差分になる。
+- **完了条件**: ローカルと CI で、認証情報なしの fmt / init / validate が成功する。認証済みの CLI から実行する `terraform plan` はリソース未定義のため空の差分になる。
 - **依存**: TF-00
 
 ### TF-02: Vercel Control Plane の import
 
-- **内容**: `vercel_project.control_plane` と Production の環境変数リソースを定義し、既存プロジェクトを import する。プロジェクト名、`root_directory = "apps/control-plane"`、Git 接続、framework などの現状値を一致させる。環境変数は秘密値を `value_wo` + `value_wo_version`、非秘密値を `value` に分け、`CONTROL_PLANE_URL` など管理しない値は触らない。`prevent_destroy = true` を付ける。
-- **成果物**: `vercel_control_plane.tf`、`variables.tf` の追加、import 記録
-- **完了条件**: import 後の plan が「変更なし」または事前に合意した差分だけになり、destroy / replace がない。適用後にデプロイ、`/v1/health`、Queue consumer、cron、Realtime 用の環境変数が従来どおり動く。
+- **内容**: `vercel_project.control_plane`、VCR の `cloud-opencode-runtime` リポジトリと Production の環境変数を import する。プロジェクト名、`root_directory = "apps/control-plane"`、Git 接続、framework などの現状値を一致させる。環境変数は秘密値を `value_wo` + `value_wo_version`、非秘密値を `value` に分ける。`SANDBOX_IMAGE` はリポジトリの `url` を参照し、イメージのビルドと push は GitHub Actions が行う。プロジェクトとリポジトリに `prevent_destroy = true` を付ける。
+- **成果物**: `vercel_control_plane.tf`、`supabase_control_plane.tf`、`variables.tf`、import 記録。`SUPABASE_URL` は Vercel の Supabase Integration が供給する。Terraform は Pooler から `DATABASE_URL` を組み立て、既存の API キーを ephemeral リクエストで取得する。期限、保持期間、レート制限、モデル設定などの挙動は Control Plane の TypeScript 定数で管理する。
+- **完了条件**: import 後の plan が「変更なし」または事前に合意した差分だけになり、destroy / replace がない。適用後にデプロイ、`/v1/health`、Queue consumer、outbox cron、Realtime と、Supabase の毎分 POST で起動する scoped Reaper の完了を確認する。
 - **依存**: TF-01
 - **主なコマンド例**:
   ```bash
   terraform import vercel_project.control_plane <project_id>
+  terraform import -var-file=production.local.tfvars \
+    vercel_project_environment_variable.sandbox_image \
+    '<team_id>/<project_id>/<production_env_id>'
   terraform import \
-    'write-only:<team_id>/<project_id>/<env_var_id>' \
-    vercel_project_environment_variable.control_plane_database_url
+    'vercel_project_environment_variable.control_plane_secret["DATABASE_URL"]' \
+    'write-only:<team_id>/<project_id>/<env_var_id>'
   ```
-  ID の形式と対象は import 前に provider のドキュメントで確認する。秘密値はコマンドライン引数に書かず、環境変数から渡す。
+  `SANDBOX_IMAGE` は初回だけ上記の CLI コマンドで取り込む。すでに旧アドレスで管理している場合は `moved` で引き継ぐ。ほかの既存リソースは通常 `imports.tf` を使い、plan で import ID と差分を確認する。秘密値は環境変数から渡す。
 
 ### TF-03: Vercel Console の import
 
@@ -78,12 +81,12 @@
   terraform import supabase_project.prod <project_ref>
   terraform import supabase_settings.prod <project_ref>
   ```
-  import 時のパスワード設定でローテーションが起きないよう、plan を確認してから適用する。
+  通常は `imports.tf` の import ブロックを使う。初回の version 登録は現行 DB パスワードの再送を伴うため、現行値を照合し、ローテーションを含まないことを確認してから適用する。
 
 ### TF-05: 秘密値の write-only 化とローテーション手順
 
 - **内容**: Vercel の秘密環境変数と Supabase の DB パスワードを write-only / ephemeral 方式へ統一する。state に秘密値が入っていないことを確認する検査手順を追加し、`value_wo_version` / `database_password_wo_version` を増やして更新するローテーション手順を `docs/runbook.md` または `infra/terraform/README.md` に追記する。`docs/runbook.md` の環境変数・secret rotation の記述と矛盾しないようにする。
-- **成果物**: write-only 設定、秘密値検査手順、ローテーション手順
+- **成果物**: write-only 設定、サーバー用の Cursor・Runtime 署名鍵の自動生成、秘密値検査手順、ローテーション手順
 - **完了条件**: 既知の秘密値が state と plan ファイルに含まれないことを、値を出力しない検査で確認できる。ローテーション手順に沿って 1 つの secret を更新できる（実際の値は文書に残さない）。
 - **依存**: TF-02、TF-03、TF-04
 
@@ -97,7 +100,7 @@
 
 ### TF-07: 運用の堅牢化
 
-- **内容**: PR での plan 共有、定期 drift 検出、Terraform Cloud の通知、provider 更新手順、障害時の復旧手順を整備する。PR から plan を自動実行する場合は、Terraform Cloud の remote run と VCS 連携、または短命な認証情報を使った CI を検討し、apply の手動承認を残す。README と関連ドキュメントから設計・計画・手順へリンクする。
+- **内容**: PR での plan 共有、定期 drift 検出、Terraform Cloud の通知、provider 更新手順、障害時の復旧手順を整備する。Remote 実行へ移行する場合は、共通ポリシーに従って HCP Terraform の VCS 接続、speculative plan、追跡ブランチと Apply Method を設定し、手順を更新する。README と関連ドキュメントから設計・計画・手順へリンクする。
 - **成果物**: 運用手順、CI / Terraform Cloud 設定、ドキュメント更新
 - **完了条件**: 変更 PR で plan の確認方法が明確になり、drift を検出して修正する手順が文書化されている。認証情報の権限は最小限になっている。
 - **依存**: TF-04、TF-05
@@ -122,7 +125,7 @@ TF-02 と TF-04 は独立して進められるが、Vercel の環境変数が Su
 - [ ] `terraform state list` が想定したリソースだけを含み、既存リソースが重複していない。
 - [ ] `terraform plan` に destroy / replace がなく、差分がレビュー済みの内容だけである。
 - [ ] state と plan ファイルに既知の秘密値が含まれない（値を画面やログへ出さない検査で確認する）。
-- [ ] Vercel のデプロイ、`/v1/health`、Console のログイン、Queue / cron が動作する。
+- [ ] Vercel のデプロイ、`/v1/health`、Console のログイン、Queue / outbox cron が動作し、scoped Reaper の `last_success_at` が進む。
 - [ ] Supabase の `control` schema が Data API の公開スキーマに含まれておらず、security advisors が 0 件である。
 - [ ] `supabase/migrations/` の適用履歴と `supabase test db` の結果に変化がない。
 - [ ] 問題発生時に戻す手順（設定の revert、Terraform Cloud の state 履歴、Supabase のバックアップ）を確認している。
@@ -137,8 +140,8 @@ TF-02 と TF-04 は独立して進められるが、Vercel の環境変数が Su
 
 ## 6. 未決事項
 
-- Terraform Cloud の組織名、ワークスペースのメンバーと権限
+- Terraform Cloud workspace のメンバーと権限
 - Console の Vercel プロジェクト ID / 名前、Vercel team の確定
 - Supabase 本番プロジェクト ref、organization slug、DB パスワードの取得・保管方法
-- Terraform Cloud で PR plan を実行するか、当面はローカル plan のみとするか
+- provider の資格情報を HCP Terraform で扱えるようになった場合の VCS-driven／Remote 実行への移行
 - Preview 用の安定 URL / OAuth App と Supabase branch の扱い
