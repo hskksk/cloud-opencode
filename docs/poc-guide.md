@@ -129,7 +129,6 @@ RUNTIME_TOKEN_SECRET=local-dev-runtime-token-secret
 CURSOR_SIGNING_SECRET=local-dev-cursor-secret
 
 CONTROL_PLANE_URL=http://127.0.0.1:3000
-SANDBOX_REGION=hnd1
 LOG_LEVEL=info
 
 # 任意（Control Plane 側の設定。brokering を試す場合のみ）
@@ -263,7 +262,7 @@ TEST_DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres' pnpm
 | `GITHUB_TOKEN` | 必要な repository / 操作に限定した fine-grained token | Git と GitHub API の brokering 元 |
 | `GITHUB_ALLOWED_REPOSITORIES` | `*:owner/repo` または `ownerId:owner/repo` | clone 許可リスト |
 | `SANDBOX_IMAGE` | VCR のタグまたは digest 付き参照 | 新規 Sandbox の custom image |
-| `SANDBOX_REGION` | `hnd1` | Sandbox region |
+| Sandbox リージョン | `kix1` | Control Plane の TypeScript 定数 |
 
 既定モデルと許可モデルは [Control Plane の定数](../apps/control-plane/src/config.ts) で管理します。
 secret は Vercel の Environment Variables（必要なら Sensitive）に入れ、PR・ログ・チャットへ出さないでください。

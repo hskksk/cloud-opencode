@@ -67,25 +67,6 @@ resource "vercel_project_environment_variable" "sandbox_image" {
   }
 }
 
-resource "vercel_project_environment_variable" "control_plane_deployment_config" {
-  for_each = var.control_plane_config
-
-  project_id = vercel_project.control_plane.id
-  key        = each.key
-  target     = ["production"]
-  sensitive  = false
-  value      = each.value.value
-
-  lifecycle {
-    prevent_destroy = true
-
-    postcondition {
-      condition     = each.value.import_id == null || self.id == each.value.import_id
-      error_message = "The Vercel environment variable in state must match its import ID."
-    }
-  }
-}
-
 resource "vercel_project_environment_variable" "control_plane_secret" {
   for_each = var.control_plane_secrets
 
@@ -124,34 +105,9 @@ moved {
   to   = vercel_project_environment_variable.sandbox_image
 }
 
-moved {
-  from = vercel_project_environment_variable.control_plane_config["SANDBOX_REGION"]
-  to   = vercel_project_environment_variable.control_plane_deployment_config["SANDBOX_REGION"]
-}
-
-moved {
-  from = vercel_project_environment_variable.control_plane_config["GITHUB_ALLOWED_REPOSITORIES"]
-  to   = vercel_project_environment_variable.control_plane_deployment_config["GITHUB_ALLOWED_REPOSITORIES"]
-}
-
-# Detach settings already imported under the deployment config address.
-moved {
-  from = vercel_project_environment_variable.control_plane_deployment_config["SUPABASE_URL"]
-  to   = vercel_project_environment_variable.retired_control_plane_settings["SUPABASE_URL"]
-}
-
-moved {
-  from = vercel_project_environment_variable.control_plane_deployment_config["OPENCODE_DEFAULT_MODEL"]
-  to   = vercel_project_environment_variable.retired_control_plane_settings["OPENCODE_DEFAULT_MODEL"]
-}
-
-moved {
-  from = vercel_project_environment_variable.control_plane_deployment_config["OPENCODE_ALLOWED_MODELS"]
-  to   = vercel_project_environment_variable.retired_control_plane_settings["OPENCODE_ALLOWED_MODELS"]
-}
-
+# Keep the existing Vercel variables when retiring the old input map.
 removed {
-  from = vercel_project_environment_variable.retired_control_plane_settings
+  from = vercel_project_environment_variable.control_plane_deployment_config
 
   lifecycle {
     destroy = false

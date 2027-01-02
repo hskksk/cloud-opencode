@@ -56,9 +56,9 @@ terraform validate
 
 `prod/imports.tf` の import ブロックは plan で既存 ID と差分を確認してから apply します。
 Control Plane の `control_plane_project_id` は Vercel の Project Settings で確認します。
-`control_plane_config` に Production の非秘密値と既存 ID、`control_plane_secrets` に
-秘密変数の名前・既存 ID・バージョンを設定します。非秘密の入力値は `SANDBOX_REGION` と
-`GITHUB_ALLOWED_REPOSITORIES` です。リージョンは既存の Drive の配置に合わせます。
+`control_plane_secrets` に Production の秘密変数の名前・既存 ID・バージョンを設定します。
+Sandbox と Drive のリージョンは Control Plane の TypeScript 定数 `kix1` で管理します。
+`GITHUB_ALLOWED_REPOSITORIES` は Vercel の設定で管理します。
 
 `SUPABASE_URL` は [Vercel の Supabase Integration](https://supabase.com/docs/guides/integrations/vercel-marketplace) から供給します。
 Control Plane の Production に対象 Supabase プロジェクトの `SUPABASE_URL` が設定されていることを確認します。
@@ -76,10 +76,6 @@ vercel_team_id                  = "team_example"
 control_plane_project_id        = "prj_example"
 supabase_project_ref            = "abcdefghijklmnopqrst"
 control_plane_database_username = "control_plane_app_login"
-
-control_plane_config = {
-  SANDBOX_REGION = { value = "hnd1", import_id = "configEnvironmentId" }
-}
 
 control_plane_secrets = {
   DATABASE_URL = { import_id = "databaseUrlEnvironmentId", version = 1 }
@@ -129,10 +125,9 @@ Turn の期限 25 分、Sandbox の期限 30 分、停止後の保持 8 日、TT
 [Control Plane の TypeScript 定数](../../apps/control-plane/src/config.ts) で管理します。
 Vercel の標準ログレベルは `info`、OpenCode のバージョンは Runtime image と共通の固定値です。
 
-旧構成を試した場合は、`control_plane_config` の入力から `SUPABASE_URL` と定数化したキーを外してください。
-取り込み済みのキーは `removed` の `destroy = false` で state から外し、Vercel の値を維持します。
-plan では `SUPABASE_URL` が管理解除として表示され、Vercel の変数に削除・置換がないことを確認します。
-定数化したキーは、新しいデプロイの確認後に Vercel 側で整理できます。
+旧構成を試した場合は、`control_plane_config` を入力から外してください。
+取り込み済みの旧変数は `removed` の `destroy = false` で state から外し、Vercel の値を維持します。
+plan で Vercel の変数に削除・置換がないことを確認します。
 
 `REAPER_CRON_SECRET` は `control_plane_secrets` に登録します。値は同じ secret manager の値を Vercel 用の
 ephemeral map と Supabase Vault の `reaper_cron_secret` に供給します。毎分の POST と Vault の設定は
@@ -148,7 +143,6 @@ Queue consumer、Vercel の outbox cron、Realtime の購読を確認します�
 Control Plane の既存の `cloud-opencode-runtime` を `vercel_vcr_repository.sandbox` に import します。
 非公開として定義し、plan で公開範囲の変更やリポジトリの作成・置換・削除がないことを確認します。
 Terraform はリポジトリの `url` と `:latest` から `SANDBOX_IMAGE` を組み立て、`sandbox_image` として出力します。
-旧構成から移行する場合は、`control_plane_config` から `SANDBOX_IMAGE` の項目を外します。
 旧アドレスですでに取り込んでいる場合は、plan/apply で `moved` が同じ Vercel 変数の state を引き継ぎます。
 
 Vercel に既存の `SANDBOX_IMAGE` があり、まだ state に入っていない場合は、初回に `terraform import` を実行します。
