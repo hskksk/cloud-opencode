@@ -152,5 +152,4 @@ Terraform はリポジトリの `url` と `:latest` から `SANDBOX_IMAGE` を�
 Production と Preview で共有している場合は、取り込み前にそれぞれの対象と値を保って分離します。
 
 イメージのビルド、push、タグは GitHub Actions の [Runtime image workflow](../../.github/workflows/runtime-image.yml) が担います。
-既定の `:latest` では、イメージの更新ごとの Terraform apply は不要です。固定する場合は `sandbox_image_digest` に
-Workflow Summary の `DIGEST_REFERENCE` の `sha256:…` 部分だけを指定します。
+新しく作成する Sandbox は `:latest` を参照するため、イメージ更新ごとの Terraform apply は不要です。

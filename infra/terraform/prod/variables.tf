@@ -53,17 +53,6 @@ variable "control_plane_config" {
   }
 }
 
-variable "sandbox_image_digest" {
-  description = "Digest of an existing Sandbox runtime image to pin. Uses the latest tag when omitted."
-  type        = string
-  default     = null
-
-  validation {
-    condition     = var.sandbox_image_digest == null || can(regex("^sha256:[a-f0-9]{64}$", var.sandbox_image_digest))
-    error_message = "Use a sha256 digest from the Runtime image workflow, without the repository URL or @ prefix."
-  }
-}
-
 variable "control_plane_secrets" {
   description = "Production secret names, existing environment variable IDs, rotation versions and optional server-side key generation."
   type = map(object({
