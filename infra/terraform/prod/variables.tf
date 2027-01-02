@@ -23,7 +23,7 @@ variable "control_plane_project_id" {
 variable "control_plane_config" {
   description = "Non-secret Production settings and their existing Vercel environment variable IDs."
   type = map(object({
-    value     = optional(string)
+    value     = string
     import_id = optional(string)
   }))
   default  = {}
@@ -31,7 +31,6 @@ variable "control_plane_config" {
 
   validation {
     condition = length(setsubtract(keys(var.control_plane_config), [
-      "SANDBOX_IMAGE",
       "SANDBOX_REGION",
       "GITHUB_ALLOWED_REPOSITORIES",
     ])) == 0
@@ -40,16 +39,11 @@ variable "control_plane_config" {
 
   validation {
     condition = alltrue([
-      for item in values(var.control_plane_config) : item.import_id == null || can(regex("^[A-Za-z0-9_-]+$", item.import_id))
+      for item in values(var.control_plane_config) : item.value != null && (
+        item.import_id == null || can(regex("^[A-Za-z0-9_-]+$", item.import_id))
+      )
     ])
-    error_message = "Each import_id must be a Vercel environment variable ID."
-  }
-
-  validation {
-    condition = alltrue([
-      for key, item in var.control_plane_config : key == "SANDBOX_IMAGE" ? item.value == null : item.value != null
-    ])
-    error_message = "Omit SANDBOX_IMAGE.value to use the managed VCR repository. Supply value for the other settings."
+    error_message = "Each setting needs a value and any import_id must be a Vercel environment variable ID."
   }
 }
 
