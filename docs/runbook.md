@@ -76,10 +76,10 @@ Sandbox の許可ドメインに依存します。`gh` のインストールは 
 2. GitHub Actions のリポジトリ変数に `VERCEL_TEAM_ID`（`team_...`）、`VCR_TEAM_SLUG`、
    `VCR_PROJECT`（Control Plane の Vercel プロジェクト名）を設定します。
 3. Vercel の Images で `latest` が Ready になったら、Terraform で既存の VCR リポジトリと
-   Production の `SANDBOX_IMAGE` を取り込み、Control Plane を再デプロイします。[Terraform の取り込み手順](../infra/terraform/README.md#vercel-images-のリポジトリ)
+   Production の `SANDBOX_IMAGE` を取り込み、Control Plane を再デプロイします。
    以後は `main` にマージして公開が完了すると、新しく作成される Sandbox が `latest` を使います。
    OpenCode を更新するときは Control Plane とイメージが参照する `FIXED_OPENCODE_VERSION` を更新します。
-   ビルドを固定する場合は、Workflow Summary の `DIGEST_REFERENCE` の `sha256:…` 部分を `sandbox_image_digest` に指定します。
+   [Terraform の取り込み手順](../infra/terraform/README.md#vercel-images-のリポジトリ)
 4. 既存 Sandbox は通常の停止・次回起動で切り替わります。移行前の standalone イメージ用 snapshot
    （`runtime-image-*`）は、対象プロジェクトで対応する ID と参照元 Sandbox がないことを確認し、
    Vercel の管理画面から削除します。セッションに紐づく旧 snapshot は Sandbox の削除時に回収します。
