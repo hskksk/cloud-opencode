@@ -14,7 +14,7 @@
 | `RUNTIME_TOKEN_SECRET` | Vercel secret | Runtime token の導出 |
 | `CONTROL_PLANE_URL` | agent 起動設定（Control Plane が自動注入） | agent callback 先。Vercel では system environment variable から自動導出し、環境変数として手動設定しない |
 | `SANDBOX_IMAGE` | Vercel | GitHub Actions で公開した VCR イメージの参照。本番では `:latest` |
-| `SANDBOX_REGION` | Vercel | 既定 `hnd1` |
+| Sandbox リージョン | Control Plane の TypeScript 定数 | `kix1` |
 | `OPENCODE_GO_API_KEY` | Vercel secret | egress brokering 元。OpenCode の `OPENCODE_API_KEY` としても使う。Sandbox へは渡さず placeholder のみ渡す |
 | `GITHUB_TOKEN` | Vercel secret | Git / GitHub API 用 egress brokering 元。権限は必要な repository・操作に限定し、Sandbox へは渡さない |
 | `GITHUB_ALLOWED_REPOSITORIES` | Vercel | Git clone / push と API の有効化を許可する owner 別の `owner/repository` リスト。API の対象は token の権限による |

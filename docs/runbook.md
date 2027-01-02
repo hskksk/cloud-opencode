@@ -39,7 +39,7 @@
 | `SUPABASE_URL` / `SUPABASE_SECRET_KEY` | Vercel secret | Realtime Broadcast（任意） |
 | `OPENCODE_GO_API_KEY` / `GITHUB_TOKEN` | Vercel secret | egress brokering 元（Sandbox へ渡さない） |
 | `SANDBOX_IMAGE` | Vercel | 本番では GitHub Actions が公開した VCR イメージの `:latest` 参照 |
-| `SANDBOX_REGION` | Vercel | Sandbox と Drive のリージョン |
+| Sandbox リージョン | Control Plane の TypeScript 定数 | Sandbox と Drive は `kix1` |
 | `GITHUB_ALLOWED_REPOSITORIES` | Vercel | owner ごとに許可する repository |
 
 期限、TTL、worker、relay、Reaper、rate limit、quota とモデル設定は
