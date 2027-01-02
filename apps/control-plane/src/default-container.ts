@@ -17,7 +17,7 @@ import type { AfterCommitScheduler } from './container.js';
 import { VercelQueuePublisher } from './queue/vercel-queue.js';
 import type { QueuePublisher } from './queue/types.js';
 import type { Logger } from './util/errors.js';
-import { createJsonLogger, parseLogLevel } from './util/logging.js';
+import { createJsonLogger } from './util/logging.js';
 
 export interface CreateDefaultContainerOptions {
   readonly env?: NodeJS.ProcessEnv;
@@ -62,8 +62,7 @@ export function createDefaultControlPlane(
   const env = options.env ?? process.env;
   const config = options.config ?? loadConfigFromEnv(env);
   const dbHandle = createDbFromEnv(env);
-  const logger =
-    options.logger ?? createJsonLogger({ level: parseLogLevel(env.LOG_LEVEL) ?? 'info' });
+  const logger = options.logger ?? createJsonLogger();
   const volumes = options.providers?.volumes ?? new VercelVolumeProvider();
   const runtimes =
     options.providers?.runtimes ??

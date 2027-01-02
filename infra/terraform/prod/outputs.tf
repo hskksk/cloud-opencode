@@ -1,1 +1,9 @@
-# Production project IDs are added when their resources are adopted.
+output "control_plane_project_id" {
+  description = "ID of the Production Vercel control-plane project."
+  value       = vercel_project.control_plane.id
+}
+
+output "sandbox_image" {
+  description = "VCR image reference used for new Production sandboxes."
+  value       = local.sandbox_image
+}

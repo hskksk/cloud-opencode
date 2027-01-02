@@ -129,8 +129,6 @@ RUNTIME_TOKEN_SECRET=local-dev-runtime-token-secret
 CURSOR_SIGNING_SECRET=local-dev-cursor-secret
 
 CONTROL_PLANE_URL=http://127.0.0.1:3000
-SANDBOX_REGION=hnd1
-OPENCODE_VERSION=2.6.7
 LOG_LEVEL=info
 
 # 任意（Control Plane 側の設定。brokering を試す場合のみ）
@@ -264,12 +262,9 @@ TEST_DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres' pnpm
 | `GITHUB_TOKEN` | 必要な repository / 操作に限定した fine-grained token | Git と GitHub API の brokering 元 |
 | `GITHUB_ALLOWED_REPOSITORIES` | `*:owner/repo` または `ownerId:owner/repo` | clone 許可リスト |
 | `SANDBOX_IMAGE` | VCR のタグまたは digest 付き参照 | 新規 Sandbox の custom image |
-| `SANDBOX_REGION` | `hnd1` | Sandbox region |
-| `OPENCODE_VERSION` | `2.6.7` | 固定 version |
-| `OPENCODE_DEFAULT_MODEL` / `OPENCODE_ALLOWED_MODELS` | `opencode-go/<model-id>` | 許可モデル |
-| `IDLE_TIMEOUT_MS` / `TURN_TIMEOUT_MS` | `600000` / `3600000` | 初期タイムアウト |
-| `MAX_CONCURRENT_RUNTIMES_PER_OWNER` | `1` | owner quota |
+| Sandbox リージョン | `kix1` | Control Plane の TypeScript 定数 |
 
+既定モデルと許可モデルは [Control Plane の定数](../apps/control-plane/src/config.ts) で管理します。
 secret は Vercel の Environment Variables（必要なら Sensitive）に入れ、PR・ログ・チャットへ出さないでください。
 
 `CONTROL_PLANE_URL` は Control Plane の環境変数として設定しません。Runtime callback 用の URL は Vercel の system environment variable（Production は `VERCEL_PROJECT_PRODUCTION_URL`、Preview は `VERCEL_URL`）から自動導出されます。検証端末で `pnpm poc` が接続先として使う `CONTROL_PLANE_URL` とは別物です。
@@ -557,7 +552,7 @@ Vercel の **Build & Development Settings** は次の値にします（コマン
 | check ID | 種別 | 確認内容・合格基準 |
 | --- | --- | --- |
 | `poc3.idempotency-replay` | 自動（`--run-turn` 必要） | 完了 Turn と同じ本文・同じ `Idempotency-Key` で再送すると 202 で同じ Turn ID が返る。新規 Turn ができた場合は fail（可能なら abort を試みる）。 |
-| `poc3.tombstone-cleanup` | 自動（`--create-test-session` 必要） | CLI 作成 Session の DELETE 後、GET が 200 かつ `phase=deleting`（既定。tombstone は `REAPER_TOMBSTONE_RETENTION_MS`（既定 30 日）保持後に Reaper が物理削除）または 404（保持期間経過済み）になる。`deleting` 以外の phase や想定外 status は fail。 |
+| `poc3.tombstone-cleanup` | 自動（`--create-test-session` 必要） | CLI 作成 Session の DELETE 後、GET が 200 かつ `phase=deleting`（既定。tombstone は Control Plane の定数 `reaperTombstoneRetentionMs`（30 日）保持後に Reaper が物理削除）または 404（保持期間経過済み）になる。`deleting` 以外の phase や想定外 status は fail。 |
 | `poc3.abort-complete-race` | 手動 | abort と完了を競合させ、単一終端・重複 event なし・正しい cleanup に収束する。 |
 | `poc3.send-stop-race` | 手動 | 送信と Runtime stop を競合させ、409 `SESSION_BUSY` / `RUNTIME_STOPPING` の挙動と orphan Turn 不在を確認。 |
 | `poc3.delete-start-reaper-race` | 手動（**Pending**: Hobby 日次 cron のため未実施） | delete / start / Reaper を競合させ、`deleting` 不変・状態収束・orphan resource 不在を確認。 |
@@ -626,9 +621,9 @@ Vercel の **Build & Development Settings** は次の値にします（コマン
 
 1. まず `--measurements` に実測 7 指標と 6 サービスの利用量を入れ、`--dry-run --stage poc4 --json --out ...` で `p50/p95/max` を確認します。全指標が揃うと `mvpRecommendations.status` が `provisional` になります。
 2. SLO は暫定式 `ceil(p95 * 1.5)` を出発点にします。実測のばらつき・リトライ・ユーザー体感を確認し、必要なら手動で引き上げ／引き下げて `docs/design/operations.md` に記録します。この式は最終合意ではありません。
-3. `idleTimeoutMs`（初期 600,000 ms）は、`resumeMs` の p95 と Sandbox の idle 課金、warm start の成功率を比較して決定します。`turnTimeoutMs`（初期 3,600,000 ms）は `turnDurationMs` の分布と最大 Runtime 寿命から決定します。短くする場合は失敗 Turn の再実行コストも考慮します。
+3. `turnTimeoutMs`（25 分）と `sandboxTimeoutMs`（30 分）の妥当性を `turnDurationMs` の分布から確認します。停止済み Sandbox の保持期間 `scopedSandboxIdleDeleteMs`（8 日）は、再開時間と保持コストから評価します。変更は `CONTROL_PLANE_DEFAULTS` のレビューで行います。
 4. event batch（初期 25 ms / 100 events / 256 KiB）は、イベント遅延と Postgres 書き込み量（`journal-cost-index` の実測）を見て調整します。DB 書き込みが支配的なら batch を大きく、遅延が支配的なら小さくします。
-5. quota（初期 `MAX_CONCURRENT_RUNTIMES_PER_OWNER=1`）は、Sandbox の同時起動数・メモリ・課金上限と、owner ごとの同時利用要件から求めます。
+5. quota（初期 `maxConcurrentRuntimesPerOwner = 1`）は、Sandbox の同時起動数・メモリ・課金上限と、owner ごとの同時利用要件から求めます。
 6. 決定した値と根拠を C.5 のテンプレートへ記録し、変更した環境変数を検証環境へ反映します。
 
 ## C.4 §23 残リスクの扱い
@@ -718,11 +713,11 @@ Vercel の **Build & Development Settings** は次の値にします（コマン
 ## MVP 推奨値（決定版）
 | 項目 | 初期値 | 推奨値 | 根拠（実測値・料金・リスク） | 決定者 / 承認 |
 | --- | --- | --- | --- | --- |
-| idle timeout (`IDLE_TIMEOUT_MS`) | 600000 | | | |
+| 停止済み Sandbox の保持期間 (`scopedSandboxIdleDeleteMs`) | 8 日 | | | |
 | Turn timeout (`TURN_TIMEOUT_MS`) | 3600000 | | | |
 | agent event batch（interval / events / bytes） | 25ms / 100 / 256KiB | | | |
 | SLO（cold / warm / clone / event / reconnect / stop / resume） | 暫定式 | | | |
-| quota (`MAX_CONCURRENT_RUNTIMES_PER_OWNER`) | 1 | | | |
+| quota (`maxConcurrentRuntimesPerOwner`) | 1 | | | |
 | journal TTL / idempotency TTL | 24h / 48h | | | |
 
 ## Cleanup 結果

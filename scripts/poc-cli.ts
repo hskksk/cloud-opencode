@@ -92,7 +92,6 @@ Environment (values are never printed):
   CONTROL_PLANE_URL, POC_API_KEY, DIRECT_DATABASE_URL / DATABASE_URL, API_KEY_PEPPER,
   RUNTIME_TOKEN_SECRET, CURSOR_SIGNING_SECRET, OPENCODE_GO_API_KEY, GITHUB_TOKEN,
   GITHUB_ALLOWED_REPOSITORIES, SUPABASE_URL, SUPABASE_SECRET_KEY,
-  SANDBOX_REGION, OPENCODE_VERSION, OPENCODE_DEFAULT_MODEL, OPENCODE_ALLOWED_MODELS,
   POC_CLI_STATE_DIR (optional; pending send attempt state)
 
 Exit codes: 0 ok, 1 check/operation failed, 2 usage error, 130 interrupted.`;
@@ -369,10 +368,6 @@ async function runPreflight(
     'CURSOR_SIGNING_SECRET',
     'SUPABASE_URL',
     'SUPABASE_SECRET_KEY',
-    'SANDBOX_REGION',
-    'OPENCODE_VERSION',
-    'OPENCODE_DEFAULT_MODEL',
-    'OPENCODE_ALLOWED_MODELS',
   ]) {
     const present = (env[name]?.trim().length ?? 0) > 0;
     push(name, false, present, present ? 'ok' : 'missing');

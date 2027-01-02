@@ -125,24 +125,13 @@ Drive を削除し、削除済みの Session を tombstone として保持しま
 
 ## Environment
 
-`docs/design/operations.md` §18 に対応。追加で以下を利用します。
+本番の入力は [設定と環境変数](../../docs/design/operations.md#18-設定と環境変数) を参照してください。
+環境ごとの接続情報、Sandbox image / region、リポジトリ許可設定、資格情報を環境変数で渡します。
 
-- `CURSOR_SIGNING_SECRET`（未指定時は `API_KEY_PEPPER`）
-- `QUEUE_TOPIC`（既定 `control-operations`、`vercel.json` と一致させる）
-- `RUNTIME_AGENT_PORT`（既定 `8080`）
-- `GITHUB_ALLOWED_REPOSITORIES`（`ownerId:owner/repo` をカンマ区切り。`*:owner/repo` 可）
-- `WORKER_LEASE_SECONDS` / `WORKER_RETRY_DELAY_MS` / `WORKER_MAX_ATTEMPTS` / `WORKER_ID`
-- `SUPABASE_URL` / `SUPABASE_SECRET_KEY`（任意。Realtime wake-up）
-- `TURN_TIMEOUT_MS`（既定 3,600,000）
-- `PROMPT_RECONCILE_TIMEOUT_MS`（既定 300,000）
-- `RELAY_CLOSE_MARGIN_MS`（既定 30,000）
-- `RELAY_MAX_DURATION_MS`（既定 300,000）/ `RELAY_KEEP_ALIVE_MS`（既定 15,000）/
-  `RELAY_FALLBACK_POLL_MS`（既定 2,000）/ `RELAY_RECONNECT_BASE_MS` /
-  `RELAY_RECONNECT_MAX_MS`
-- `AGENT_CALLBACK_TIMEOUT_MS`（既定 15,000）
-- `REAPER_STALE_QUEUE_MS`（既定 300,000）/ `REAPER_JITTER_MS`（既定 60,000）/
-  `REAPER_STALLED_RESOURCE_MS`（既定 300,000）/
-  `REAPER_TOMBSTONE_RETENTION_MS`（既定 30 日）
+Turn と Sandbox の期限、TTL、rate limit、quota、worker、relay、Reaper の設定は
+[`CONTROL_PLANE_DEFAULTS`](src/config.ts) で管理します。Queue topic は [`vercel.json`](vercel.json) と揃え、
+OpenCode のバージョンは Runtime image と同じ `FIXED_OPENCODE_VERSION` を使います。
+`CONTROL_PLANE_DEFAULTS` の既定モデルは `opencode/big-pickle` です。空の `allowedModels` では、利用できるモデルに追加の制限をかけません。
 
 ## Extension points
 

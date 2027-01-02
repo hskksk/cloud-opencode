@@ -8,3 +8,127 @@ variable "vercel_team_id" {
     error_message = "Use the Vercel team ID (team_…), as shown in the team's settings."
   }
 }
+
+variable "control_plane_project_id" {
+  description = "ID of the existing Vercel control-plane project."
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^prj_[a-zA-Z0-9]+$", var.control_plane_project_id))
+    error_message = "Use the Vercel project ID (prj_…), as shown in the project's settings."
+  }
+}
+
+variable "control_plane_secrets" {
+  description = "Production secret names, existing environment variable IDs, rotation versions."
+  type = map(object({
+    import_id       = optional(string)
+    version         = optional(number, 1)
+    supabase_key_id = optional(string)
+  }))
+  default  = {}
+  nullable = false
+
+  validation {
+    condition = length(setsubtract(keys(var.control_plane_secrets), [
+      "DATABASE_URL",
+      "SUPABASE_SECRET_KEY",
+      "API_KEY_PEPPER",
+      "API_KEY_PEPPER_PREVIOUS",
+      "OPENCODE_GO_API_KEY",
+      "GITHUB_TOKEN",
+      "REAPER_CRON_SECRET",
+    ])) == 0
+    error_message = "Only the documented control-plane secret environment variables are allowed."
+  }
+
+  validation {
+    condition = alltrue([
+      for item in values(var.control_plane_secrets) : item.version >= 1 && floor(item.version) == item.version && (
+        item.import_id == null || can(regex("^[A-Za-z0-9_-]+$", item.import_id))
+      )
+    ])
+    error_message = "Secret versions must be positive integers and import_id must be a Vercel environment variable ID if it already exists."
+  }
+
+  validation {
+    condition = alltrue([
+      for key, item in var.control_plane_secrets : key == "SUPABASE_SECRET_KEY" ? (
+        var.supabase_project_ref != null &&
+        can(regex("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$", item.supabase_key_id))
+      ) : item.supabase_key_id == null
+    ])
+    error_message = "SUPABASE_SECRET_KEY requires supabase_project_ref and the UUID of an existing Supabase secret API key."
+  }
+}
+
+variable "control_plane_secret_values" {
+  description = "Existing Production secrets that need an external value. Supply via TF_VAR_control_plane_secret_values."
+  type        = map(string)
+  default     = {}
+  nullable    = false
+  ephemeral   = true
+  sensitive   = true
+
+  validation {
+    condition = (
+      toset(keys(var.control_plane_secret_values)) == setsubtract(
+        keys(var.control_plane_secrets),
+        ["DATABASE_URL", "SUPABASE_SECRET_KEY"],
+      ) &&
+      alltrue([for value in values(var.control_plane_secret_values) : try(trimspace(value) != "", false)])
+    )
+    error_message = "Supply a non-empty ephemeral value for each managed secret that Terraform does not derive."
+  }
+}
+
+variable "control_plane_database_username" {
+  description = "Existing Control Plane login role for the Supabase transaction pooler."
+  type        = string
+  default     = null
+
+  validation {
+    condition = !contains(keys(var.control_plane_secrets), "DATABASE_URL") || (
+      var.supabase_project_ref != null && can(regex("^[a-z_][a-z0-9_]{0,62}$", var.control_plane_database_username))
+    )
+    error_message = "DATABASE_URL requires supabase_project_ref and the existing Control Plane database login username."
+  }
+}
+
+variable "control_plane_database_password" {
+  description = "Existing Control Plane database login password. Supply via TF_VAR_control_plane_database_password."
+  type        = string
+  default     = null
+  ephemeral   = true
+  sensitive   = true
+
+  validation {
+    condition     = !contains(keys(var.control_plane_secrets), "DATABASE_URL") || try(length(var.control_plane_database_password) > 0, false)
+    error_message = "Supply the existing Control Plane database login password to manage DATABASE_URL."
+  }
+}
+
+variable "supabase_project_ref" {
+  description = "Reference ID of the existing Supabase production project."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.supabase_project_ref == null || can(regex("^[a-z]{20}$", var.supabase_project_ref))
+    error_message = "Use the 20-letter Supabase project ref from Project Settings."
+  }
+}
+
+variable "supabase_access_token" {
+  description = "Supabase Management API token. Supply via TF_VAR_supabase_access_token when fetching a Realtime API key."
+  type        = string
+  default     = null
+  ephemeral   = true
+  sensitive   = true
+
+  validation {
+    condition     = !contains(keys(var.control_plane_secrets), "SUPABASE_SECRET_KEY") || try(trimspace(var.supabase_access_token) != "", false)
+    error_message = "Supply TF_VAR_supabase_access_token with permission to read the existing Supabase secret API key."
+  }
+}

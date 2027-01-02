@@ -1009,67 +1009,11 @@ const ENV_DEFINITIONS: readonly EnvDefinition[] = [
     format: 'presence',
     note: 'Default hnd1',
   },
-  { name: 'SANDBOX_TIMEOUT_MS', category: 'deployment-config', secret: false, format: 'presence' },
-  { name: 'OPENCODE_VERSION', category: 'deployment-config', secret: false, format: 'presence' },
-  {
-    name: 'OPENCODE_DEFAULT_MODEL',
-    category: 'deployment-config',
-    secret: false,
-    format: 'presence',
-  },
-  {
-    name: 'OPENCODE_ALLOWED_MODELS',
-    category: 'deployment-config',
-    secret: false,
-    format: 'presence',
-  },
   {
     name: 'GITHUB_ALLOWED_REPOSITORIES',
     category: 'deployment-config',
     secret: false,
     format: 'presence',
-  },
-  {
-    name: 'JOURNAL_TTL_HOURS',
-    category: 'deployment-config',
-    secret: false,
-    format: 'presence',
-    note: 'Default 24',
-  },
-  {
-    name: 'IDEMPOTENCY_TTL_HOURS',
-    category: 'deployment-config',
-    secret: false,
-    format: 'presence',
-    note: 'Default 48',
-  },
-  {
-    name: 'TURN_TIMEOUT_MS',
-    category: 'deployment-config',
-    secret: false,
-    format: 'presence',
-    note: 'Default 1500000',
-  },
-  {
-    name: 'PROMPT_RECONCILE_TIMEOUT_MS',
-    category: 'deployment-config',
-    secret: false,
-    format: 'presence',
-    note: 'Default 300000',
-  },
-  {
-    name: 'RELAY_CLOSE_MARGIN_MS',
-    category: 'deployment-config',
-    secret: false,
-    format: 'presence',
-    note: 'Default 30000',
-  },
-  {
-    name: 'MAX_CONCURRENT_RUNTIMES_PER_OWNER',
-    category: 'deployment-config',
-    secret: false,
-    format: 'presence',
-    note: 'Default 1',
   },
 ];
 
@@ -1378,7 +1322,7 @@ const CATALOG: readonly CheckDefinition[] = [
     title: 'Expired journal returns 410',
     automation: 'manual',
     description:
-      'Use a short-JOURNAL_TTL_HOURS staging deployment or wait past TTL, then verify event subscription returns 410 JOURNAL_EXPIRED.',
+      'Use a staging deployment with a short journal retention in CONTROL_PLANE_DEFAULTS or wait past TTL, then verify event subscription returns 410 JOURNAL_EXPIRED.',
   },
   {
     id: 'poc2.function-interruption',

@@ -51,3 +51,111 @@ terraform fmt -check -recursive
 terraform init -backend=false -input=false -lockfile=readonly
 terraform validate
 ```
+
+## Vercel の取り込み
+
+`prod/imports.tf` の import ブロックは plan で既存 ID と差分を確認してから apply します。
+Control Plane の `control_plane_project_id` は Vercel の Project Settings で確認します。
+`control_plane_secrets` に Production の秘密変数の名前・既存 ID・バージョンを設定します。
+Sandbox と Drive のリージョンは Control Plane の TypeScript 定数 `kix1` で管理します。
+`GITHUB_ALLOWED_REPOSITORIES` は Vercel の設定で管理します。
+
+`SUPABASE_URL` は [Vercel の Supabase Integration](https://supabase.com/docs/guides/integrations/vercel-marketplace) から供給します。
+Control Plane の Production に対象 Supabase プロジェクトの `SUPABASE_URL` が設定されていることを確認します。
+
+同じキーに対して **Production のみ**が対象のエントリを選んでください。複数環境で共有する
+エントリは、既存の各 target と値を保って Vercel 側で分離し、分離後の ID を使います。
+秘密の設定が Vercel で Sensitive として登録されていることを確認します。
+Provider は Sensitive 区分が変わると置換するため、既存の型が異なる場合は、取り込み前に
+Vercel 側で移行を計画します。キー、ID、区分、target を照合する際は値を出力しません。
+
+例（`prod/production.local.tfvars` に非秘密値だけを記録）
+
+```hcl
+vercel_team_id                  = "team_example"
+control_plane_project_id        = "prj_example"
+supabase_project_ref            = "abcdefghijklmnopqrst"
+control_plane_database_username = "control_plane_app_login"
+
+control_plane_secrets = {
+  DATABASE_URL = { import_id = "databaseUrlEnvironmentId", version = 1 }
+  SUPABASE_SECRET_KEY = {
+    import_id       = "supabaseKeyEnvironmentId"
+    version         = 1
+    supabase_key_id = "22222222-2222-4222-8222-222222222222"
+  }
+  GITHUB_TOKEN = { import_id = "githubTokenEnvironmentId", version = 1 }
+}
+```
+
+`DATABASE_URL` は Supabase provider が取得する Transaction Pooler の接続先と、既存のアプリ用 LOGIN
+ロール名・`TF_VAR_control_plane_database_password` のパスワードから組み立てます。Supabase プロジェクトの
+管理者パスワードは流用しません。`SUPABASE_SECRET_KEY` は `supabase_key_id` で指定した既存の `sb_secret_` キーを
+Management API から一時的に取得します。この経路では `TF_VAR_supabase_access_token` で認証します。同じトークンを
+Supabase provider にも渡すため、`SUPABASE_ACCESS_TOKEN` への二重設定は不要です。Terraform のデバッグログは無効にします。
+取得したキーと組み立てた URL は Vercel の write-only 属性に渡します。
+
+`TF_VAR_control_plane_secret_values` には `GITHUB_TOKEN`、`OPENCODE_GO_API_KEY`など、残りの
+管理対象キーだけを secret manager から JSON オブジェクトで注入します。試行中の構成から移行する場合は、
+この JSON から `DATABASE_URL` と `SUPABASE_SECRET_KEY` を外し、アプリ用パスワードとキーの UUID を設定します。
+既存の Vercel 変数は `write-only:<team_id>/<project_id>/<env_id>` 形式で取り込みます。初回の version 設定で
+値を再送するため、既存の LOGIN ロール、パスワード、API キーの UUID を使います。
+既存エントリの `import_id` は初回の取り込みに使います。対象が state に入った後は、map のキーと設定を維持したまま
+`import_id` を外せます。state で未管理の既存エントリを取り込む際は、Vercel の ID を指定します。
+`CONTROL_PLANE_URL` と Vercel system 変数は個別に登録しません。
+
+### Terraform が生成する署名鍵
+
+`CURSOR_SIGNING_SECRET` と `RUNTIME_TOKEN_SECRET` は Terraform が個別に生成し、Vercel へ write-only で渡します。
+旧構成から切り替えるときは、両キーを `control_plane_secrets` と `TF_VAR_control_plane_secret_values` から外します。
+旧アドレスで管理済みのキーは `moved` で引き継ぎます。Vercel にだけ存在するキーは Production 専用の ID を照合し、
+次の CLI import を各キーに対して一度実行します。
+
+```sh
+terraform import -var-file=production.local.tfvars \
+  'vercel_project_environment_variable.control_plane_generated_secret["CURSOR_SIGNING_SECRET"]' \
+  'write-only:<team_id>/<project_id>/<production_env_id>'
+```
+
+初回 import 後に version を登録すると新しい鍵が書き込まれます。管理済みでも state の version がコードと異なる場合は
+鍵が更新されます。Runtime の鍵を更新する前に稼働中の Runtime を停止し、Cursor の鍵を更新すると既存 cursor は無効になります。
+次回ローテーションは `control_plane_secrets.tf` の対象キーの version を増やします。
+[ローテーション手順](../../docs/runbook.md#8-secret-rotation)
+
+Turn の期限 25 分、Sandbox の期限 30 分、停止後の保持 8 日、TTL、制限値とモデル設定は
+[Control Plane の TypeScript 定数](../../apps/control-plane/src/config.ts) で管理します。
+Vercel の標準ログレベルは `info`、OpenCode のバージョンは Runtime image と共通の固定値です。
+
+旧構成を試した場合は、`control_plane_config` を入力から外してください。
+取り込み済みの旧変数は `removed` の `destroy = false` で state から外し、Vercel の値を維持します。
+plan で Vercel の変数に削除・置換がないことを確認します。
+
+`REAPER_CRON_SECRET` は `control_plane_secrets` に登録します。値は同じ secret manager の値を Vercel 用の
+ephemeral map と Supabase Vault の `reaper_cron_secret` に供給します。毎分の POST と Vault の設定は
+[scoped Reaper の運用手順](../../docs/runbook.md#scoped-reaper-の毎分実行) に従います。
+
+差分に再作成、意図しないプロジェクト設定変更、Git の再リンク、別環境の target 削除があれば適用せず、
+取り込み対象と既存設定を照合します。適用後は Control Plane を再デプロイし、`/v1/health`、
+Queue consumer、Vercel の outbox cron、Realtime の購読を確認します。Reaper は Supabase からの POST が
+202 を返し、Queue 処理後に `control.reaper_scan.last_success_at` が更新されることを確認します。
+
+### Vercel Images のリポジトリ
+
+Control Plane の既存の `cloud-opencode-runtime` を `vercel_vcr_repository.sandbox` に import します。
+非公開として定義し、plan で公開範囲の変更やリポジトリの作成・置換・削除がないことを確認します。
+Terraform はリポジトリの `url` と `:latest` から `SANDBOX_IMAGE` を組み立て、`sandbox_image` として出力します。
+旧アドレスですでに取り込んでいる場合は、plan/apply で `moved` が同じ Vercel 変数の state を引き継ぎます。
+
+Vercel に既存の `SANDBOX_IMAGE` があり、まだ state に入っていない場合は、初回に `terraform import` を実行します。
+Production と Preview で共有している場合は、取り込み前にそれぞれの対象と値を保って分離し、Production 専用の ID を使います。
+
+```sh
+terraform import -var-file=production.local.tfvars \
+  vercel_project_environment_variable.sandbox_image \
+  '<team_id>/<control_plane_project_id>/<production_env_id>'
+```
+
+import 後は通常の plan で既存の変数が使われることを確認します。
+
+イメージのビルド、push、タグは GitHub Actions の [Runtime image workflow](../../.github/workflows/runtime-image.yml) が担います。
+新しく作成する Sandbox は `:latest` を参照するため、イメージ更新ごとの Terraform apply は不要です。

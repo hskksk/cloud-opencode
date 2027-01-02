@@ -1,11 +1,43 @@
 import { createHmac } from 'node:crypto';
+import { FIXED_OPENCODE_VERSION } from '@cloud-opencode/opencode-adapter';
 
 interface TurnLimits {
   readonly turnTimeoutMs: number;
   readonly sandboxTimeoutMs: number;
 }
 
-const scopedTurnLimits: TurnLimits = { turnTimeoutMs: 1_500_000, sandboxTimeoutMs: 1_800_000 };
+export const CONTROL_PLANE_DEFAULTS = {
+  queueTopic: 'control-operations',
+  turnTimeoutMs: 25 * 60_000,
+  sandboxTimeoutMs: 30 * 60_000,
+  agentPort: 8080,
+  sandboxRegion: 'kix1',
+  opencodeVersion: FIXED_OPENCODE_VERSION,
+  defaultModel: 'opencode/big-pickle',
+  allowedModels: [],
+  maxConcurrentRuntimesPerOwner: 1,
+  journalTtlHours: 24,
+  idempotencyTtlHours: 48,
+  workerLeaseSeconds: 60,
+  workerRetryDelayMs: 1_000,
+  workerMaxAttempts: 5,
+  workerId: null,
+  scopedSandboxIdleDeleteMs: 8 * 24 * 60 * 60_000,
+  promptReconcileTimeoutMs: 5 * 60_000,
+  relayCloseMarginMs: 30_000,
+  relayMaxDurationMs: 5 * 60_000,
+  relayKeepAliveMs: 15_000,
+  relayFallbackPollMs: 2_000,
+  relayReconnectBaseMs: 250,
+  relayReconnectMaxMs: 5_000,
+  agentCallbackTimeoutMs: 15_000,
+  reaperStaleQueueMs: 5 * 60_000,
+  reaperJitterMs: 60_000,
+  reaperStalledResourceMs: 5 * 60_000,
+  reaperTombstoneRetentionMs: 30 * 24 * 60 * 60_000,
+  rateLimitPerMinute: 600,
+  rateLimitWritePerMinute: 120,
+} as const satisfies Partial<ControlPlaneConfig>;
 
 export interface ControlPlaneConfig {
   readonly apiKeyPepper: string;
@@ -73,52 +105,20 @@ function optionalString(env: NodeJS.ProcessEnv, name: string): string | null {
   return value.trim();
 }
 
-function intFromEnv(
-  env: NodeJS.ProcessEnv,
-  name: string,
-  fallback: number,
-  options: { min?: number; max?: number } = {},
-): number {
-  const raw = env[name];
-  if (raw === undefined || raw.trim().length === 0) return fallback;
-  const parsed = Number(raw);
-  if (!Number.isInteger(parsed)) {
-    throw new Error(`${name} must be an integer`);
-  }
-  if (options.min !== undefined && parsed < options.min) {
-    throw new Error(`${name} must be >= ${options.min}`);
-  }
-  if (options.max !== undefined && parsed > options.max) {
-    throw new Error(`${name} must be <= ${options.max}`);
-  }
-  return parsed;
-}
-
 export function validateScopedTurnLimits(limits: {
   readonly turnTimeoutMs?: number;
   readonly sandboxTimeoutMs: number;
 }): void {
-  const { turnTimeoutMs = scopedTurnLimits.turnTimeoutMs, sandboxTimeoutMs } = limits;
+  const { turnTimeoutMs = CONTROL_PLANE_DEFAULTS.turnTimeoutMs, sandboxTimeoutMs } = limits;
   if (!Number.isSafeInteger(turnTimeoutMs) || turnTimeoutMs <= 0) {
-    throw new Error('TURN_TIMEOUT_MS must be a positive safe integer');
+    throw new Error('turnTimeoutMs must be a positive safe integer');
   }
   if (!Number.isSafeInteger(sandboxTimeoutMs) || sandboxTimeoutMs <= 0) {
-    throw new Error('SANDBOX_TIMEOUT_MS must be a positive safe integer');
+    throw new Error('sandboxTimeoutMs must be a positive safe integer');
   }
   if (turnTimeoutMs >= sandboxTimeoutMs) {
-    throw new Error('TURN_TIMEOUT_MS must be less than SANDBOX_TIMEOUT_MS in scoped mode');
+    throw new Error('turnTimeoutMs must be less than sandboxTimeoutMs in scoped mode');
   }
-}
-
-export function parseTurnLimits(env: NodeJS.ProcessEnv): TurnLimits {
-  const limits = {
-    turnTimeoutMs: intFromEnv(env, 'TURN_TIMEOUT_MS', scopedTurnLimits.turnTimeoutMs, { min: 1 }),
-    sandboxTimeoutMs: intFromEnv(env, 'SANDBOX_TIMEOUT_MS', scopedTurnLimits.sandboxTimeoutMs, {
-      min: 1,
-    }),
-  };
-  validateScopedTurnLimits(limits);
-  return limits;
 }
 
 export function computeDeadline(
@@ -252,58 +252,18 @@ export function loadConfigFromEnv(
     );
   }
   return {
+    ...CONTROL_PLANE_DEFAULTS,
     apiKeyPepper,
     cursorSecret: optionalString(env, 'CURSOR_SIGNING_SECRET') ?? apiKeyPepper,
     runtimeTokenSecret,
     controlPlaneUrl,
-    queueTopic: optionalString(env, 'QUEUE_TOPIC') ?? 'control-operations',
-    sandboxRegion: optionalString(env, 'SANDBOX_REGION') ?? 'hnd1',
     sandboxImage: optionalString(env, 'SANDBOX_IMAGE'),
-    ...parseTurnLimits(env),
-    agentPort: intFromEnv(env, 'RUNTIME_AGENT_PORT', 8080, { min: 1, max: 65_535 }),
-    opencodeVersion: optionalString(env, 'OPENCODE_VERSION') ?? '2.6.7',
     opencodeGoApiKey: optionalString(env, 'OPENCODE_GO_API_KEY'),
-    defaultModel: optionalString(env, 'OPENCODE_DEFAULT_MODEL'),
-    allowedModels: listFromEnv(env.OPENCODE_ALLOWED_MODELS),
     githubAllowedRepositories: parseGithubAllowedRepositories(env.GITHUB_ALLOWED_REPOSITORIES),
     githubToken: optionalString(env, 'GITHUB_TOKEN'),
-    maxConcurrentRuntimesPerOwner: intFromEnv(env, 'MAX_CONCURRENT_RUNTIMES_PER_OWNER', 1, {
-      min: 0,
-    }),
-    journalTtlHours: intFromEnv(env, 'JOURNAL_TTL_HOURS', 24, { min: 1 }),
-    idempotencyTtlHours: intFromEnv(env, 'IDEMPOTENCY_TTL_HOURS', 48, { min: 1 }),
-    workerLeaseSeconds: intFromEnv(env, 'WORKER_LEASE_SECONDS', 60, { min: 1 }),
-    workerRetryDelayMs: intFromEnv(env, 'WORKER_RETRY_DELAY_MS', 1_000, { min: 0 }),
-    scopedSandboxIdleDeleteMs: intFromEnv(
-      env,
-      'SCOPED_SANDBOX_IDLE_DELETE_MS',
-      8 * 24 * 60 * 60 * 1000,
-      { min: 1 },
-    ),
-    workerMaxAttempts: intFromEnv(env, 'WORKER_MAX_ATTEMPTS', 5, { min: 1 }),
-    workerId: optionalString(env, 'WORKER_ID'),
     reaperCronSecret: optionalString(env, 'REAPER_CRON_SECRET'),
     supabaseUrl: optionalString(env, 'SUPABASE_URL'),
     supabaseSecretKey: optionalString(env, 'SUPABASE_SECRET_KEY'),
-    promptReconcileTimeoutMs: intFromEnv(env, 'PROMPT_RECONCILE_TIMEOUT_MS', 300_000, { min: 1 }),
-    relayCloseMarginMs: intFromEnv(env, 'RELAY_CLOSE_MARGIN_MS', 30_000, { min: 0 }),
-    relayMaxDurationMs: intFromEnv(env, 'RELAY_MAX_DURATION_MS', 300_000, { min: 1 }),
-    relayKeepAliveMs: intFromEnv(env, 'RELAY_KEEP_ALIVE_MS', 15_000, { min: 1 }),
-    relayFallbackPollMs: intFromEnv(env, 'RELAY_FALLBACK_POLL_MS', 2_000, { min: 1 }),
-    relayReconnectBaseMs: intFromEnv(env, 'RELAY_RECONNECT_BASE_MS', 250, { min: 1 }),
-    relayReconnectMaxMs: intFromEnv(env, 'RELAY_RECONNECT_MAX_MS', 5_000, { min: 1 }),
-    agentCallbackTimeoutMs: intFromEnv(env, 'AGENT_CALLBACK_TIMEOUT_MS', 15_000, { min: 1 }),
-    reaperStaleQueueMs: intFromEnv(env, 'REAPER_STALE_QUEUE_MS', 5 * 60_000, { min: 0 }),
-    reaperJitterMs: intFromEnv(env, 'REAPER_JITTER_MS', 60_000, { min: 0 }),
-    reaperStalledResourceMs: intFromEnv(env, 'REAPER_STALLED_RESOURCE_MS', 5 * 60_000, { min: 0 }),
-    reaperTombstoneRetentionMs: intFromEnv(
-      env,
-      'REAPER_TOMBSTONE_RETENTION_MS',
-      30 * 24 * 60 * 60 * 1000,
-      { min: 0 },
-    ),
-    rateLimitPerMinute: intFromEnv(env, 'RATE_LIMIT_PER_MINUTE', 600, { min: 0 }),
-    rateLimitWritePerMinute: intFromEnv(env, 'RATE_LIMIT_WRITE_PER_MINUTE', 120, { min: 0 }),
     apiKeyPepperPrevious: optionalString(env, 'API_KEY_PEPPER_PREVIOUS'),
   };
 }
